@@ -1,6 +1,6 @@
 # Current work
 
-**Last updated:** 2026-10-30 · branch `paypal`.
+**Last updated:** 2026-12-01 · branch `paypal`.
 
 This is the living document. Update it when the state of play changes; the other five docs describe
 the system as designed, this one describes where it actually is.
@@ -8,6 +8,56 @@ the system as designed, this one describes where it actually is.
 ---
 
 ## 1. What is in flight
+
+### WhatsApp Messaging: the platform owner's templates to stores (2026-12-01)
+
+- **What:** admin panel → Platform → **WhatsApp Messaging**, below Team, **platform owner only**:
+  - the API's `requireOwner` gives 403;
+  - the `/whatsapp` pages get a real 403 from `proxy.ts`;
+  - the sidebar item and the store card are hidden from employees.
+
+  Write-up: [docs/whatsapp-marketing.md](../../docs/whatsapp-marketing.md).
+- **Tabs:**
+  - **Send**: template → filtered store table with "select all matching" and automatic exclusions
+    → review with cost, a test to my number and the 7-day warning → a background batch with live
+    progress;
+  - **Templates**;
+  - **History**, with a per-store view;
+  - **Failed**: retry, mark invalid, edit the WhatsApp number, CSV.
+
+  A red badge counts open failures, and each store's Overview gets a WhatsApp card.
+- **How:** templates live in code (`backend/src/config/whatsapp-templates.ts`).
+  - Since 2026-12-01 it holds **the approved CUSTOMER booking confirmation, `booking_cofirm`, for
+    testing only**, at the client's request while no marketing template is approved. It is `en`,
+    has five body values (`store.name`, `store.name`, the new `send.date` / `send.time`,
+    `store.pageUrl`) and no buttons; Meta accepted that shape on preprod from 2026-11-19.
+  - To a store it reads as a fake appointment confirmation: **never send it to real stores**.
+    Replace it once a marketing template is approved. The `tejotime_store_intro` shape (buttons and
+    quick replies) is kept in a comment to copy.
+  - Batches are drained by an in-process sender (`marketing-worker.ts`, ~1/s), which never resends
+    a message that may have gone out.
+  - It reuses the WhatsApp client and webhook. Customer messages are unchanged.
+- **Migration 0047 must run before the new backend image.** **Applied to the preprod DB on
+  2026-12-01**: `npm run migrate` from a laptop, which leaves 0001–0047 applied with nothing pending.
+  Before that, a local backend on the new code against preprod answered 500 on
+  `/admin/whatsapp/failed/count` (no `whatsapp_message` table). The layout asks for that count on
+  every owner page, so Next's dev overlay showed it everywhere.
+- **New env:** `WHATSAPP_MARKETING_PHONE_NUMBER_ID` (optional), `WHATSAPP_MARKETING_SEND_INTERVAL_MS`.
+- **Verified (run, 2026-12-01, a throwaway DB on local Postgres 18):**
+  - `npm test`: 59 files, 824 pass;
+  - `smoke-whatsapp-marketing.mjs`: 70/70, three runs;
+  - `smoke-whatsapp.mjs`: 36/36, with the old template names set;
+  - restart recovery and test-number scoping, against real SQL;
+  - admin-panel `tsc`, eslint and `next build`;
+  - the pages fetched from the production build as owner and as employee (31 checks).
+- **NOT verified:**
+  - no real Meta send, since there is no approved marketing template yet;
+  - the interactive bits of the admin UI were not clicked through in a browser (ticking, dialogs,
+    polling, CSV);
+  - cancel ("Stop sending") has no end-to-end test.
+- **Found on the way:** `smoke-whatsapp.mjs` checks the old template names (`booking_confirmed`,
+  `review_request`) while the env defaults are now the client's (`booking_cofirm`, `review`), so it
+  fails two checks unless `WHATSAPP_TEMPLATE_*` is set. Noted in docs/whatsapp-india.md, not changed.
 
 ### Checkout tips (2026-10-30)
 

@@ -179,6 +179,16 @@ observability/     health.ts (/healthz liveness, /readyz db-readiness)
   **before** its router's `/:id`, whose uuid check would otherwise answer 400.
 - Admin surface (`/admin/*`) is gated by a separate admin JWT and re-checks the `admins` row on
   **every** request, so a demotion/deactivation bites immediately.
+- **WhatsApp Messaging** (`/admin/whatsapp/*`, [docs/whatsapp-marketing.md](docs/whatsapp-marketing.md),
+  2026-12-01): the platform owner sends approved Meta templates to STORES.
+  - Owner-only: `requireOwner` on the whole router, 403 for an employee. The admin panel's
+    `/whatsapp` pages also get a real 403 from `proxy.ts`.
+  - Templates live in code, in `backend/src/config/whatsapp-templates.ts`. Until a marketing
+    template is approved, it holds the approved customer booking confirmation, `booking_cofirm`,
+    **for testing only**.
+  - Sends are batches drained by an in-process background sender (`marketing-worker.ts`, ~1/s,
+    started by `server.ts`).
+  - It reuses the WhatsApp client and webhook. Customer messages are untouched.
 - Webhooks: `/webhooks/payments`, `/webhooks/sms` (both inert), and `/webhooks/whatsapp` (live: Meta's
   signed delivery reports and STOP replies, see [docs/whatsapp-india.md](docs/whatsapp-india.md)).
 
@@ -243,6 +253,13 @@ tip parameter (old signatures dropped); `card_payment_complete` splits the charg
 - `customer_followup`: one current-state row per customer recording what a call achieved
   (no_answer / call_later with `snooze_until`, or not_interested), tied to `about_last_visit`.
 - `idx_visit_business_customer_completed`. Who is due is computed when read, from `visit` alone.
+
+0047 is WhatsApp Messaging ([docs/whatsapp-marketing.md](docs/whatsapp-marketing.md)):
+- `business` gains `whatsapp_phone` (a marketing-only number; `phone_full` stays locked),
+  `whatsapp_opted_out`, `whatsapp_invalid`, `whatsapp_interested` and `last_whatsapp_at`.
+- `whatsapp_batch` has `request_id` (unique, the idempotency key) and `test_to` (only a server with
+  the same `WHATSAPP_TEST_TO` sends it).
+- `whatsapp_message` is one row per store per batch, matched by the webhook on its unique `wamid`.
 
 Notable constraints and conventions:
 - UUID PKs (`gen_random_uuid()`); `pgcrypto` + `pg_trgm` extensions.
@@ -354,6 +371,10 @@ performs token rotation there, because Server Components cannot write cookies. I
 excludes static assets specifically so a page load refreshes **once** (the backend revokes the
 old session on rotation, so a double refresh would break the other in-flight request).
 `session-cookie.ts` is split out from `session.ts` so the Edge proxy never pulls in `node:crypto`.
+admin-panel's proxy is a cookie-presence check, with one exception (2026-12-01): for `/whatsapp*`
+pages it asks `/admin/me` for the role and answers **403** to anyone but the platform owner. A
+page's own `notFound()` can't set the status once `(protected)/loading.tsx` has streamed, so
+Team/Inquiries/Billing still answer a 200 "not found" page. In Next 16 the proxy runs on Node.
 Mutation routes additionally call `assertSameOrigin` (`Sec-Fetch-Site` / `Origin`) — `sameSite:
 lax` alone is thin protection for a subdomain hosting destructive actions.
 
@@ -634,7 +655,7 @@ it in the Appearance panel with a live `?preview=1` iframe of the microsite (gat
 |---|---|---|
 | Object storage | **Railway Buckets** (S3-compatible) via AWS SDK v3 | **Live** |
 | SMS / alerts | **Twilio SMS** behind `SMS_ENABLED` | Wired, flag-gated |
-| WhatsApp (+91 customers) | **Meta WhatsApp Cloud API** behind `WHATSAPP_ENABLED`; webhook `/webhooks/whatsapp` | Wired, flag-gated ([docs/whatsapp-india.md](docs/whatsapp-india.md)) |
+| WhatsApp (+91 customers; and the platform owner's messages to stores) | **Meta WhatsApp Cloud API** behind `WHATSAPP_ENABLED`; webhook `/webhooks/whatsapp`, shared by both | Wired, flag-gated ([docs/whatsapp-india.md](docs/whatsapp-india.md), [docs/whatsapp-marketing.md](docs/whatsapp-marketing.md)) |
 | Email | SES/Postmark | **Deferred no-op** (`EMAIL_ENABLED=false`) |
 | Payments | Razorpay/Stripe | **Deferred** — `upgrade()` flips the plan directly when `PAYMENTS_ENABLED=false` |
 | OTP | — | **Deferred stub** (`OTP_ENABLED=false`) |
@@ -726,7 +747,11 @@ campaign covers US only; and `TWILIO_MESSAGING_SERVICE_SID` — when set, texts 
 campaign's Messaging Service instead of `TWILIO_FROM`; see [docs/sms-opt-in-a2p.md](docs/sms-opt-in-a2p.md)),
 `WHATSAPP_ENABLED` (+ `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_COUNTRY_CODES` default
 `91`, `WHATSAPP_TEST_TO`, `WHATSAPP_APP_SECRET`, `WHATSAPP_WEBHOOK_VERIFY_TOKEN`, template names; see
-[docs/whatsapp-india.md](docs/whatsapp-india.md)),
+[docs/whatsapp-india.md](docs/whatsapp-india.md); WhatsApp Messaging adds `WHATSAPP_MARKETING_PHONE_NUMBER_ID`,
+blank = the same sender, and `WHATSAPP_MARKETING_SEND_INTERVAL_MS`, default 1000. WhatsApp Messaging
+does **not** depend on `WHATSAPP_ENABLED`: it sends whenever the token and a phone number ID are set,
+while that flag switches only the customer messages; see
+[docs/whatsapp-marketing.md](docs/whatsapp-marketing.md)),
 `EMAIL_ENABLED`, `CHATBOT_ENABLED` (+ `CHATBOT_PROVIDER` `none|gemini|groq|openai`,
 `CHATBOT_API_KEY`, `CHATBOT_MODEL` — server-side only; no key needed for the FAQ-only mode),
 `AUTOFILL_ENABLED` (+ `AUTOFILL_API_KEY` — a Groq key, `AUTOFILL_MODEL`, `AUTOFILL_TIMEOUT_MS`; admin
@@ -845,7 +870,7 @@ Checklist for any owner-facing change:
 
 ### 12.1 What exists today
 
-- `backend/tests/unit/` — **56 vitest files, 766 tests** (2026-11-25), run with `npm test` in `backend/`
+- `backend/tests/unit/` — **59 vitest files, 824 tests** (2026-12-01), run with `npm test` in `backend/`
   (`vitest run`; there is **no `vitest.config.*`** — it runs on defaults).
   Ten cover **pure functions** (`queue-engine`, `eta-notify`, `ttl-cache`, `sms`,
   `service-pricing`, `chat-faq`, `chat-platform`, `open-status` — the microsite's open/closed + next-opening arithmetic, clock frozen with
@@ -937,7 +962,20 @@ Checklist for any owner-facing change:
   (`--expect-disabled`) that `WHATSAPP_ENABLED=false` sends nothing. It needs a running API + a seeded
   throwaway DB it also reads (`SMOKE_DATABASE_URL`). It runs its own stand-in for Meta's Graph API,
   and the API points at it via `WHATSAPP_API_BASE_URL`, so nothing leaves the machine
-  ([docs/whatsapp-india.md](docs/whatsapp-india.md)).
+  ([docs/whatsapp-india.md](docs/whatsapp-india.md)). Its template-name checks predate the client's
+  approved names: start the API with `WHATSAPP_TEMPLATE_*` set to the SMS ids (see that doc's Tests).
+  `backend/scripts/smoke-whatsapp-marketing.mjs` proves WhatsApp Messaging to stores
+  ([docs/whatsapp-marketing.md](docs/whatsapp-marketing.md)):
+  - an employee admin gets 403 on every endpoint;
+  - filters + "select all matching", and every exclusion (opted out, invalid, other country,
+    duplicate);
+  - the test send from the marketing sender;
+  - a throttled background batch with idempotent `requestId`;
+  - send-time and webhook failures in plain words;
+  - Interested, a Gujarati Stop, retry to an edited number, mark invalid.
+
+  Same setup and Meta stand-in as `smoke-whatsapp.mjs`, plus an admin login. It makes its own
+  stores in a run-unique city (re-runnable).
   "Due to come back" has a pair ([docs/customer-due-list.md](docs/customer-due-list.md)):
   - `backend/scripts/smoke-due-list-db.ts` (`npx tsx`; a **migrated** throwaway DB; injected clock;
     makes and deletes its own store; refuses `backend/.env`'s DB) proves the real SQL with backdated

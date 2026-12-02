@@ -784,3 +784,197 @@ export interface AdminTeamMember {
   storesCount: number;
   createdAt: string;
 }
+
+// ---- WhatsApp Messaging (platform owner → stores, docs/whatsapp-marketing.md) ----
+// Hand-mirrored from backend/src/modules/whatsapp-marketing/marketing.service.ts: there is no
+// compiler between them, so change both together.
+
+export type WhatsAppMessageStatus =
+  | "queued"
+  | "sending"
+  | "sent"
+  | "delivered"
+  | "read"
+  | "replied"
+  | "failed"
+  | "skipped"
+  | "cancelled";
+
+export type WhatsAppExclusion = "opted_out" | "invalid" | "other_country" | "duplicate" | "demo";
+
+/** A template filled with one store's data. */
+export interface WhatsAppPreview {
+  body: string;
+  params: string[];
+  header: { type: "image" | "video"; url: string } | null;
+  footer: string | null;
+  buttons: { type: "url" | "quick_reply"; text: string; url?: string }[];
+}
+
+export interface WhatsAppTemplate {
+  name: string;
+  label: string;
+  language: "gu" | "en" | "hi";
+  category: "marketing" | "utility";
+  bodyPreview: string;
+  variables: string[];
+  headerMedia: { type: "image" | "video"; url: string } | null;
+  footer: string | null;
+  buttons: ({ type: "url"; text: string; url: string } | { type: "quick_reply"; text: string; payload: string })[];
+  rateInr: number;
+  /** Filled with the made-up sample store. */
+  preview: WhatsAppPreview;
+}
+
+export interface WhatsAppSettings {
+  /** Whether a message can reach Meta from this server at all. */
+  enabled: boolean;
+  /** WHATSAPP_TEST_TO is set: every message goes to that one number. */
+  testMode: boolean;
+  testTo: string | null;
+  separateSender: boolean;
+  defaultRateInr: number;
+  gstPercent: number;
+}
+
+export interface WhatsAppTemplatesResponse {
+  data: WhatsAppTemplate[];
+  settings: WhatsAppSettings;
+}
+
+export interface WhatsAppStoreRow {
+  id: string;
+  name: string;
+  category: string | null;
+  area: string | null;
+  city: string | null;
+  /** The number the message goes to (the WhatsApp override, else the store's own), digits. */
+  phone: string | null;
+  phoneDisplay: string;
+  businessPhone: string | null;
+  whatsappPhone: string | null;
+  isActive: boolean;
+  createdAt: string;
+  optedOut: boolean;
+  invalid: boolean;
+  interested: boolean;
+  lastMessageAt: string | null;
+  lastStatus: WhatsAppMessageStatus | null;
+  lastTemplate: string | null;
+  exclusion: WhatsAppExclusion | null;
+}
+
+export type WhatsAppExclusionCounts = Record<WhatsAppExclusion, number>;
+
+export interface WhatsAppStoresResponse {
+  data: WhatsAppStoreRow[];
+  total: number;
+  eligible: number;
+  excluded: WhatsAppExclusionCounts;
+  truncated: boolean;
+  /** `countries` are calling codes ("1", "91"), as business.country_code stores them. */
+  options: { countries: string[]; cities: string[]; areas: string[]; categories: string[] };
+}
+
+/** The Send tab's filters, as the form holds them (blank = no filter). Sent as-is to the API. */
+export interface WhatsAppStoreFilters {
+  q?: string;
+  /** The store's own country, as its calling code ("91"). */
+  country?: string;
+  city?: string;
+  area?: string;
+  category?: string;
+  active?: "" | "true" | "false";
+  createdFrom?: string;
+  createdTo?: string;
+  messaged?: "" | "never" | "notInDays";
+  days?: string;
+  template?: string;
+  receivedTemplate?: "" | "include" | "exclude";
+  lastStatus?: string;
+}
+
+export type WhatsAppSelection = { mode: "all"; excludeIds: string[] } | { mode: "ids"; ids: string[] };
+
+export interface WhatsAppCost {
+  recipients: number;
+  rateInr: number;
+  gstPercent: number;
+  subtotalInr: number;
+  gstInr: number;
+  totalInr: number;
+}
+
+export interface WhatsAppAudience {
+  template: string;
+  selected: number;
+  recipients: number;
+  excluded: WhatsAppExclusionCounts;
+  excludedTotal: number;
+  recentSameTemplate: { businessId: string; name: string; at: string; status: WhatsAppMessageStatus }[];
+  firstStore: { id: string; name: string } | null;
+  preview: WhatsAppPreview | null;
+  cost: WhatsAppCost;
+}
+
+export interface WhatsAppBatch {
+  id: string;
+  templateName: string;
+  templateLabel: string;
+  createdAt: string;
+  finishedAt: string | null;
+  status: "sending" | "completed" | "cancelled";
+  total: number;
+  retryOf: string | null;
+  createdBy: string | null;
+  testMode: boolean;
+  /** Why a sending batch isn't moving: sending is off here, or it belongs to another server. */
+  waiting: "sending_off" | "other_server" | null;
+  /** A funnel: each of sent/delivered/read/replied includes the ones after it. */
+  counts: { pending: number; sent: number; delivered: number; read: number; replied: number; failed: number; skipped: number };
+}
+
+export interface WhatsAppMessage {
+  id: string;
+  batchId: string;
+  businessId: string;
+  storeName: string;
+  phone: string;
+  phoneDisplay: string;
+  templateName: string;
+  status: WhatsAppMessageStatus;
+  errorCode: string | null;
+  errorReason: string | null;
+  replyText: string | null;
+  sentAt: string | null;
+  deliveredAt: string | null;
+  readAt: string | null;
+  failedAt: string | null;
+  repliedAt: string | null;
+  resolvedAt: string | null;
+  createdAt: string;
+  /** When the status last changed. */
+  at: string;
+}
+
+export interface WhatsAppFailedMessage extends WhatsAppMessage {
+  templateLabel: string;
+  store: { businessPhone: string | null; whatsappPhone: string | null; invalid: boolean; optedOut: boolean };
+}
+
+export interface StoreWhatsApp {
+  store: {
+    id: string;
+    name: string;
+    businessPhone: string | null;
+    whatsappPhone: string | null;
+    phone: string | null;
+    phoneDisplay: string;
+    problem: "invalid" | "other_country" | null;
+    optedOut: boolean;
+    invalid: boolean;
+    interested: boolean;
+    lastWhatsappAt: string | null;
+  };
+  data: (WhatsAppMessage & { templateLabel: string })[];
+}

@@ -1,0 +1,203 @@
+import { exec, one } from '../../db/pool';
+import { MARKETING_STOPPED_CODES } from '../../lib/whatsapp-errors';
+
+/**
+ * The WhatsApp Messaging half of Meta's webhook (docs/whatsapp-marketing.md). Called by
+ * modules/webhooks/whatsapp.service.ts, AFTER the signature check and next to the customer
+ * handling, which it never replaces: there is one webhook for both.
+ *
+ *   statuses[]  move a `whatsapp_message` row forward by Meta's id (wamid):
+ *               queued/sending → sent → delivered → read → replied. `failed` lands on anything not
+ *               replied. Meta does not promise order, so each step only ever moves a row forward,
+ *               and each timestamp is set once.
+ *   messages[]  a store's reply. Stop opts the store out of all future marketing; Interested flags
+ *               it; any other text is kept as the reply.
+ */
+
+export interface WaStatusLike {
+  id?: string;
+  status?: string;
+  timestamp?: string;
+  errors?: { code?: number; title?: string; message?: string; error_data?: { details?: string } }[];
+}
+
+export interface WaMessageLike {
+  from?: string;
+  timestamp?: string;
+  type?: string;
+  text?: { body?: string };
+  button?: { text?: string; payload?: string };
+  interactive?: { button_reply?: { id?: string; title?: string } };
+  /** Set when the store replied to (or tapped a button on) a particular message of ours. */
+  context?: { id?: string };
+}
+
+/** Meta's unix-seconds timestamp, or now. */
+function at(ts: string | undefined): Date {
+  const n = Number(ts);
+  return Number.isFinite(n) && n > 0 ? new Date(n * 1000) : new Date();
+}
+
+export async function applyMarketingStatus(s: WaStatusLike): Promise<void> {
+  if (!s.id || !s.status) return;
+  const when = at(s.timestamp);
+  if (s.status === 'sent') {
+    await exec(
+      `update whatsapp_message
+          set sent_at = coalesce(sent_at, $2),
+              status = case when status in ('queued', 'sending') then 'sent' else status end
+        where wamid = $1`,
+      [s.id, when],
+    );
+  } else if (s.status === 'delivered') {
+    await exec(
+      `update whatsapp_message
+          set delivered_at = coalesce(delivered_at, $2),
+              status = case when status in ('queued', 'sending', 'sent') then 'delivered' else status end
+        where wamid = $1 and status <> 'failed'`,
+      [s.id, when],
+    );
+  } else if (s.status === 'read') {
+    // A read message was delivered, even if Meta's "delivered" never arrived.
+    await exec(
+      `update whatsapp_message
+          set read_at = coalesce(read_at, $2), delivered_at = coalesce(delivered_at, $2),
+              status = case when status in ('queued', 'sending', 'sent', 'delivered') then 'read' else status end
+        where wamid = $1 and status <> 'failed'`,
+      [s.id, when],
+    );
+  } else if (s.status === 'failed') {
+    const e = s.errors?.[0];
+    const code = e?.code !== undefined ? String(e.code) : 'unknown';
+    const message = (e?.error_data?.details || e?.title || e?.message || '').slice(0, 500) || null;
+    await exec(
+      `update whatsapp_message
+          set status = 'failed', failed_at = coalesce(failed_at, $2), error_code = $3, error_message = $4
+        where wamid = $1 and status <> 'replied'`,
+      [s.id, when, code, message],
+    );
+    // Meta telling us the store turned our marketing off is a Stop in all but name.
+    if (MARKETING_STOPPED_CODES.has(code)) {
+      await exec(
+        `update business set whatsapp_opted_out = true
+          where id = (select business_id from whatsapp_message where wamid = $1) and not whatsapp_opted_out`,
+        [s.id],
+      );
+    }
+  }
+}
+
+/**
+ * Stop, in the languages the templates are sent in. The English words are the customer STOP list
+ * (whatsapp.service.ts) — repeated here rather than imported, because that module imports this one.
+ */
+const STOP_WORDS = new Set([
+  'stop',
+  'stop all',
+  'stopall',
+  'unsubscribe',
+  'cancel',
+  'end',
+  'quit',
+  'stop promotions',
+  'બંધ કરો', // Gujarati
+  'बंद करो', // Hindi
+]);
+
+const INTERESTED_WORDS = new Set([
+  'interested',
+  'yes',
+  'રસ છે', // Gujarati: "interested"
+  'હા', // Gujarati: "yes"
+  'रुचि है', // Hindi: "interested"
+  'हाँ', // Hindi: "yes"
+  'हां',
+]);
+
+/** Lower case, single spaces, no trailing full stop / exclamation / danda. */
+function normalise(text: string | null | undefined): string {
+  return (text ?? '').trim().toLowerCase().replace(/\s+/g, ' ').replace(/[.!?।]+$/u, '').trim();
+}
+
+export type ReplyIntent = 'stop' | 'interested' | 'other';
+
+/** A tapped quick reply is judged by its payload (any language); typed text by the word lists. */
+export function replyIntent(text: string | null | undefined, payload: string | null | undefined): ReplyIntent {
+  if (payload === 'WA_STOP') return 'stop';
+  if (payload === 'WA_INTERESTED') return 'interested';
+  const said = normalise(text);
+  if (STOP_WORDS.has(said)) return 'stop';
+  if (INTERESTED_WORDS.has(said)) return 'interested';
+  return 'other';
+}
+
+function replyParts(m: WaMessageLike): { text: string | null; payload: string | null } {
+  if (m.type === 'text') return { text: m.text?.body ?? null, payload: null };
+  if (m.type === 'button') return { text: m.button?.text ?? null, payload: m.button?.payload ?? null };
+  if (m.type === 'interactive') {
+    return { text: m.interactive?.button_reply?.title ?? null, payload: m.interactive?.button_reply?.id ?? null };
+  }
+  return { text: null, payload: null };
+}
+
+/**
+ * The marketing message this reply answers. A reply that names a message (context.id) answers that
+ * one or — when it names a message that isn't marketing, e.g. a customer's booking confirmation —
+ * none. Typed text with no context is matched to the latest marketing message to that number in
+ * the last 30 days.
+ */
+async function repliedMessage(contextId: string | undefined, from: string): Promise<{ id: string; business_id: string } | null> {
+  if (contextId) {
+    return one<{ id: string; business_id: string }>('select id, business_id from whatsapp_message where wamid = $1', [contextId]);
+  }
+  return one<{ id: string; business_id: string }>(
+    `select id, business_id from whatsapp_message
+      where phone = $1 and wamid is not null and status in ('sent', 'delivered', 'read', 'replied')
+        and coalesce(sent_at, created_at) >= now() - interval '30 days'
+      order by created_at desc
+      limit 1`,
+    [from],
+  );
+}
+
+export async function applyMarketingReply(m: WaMessageLike): Promise<void> {
+  const from = (m.from ?? '').replace(/\D/g, '');
+  if (!from) return;
+  const { text, payload } = replyParts(m);
+  if (!text && !payload) return;
+  const intent = replyIntent(text, payload);
+
+  // Stop opts out every store messaged on this number, whether or not a message of ours is matched:
+  // honouring an opt-out must never depend on finding what it was a reply to.
+  if (intent === 'stop') {
+    await exec(
+      `update business set whatsapp_opted_out = true
+        where not whatsapp_opted_out and coalesce(nullif(whatsapp_phone, ''), phone_full) = $1`,
+      [from],
+    );
+  }
+
+  const row = await repliedMessage(m.context?.id, from);
+  if (!row) return;
+
+  const said = (text || payload || '').replace(/\s+/g, ' ').trim().slice(0, 500);
+  // Appended, so "Interested" then "call me after 5" both show; a re-delivered webhook (same text
+  // again) is not appended twice.
+  await exec(
+    `update whatsapp_message
+        set status = 'replied', replied_at = coalesce(replied_at, $2),
+            reply_text = case
+              when coalesce(reply_text, '') = '' then $3::text
+              when right(reply_text, length($3::text)) = $3::text then reply_text
+              else left(reply_text || ' · ' || $3::text, 1000)
+            end
+      where id = $1`,
+    [row.id, at(m.timestamp), said],
+  );
+  if (intent === 'interested') {
+    await exec('update business set whatsapp_interested = true where id = $1', [row.business_id]);
+  } else if (intent === 'stop') {
+    // The store the message went to, even if its number has since changed.
+    await exec('update business set whatsapp_opted_out = true where id = $1 and not whatsapp_opted_out', [row.business_id]);
+  }
+}

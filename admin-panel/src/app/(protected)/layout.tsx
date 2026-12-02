@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 import { Sidebar } from "@/components/Sidebar";
-import { getMe, listBusinesses, listDemoBusinesses, listStoreDrafts } from "@/lib/server-api";
+import { getMe, getWhatsAppFailedCount, listBusinesses, listDemoBusinesses, listStoreDrafts } from "@/lib/server-api";
 import { getAdminToken, readSession } from "@/lib/session";
 
 /**
@@ -23,11 +23,20 @@ export default async function ProtectedLayout({ children }: Readonly<{ children:
     listStoreDrafts(),
     getMe(),
   ]);
+  // The WhatsApp Messaging badge is the owner's alone: an employee is never asked (the API would
+  // 403 them on every page render).
+  const whatsappFailed = me?.role === "owner" ? await getWhatsAppFailedCount() : 0;
 
   return (
     <div className="app">
       {/* An unreadable /admin/me (backend down) falls back to the least privilege, not the most. */}
-      <Sidebar stores={stores} demoStores={demoStores} drafts={drafts} role={me?.role ?? "employee"} />
+      <Sidebar
+        stores={stores}
+        demoStores={demoStores}
+        drafts={drafts}
+        role={me?.role ?? "employee"}
+        whatsappFailed={whatsappFailed}
+      />
       <div className="main">{children}</div>
     </div>
   );

@@ -395,6 +395,23 @@ before the body is validated. `GET /businesses` rows and `GET /businesses/:id` c
 `/analytics/overview` and `GET /admins` (`storesCount`) leave those stores out.
 See [docs/demo-stores.md](../../docs/demo-stores.md).
 
+**WhatsApp Messaging** (`/admin/whatsapp/*`, [docs/whatsapp-marketing.md](../../docs/whatsapp-marketing.md)):
+**owner-only**: `requireOwner` is mounted on the whole sub-router, so an employee gets **403**
+everywhere.
+- Templates: `GET /templates` (from `config/whatsapp-templates.ts`, with sample previews and the
+  server's sending state) · `GET /templates/:name/preview?businessId=`.
+- Stores and sends: `GET /stores?<filters>` · `POST /audience` · `POST /test` (to the admin's own
+  mobile, 20/h) · `POST /batches` (201, 30/h, idempotent on `requestId`).
+- History: `GET /batches` · `GET /batches/:id` · `GET /batches/:id/messages` ·
+  `POST /batches/:id/cancel`.
+- Failures: `GET /failed` · `GET /failed/count` · `POST /failed/retry`.
+- One store: `GET /businesses/:id/messages` · `PUT /stores/:id/invalid` ·
+  `PUT /stores/:id/whatsapp-phone`.
+- `selection` is `{ mode: 'all', excludeIds }` (every store matching `filters`, re-run on the
+  server) or `{ mode: 'ids', ids }`.
+- 409 `WHATSAPP_DISABLED` / `EMPTY_AUDIENCE` / `TOO_MANY_STORES`; 422 `WHATSAPP_SEND_FAILED`
+  (a refused test send).
+
 The admin router **re-checks the `admins` row on every request**, so a demotion or deactivation
 bites immediately rather than at token expiry.
 
