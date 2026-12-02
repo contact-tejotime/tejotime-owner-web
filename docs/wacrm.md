@@ -25,6 +25,7 @@ app are not involved, so the three-surface rule (CLAUDE.md §11.1) does not appl
 | Contacts | **The stores, read-only.** No adding, importing, editing or deleting. Tags, notes and custom-field values *about* a store are still allowed. |
 | Templates | The CRM's **Meta-synced** template manager stays: sync, create, edit, delete. It needs `WHATSAPP_WABA_ID`. WhatsApp Messaging keeps its own templates in code. |
 | Settings | **Removed:** WhatsApp credentials (they are env), Your profile, Login & security, Appearance, API keys. **Kept:** Overview, Templates, Quick replies, Inbox, Fields & tags, Deals & currency, and Team members (a read-only list of the owner admins). |
+| Dashboard | Until the first conversation, it shows a **"Get set up" checklist with two steps**: WhatsApp sending is set up, and a template is approved. The CRM's "Connect WhatsApp" became that read-only check, "Add contacts" is gone (contacts are the stores), and "Add another owner" was removed on 2026-12-02. |
 | Opted-out stores | **The Inbox may message them.** Broadcasts still skip them, using WhatsApp Messaging's exclusion rules. |
 | Access | Owner admins only. The API refuses everyone else (`requireOwner`), the proxy answers 403, and the sidebar hides the link. |
 | Database | Only the changes that are needed: reuse what exists and add the rest, prefixed `wacrm_`. |

@@ -302,11 +302,6 @@
             "title": "Get a message template approved",
             "description": "You need one to message people who haven't written to you in the last 24 hours.",
             "action": "Create template"
-          },
-          "teammate": {
-            "title": "Add another owner",
-            "description": "Every owner admin can use WACRM: share the inbox and assign conversations.",
-            "action": "Team members"
           }
         },
         "previewTitle": "Your numbers will show up here",
