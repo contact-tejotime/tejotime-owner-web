@@ -56,6 +56,7 @@ written to be **idempotent / re-runnable**.
 | 0039 | `checkout_addons.sql` | `queue_extend` (same signature) raises `TEJO:ALREADY_ADDED` for a label already on the visit — one add-on label per visit; new `queue_remove_extra(biz, entry, label)` deletes those rows, takes their minutes off `extra_minutes` and their ` + Label` off `service_name` (never the first segment) ([docs/checkout-add-ons.md](../../docs/checkout-add-ons.md)) |
 | 0044 | `notification_provider_message_idx.sql` | partial index on `notification.provider_message_id` (non-null only), which the WhatsApp webhook looks rows up by. No enum change: `'whatsapp'` already exists (0012). Numbered 0044 because 0042/0043 are the PayPal POS work ([docs/whatsapp-india.md](../../docs/whatsapp-india.md)) |
 | 0045 | `customer_followup.sql` | `customer_followup` (one current-state row per customer: what a "Due to come back" call achieved — snooze or not interested) and the partial visit index `(business_id, customer_id, completed_at desc)` ([docs/customer-due-list.md](../../docs/customer-due-list.md)) |
+| 0047 | `whatsapp_marketing.sql` | WhatsApp Messaging (platform owner → stores). `business` gains `whatsapp_phone` (a marketing-only number), `whatsapp_opted_out`, `whatsapp_invalid`, `whatsapp_interested`, `last_whatsapp_at`; new `whatsapp_batch` (`request_id` unique = idempotency key, `test_to` = which test number it was created under) and `whatsapp_message` (one row per store per batch; unique `wamid`; status queued → sending → sent → delivered → read → replied, or failed / skipped / cancelled; `resolved_at` closes a failure). Text + checks, no enums ([docs/whatsapp-marketing.md](../../docs/whatsapp-marketing.md)) |
 | 0046 | `checkout_tips.sql` | `business.tip_enabled` (unused: the switch was dropped 2026-10-30), `visit.tip_paise`, `card_payment.tip_paise` (both `>= 0`). `queue_checkout` gains `p_tip_paise` (4-arg signature dropped) and `card_payment_start` gains `p_tip_paise` (old signature dropped); `card_payment_complete` banks `charged - tip` as the bill and the tip apart; `visit_commission` is dropped and recreated with `tip_paise` appended ([docs/checkout-tips.md](../../docs/checkout-tips.md)) |
 
 > **`0016` is duplicated** across two independent files. Ordering relies on the filename sort, which
@@ -110,7 +111,9 @@ Added later: `country_code`, `phone_number`, **`phone_full` (generated column,
 `country_code || phone_number`, uniquely indexed)**, `about_heading`, `faqs` jsonb,
 `about_image_url`, `hero_subtitle`, `stat_value`, `stat_label` (unused), `reviews` jsonb, `gallery_heading` (0038), `theme_color`,
 `theme` jsonb, `instagram_url`, `facebook_url`, `twitter_url`, `linkedin_url`, `yelp_url`,
-`created_by_admin_id`.
+`created_by_admin_id`, and (0047, WhatsApp Messaging) `whatsapp_phone`, `whatsapp_opted_out`,
+`whatsapp_invalid`, `whatsapp_interested`, `last_whatsapp_at`: the store as a RECIPIENT of the
+platform owner's WhatsApp templates, apart from its customers' `sms_opt_out_at`.
 
 `phone_full` is the microsite's by-phone lookup key (`/{phone}` route → `GET
 /public/businesses/by-phone/:phone`).
@@ -347,6 +350,7 @@ as a Date and normalise in TS.
 | `master_data` | admin lookup values, `team_noun` | live |
 | `inquiry` | marketing lead capture | live |
 | `notification` | outbound message log | partial |
+| `whatsapp_batch`, `whatsapp_message` | WhatsApp Messaging: the platform owner's template sends to stores and each message's status, matched by the webhook on `wamid` (0047) | live |
 | `token_counter` | daily ticket numbering | live |
 | `payment` | payments | **scaffolding only** |
 | `otp_verification` | OTP | **scaffolding only** |

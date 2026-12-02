@@ -41,13 +41,13 @@ export function createApp() {
       // req.body would not reproduce. Kept for that one path only.
       verify: (req, _res, buf) => {
         if ((req as { originalUrl?: string }).originalUrl?.startsWith(`${API_PREFIX}/webhooks/whatsapp`)) {
-          (req as { rawBody?: Buffer }).rawBody = Buffer.from(buf);
+          (req as { rawBody?: Buffer }).rawBody = Buffer.from(buf)
         }
       },
     }),
   );
   app.use(requestId);
-  app.use(pinoHttp({ logger, customProps: (req) => ({ requestId: (req as any).requestId }) }));
+  app.use(pinoHttp({ logger, customProps: (req) => ({ requestId: (req as any).requestId }) }))
   app.use(limiters.global);
 
   // Health (unversioned).

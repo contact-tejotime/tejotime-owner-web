@@ -151,6 +151,15 @@ const schema = z.object({
   WHATSAPP_APP_SECRET: z.string().default(''),
   /** Any string you choose; typed into Meta's webhook setup and echoed back on its GET handshake. */
   WHATSAPP_WEBHOOK_VERIFY_TOKEN: z.string().default(''),
+  /**
+   * WhatsApp Messaging, the platform owner's templates to stores (docs/whatsapp-marketing.md). An
+   * optional separate sender: the Phone number ID of a second number in the same WhatsApp Business
+   * account, so marketing never weighs on the quality rating of the number customers' booking
+   * messages come from. Blank ⇒ WHATSAPP_PHONE_NUMBER_ID. Same token, same webhook.
+   */
+  WHATSAPP_MARKETING_PHONE_NUMBER_ID: z.string().trim().default(''),
+  /** The gap between two marketing sends, in ms (~1 message a second). Only the smoke test lowers it. */
+  WHATSAPP_MARKETING_SEND_INTERVAL_MS: blankAsUnset(z.coerce.number().int().min(50).max(60_000).default(1000)),
 
   /**
    * Customer microsite chatbot (docs/customer-chatbot-v1.md). OFF by default: the widget is

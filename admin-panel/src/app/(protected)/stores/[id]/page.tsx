@@ -3,7 +3,8 @@ import BarList from "@/components/BarList";
 import KpiCard from "@/components/KpiCard";
 import { RevenueTrendChart, SourcePie, VisitsBarChart } from "@/components/charts/lazy";
 import { formatCount, formatMoneyCompact, formatPercent, rupees } from "@/lib/format";
-import { getStoreAnalytics } from "@/lib/server-api";
+import { getMe, getStoreAnalytics, getStoreWhatsApp } from "@/lib/server-api";
+import StoreWhatsAppCard from "@/components/whatsapp/StoreWhatsAppCard";
 import { t, format } from "@/i18n";
 
 export const dynamic = "force-dynamic";
@@ -19,7 +20,10 @@ export default async function StoreOverviewPage({
   const rangeParam = (await searchParams).range;
   const range: "30d" | "90d" = rangeParam === "30d" ? "30d" : "90d";
 
-  const analytics = await getStoreAnalytics(id, range);
+  // The WhatsApp card is the platform owner's alone (WhatsApp Messaging, docs/whatsapp-marketing.md):
+  // an employee's page never asks for it, and the API would 403 them anyway.
+  const [analytics, me] = await Promise.all([getStoreAnalytics(id, range), getMe()]);
+  const whatsapp = me?.role === "owner" ? await getStoreWhatsApp(id) : null;
   if (!analytics) {
     return <div className="alert err">{t.storeOverview.loadError}</div>;
   }
@@ -101,6 +105,8 @@ export default async function StoreOverviewPage({
           />
         </div>
       </div>
+
+      {whatsapp && <StoreWhatsAppCard data={whatsapp} />}
     </>
   );
 }

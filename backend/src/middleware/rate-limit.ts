@@ -77,5 +77,20 @@ export const limiters = {
     limit: 100,
     keyGenerator: (req: Request) => req.admin?.id ?? req.ip ?? 'anon',
   }),
+  // WhatsApp Messaging (docs/whatsapp-marketing.md). Each "send test" is a billed Meta message to
+  // the admin's own phone, and each batch can message every store on the platform, so both get a
+  // bucket of their own, keyed by admin id like the autofill pair.
+  whatsappTestSend: rateLimit({
+    ...base,
+    windowMs: 60 * 60_000,
+    limit: 20,
+    keyGenerator: (req: Request) => req.admin?.id ?? req.ip ?? 'anon',
+  }),
+  whatsappBatchCreate: rateLimit({
+    ...base,
+    windowMs: 60 * 60_000,
+    limit: 30,
+    keyGenerator: (req: Request) => req.admin?.id ?? req.ip ?? 'anon',
+  }),
   global: rateLimit({ ...base, windowMs: 60_000, limit: 600 }),
 };

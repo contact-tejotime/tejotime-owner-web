@@ -2,6 +2,12 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { env } from '../../config/env';
 import { logger } from '../../config/logger';
 import { exec } from '../../db/pool';
+import {
+  applyMarketingReply,
+  applyMarketingStatus,
+  type WaMessageLike,
+  type WaStatusLike,
+} from '../whatsapp-marketing/marketing-webhook';
 
 /**
  * Meta WhatsApp Cloud API webhook (docs/whatsapp-india.md). Two jobs:
@@ -10,6 +16,9 @@ import { exec } from '../../db/pool';
  *     "delivered" and "failed" (a number not on WhatsApp, a marketing limit, …) arrive only here.
  *   - messages[] → honour STOP. Meta requires opt-out requests to be honoured; until this existed
  *     nothing ever set customer.sms_opt_out_at.
+ *
+ * The platform owner's WhatsApp Messaging to stores (docs/whatsapp-marketing.md) shares this one
+ * webhook: every status and message is also handed to whatsapp-marketing/marketing-webhook.ts.
  *
  * Gated by its own secrets, not by WHATSAPP_ENABLED, so Meta's verification handshake can be done
  * before sending is switched on. Unsigned or wrongly signed POSTs are refused before any of this
@@ -53,19 +62,11 @@ export function isStopMessage(text: string | null | undefined): boolean {
   return STOP_WORDS.has((text ?? '').trim().toLowerCase().replace(/\s+/g, ' '));
 }
 
-interface WaStatus {
-  id?: string;
-  status?: string;
-  errors?: { code?: number; title?: string; message?: string }[];
-}
+/** One delivery status, as Meta sends it (the marketing side reads its timestamp too). */
+type WaStatus = WaStatusLike;
 
-interface WaMessage {
-  from?: string;
-  type?: string;
-  text?: { body?: string };
-  button?: { text?: string; payload?: string };
-  interactive?: { button_reply?: { title?: string } };
-}
+/** One incoming message: typed text, a tapped template button, or an interactive reply. */
+type WaMessage = WaMessageLike;
 
 interface WaPayload {
   object?: string;
@@ -126,7 +127,14 @@ async function applyOptOut(from: string): Promise<void> {
   logger.info({ optedOut: count }, 'WhatsApp STOP recorded');
 }
 
-/** Never throws for a bad item: Meta retries the whole delivery on anything but a 200. */
+/**
+ * Never throws for a bad item: Meta retries the whole delivery on anything but a 200.
+ *
+ * Each item also goes to WhatsApp Messaging (the platform owner's templates to stores,
+ * docs/whatsapp-marketing.md), in its own try so a failure on one side never skips the other.
+ * Meta's ids are unique, so a status updates a `notification` row or a `whatsapp_message` row,
+ * never both.
+ */
 export async function handleWhatsAppWebhook(payload: unknown): Promise<void> {
   const body = (payload ?? {}) as WaPayload;
   if (body.object !== 'whatsapp_business_account') return;
@@ -140,13 +148,25 @@ export async function handleWhatsAppWebhook(payload: unknown): Promise<void> {
         } catch (err) {
           logger.warn({ err, status: s.status }, 'WhatsApp status update failed');
         }
+        try {
+          await applyMarketingStatus(s);
+        } catch (err) {
+          logger.warn({ err, status: s.status }, 'WhatsApp marketing status update failed');
+        }
       }
       for (const m of value.messages ?? []) {
-        if (!m.from || !isStopMessage(messageText(m))) continue;
+        if (!m.from) continue;
+        if (isStopMessage(messageText(m))) {
+          try {
+            await applyOptOut(m.from);
+          } catch (err) {
+            logger.warn({ err }, 'WhatsApp STOP could not be recorded');
+          }
+        }
         try {
-          await applyOptOut(m.from);
+          await applyMarketingReply(m);
         } catch (err) {
-          logger.warn({ err }, 'WhatsApp STOP could not be recorded');
+          logger.warn({ err }, 'WhatsApp marketing reply could not be recorded');
         }
       }
     }
