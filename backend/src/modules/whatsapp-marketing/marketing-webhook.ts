@@ -38,11 +38,12 @@ function at(ts: string | undefined): Date {
   return Number.isFinite(n) && n > 0 ? new Date(n * 1000) : new Date();
 }
 
-export async function applyMarketingStatus(s: WaStatusLike): Promise<void> {
-  if (!s.id || !s.status) return;
+/** Returns the rows the status moved (0 for a wamid that is not a marketing message). */
+export async function applyMarketingStatus(s: WaStatusLike): Promise<number> {
+  if (!s.id || !s.status) return 0;
   const when = at(s.timestamp);
   if (s.status === 'sent') {
-    await exec(
+    return exec(
       `update whatsapp_message
           set sent_at = coalesce(sent_at, $2),
               status = case when status in ('queued', 'sending') then 'sent' else status end
@@ -50,7 +51,7 @@ export async function applyMarketingStatus(s: WaStatusLike): Promise<void> {
       [s.id, when],
     );
   } else if (s.status === 'delivered') {
-    await exec(
+    return exec(
       `update whatsapp_message
           set delivered_at = coalesce(delivered_at, $2),
               status = case when status in ('queued', 'sending', 'sent') then 'delivered' else status end
@@ -59,7 +60,7 @@ export async function applyMarketingStatus(s: WaStatusLike): Promise<void> {
     );
   } else if (s.status === 'read') {
     // A read message was delivered, even if Meta's "delivered" never arrived.
-    await exec(
+    return exec(
       `update whatsapp_message
           set read_at = coalesce(read_at, $2), delivered_at = coalesce(delivered_at, $2),
               status = case when status in ('queued', 'sending', 'sent', 'delivered') then 'read' else status end
@@ -70,7 +71,7 @@ export async function applyMarketingStatus(s: WaStatusLike): Promise<void> {
     const e = s.errors?.[0];
     const code = e?.code !== undefined ? String(e.code) : 'unknown';
     const message = (e?.error_data?.details || e?.title || e?.message || '').slice(0, 500) || null;
-    await exec(
+    const moved = await exec(
       `update whatsapp_message
           set status = 'failed', failed_at = coalesce(failed_at, $2), error_code = $3, error_message = $4
         where wamid = $1 and status <> 'replied'`,
@@ -84,7 +85,9 @@ export async function applyMarketingStatus(s: WaStatusLike): Promise<void> {
         [s.id],
       );
     }
+    return moved;
   }
+  return 0;
 }
 
 /**

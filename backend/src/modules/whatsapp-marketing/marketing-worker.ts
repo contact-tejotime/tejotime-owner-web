@@ -20,6 +20,12 @@ import { MARKETING_STOPPED_CODES, RATE_LIMIT_CODES } from '../../lib/whatsapp-er
  * already have reached Meta, so those rows are failed (`network` / `interrupted`) for the owner to
  * retry by hand rather than resent automatically. Only Meta's explicit throttling errors put a row
  * back in the queue (up to 3 tries), because those are certain not to have been delivered.
+ *
+ * WACRM broadcasts (docs/wacrm.md) ride this same queue (`whatsapp_batch.source = 'wacrm'`). Nothing
+ * here depends on the template list in code: a row carries its own name, language and rendered
+ * components. The one rule a WACRM batch must keep: a draft or scheduled batch has NO message rows,
+ * and a batch becomes 'sending' in the same transaction that inserts them — otherwise
+ * finishBatchIfDone would complete it as empty.
  */
 
 const IDLE_MS = 5_000;

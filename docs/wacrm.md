@@ -1,0 +1,484 @@
+# WACRM — the WhatsApp CRM inside the admin panel
+
+**Status:** Phase 1 built 2026-12-02 (branch `paypal`). Phases 2 and 3 are not started.
+
+WACRM is the open-source **"CRM Template for WhatsApp"** (ArnasDon/wacrm, MIT, Next.js + Supabase)
+moved into TejoTime. It used to run as a separate app with its own Supabase project. Its contacts
+were TejoTime store owners, typed in by hand.
+
+It now runs inside the admin panel at **`/wacrm`** (admin.tejotime.com/wacrm). It uses:
+- TejoTime's backend and Postgres;
+- TejoTime's stores as its contacts;
+- the one WhatsApp webhook TejoTime already had.
+
+Supabase is gone from it entirely.
+
+**Who can use it:** the **platform owner** only (`admins.role = 'owner'`). Owner-web and the mobile
+app are not involved, so the three-surface rule (CLAUDE.md §11.1) does not apply.
+
+## 1. Decisions (client, 2026-12-02)
+
+| Topic | Decision |
+|---|---|
+| Phases | **Phase 1:** Dashboard, Inbox, Notifications, Contacts, Pipelines, Broadcasts, Settings. **Phase 2:** Automations + Flows. **Phase 3:** AI Agents. Each phase ships and is tested on its own. |
+| UI | The CRM's screens and behaviour stay as they were. The UI is called **WACRM** and opens full screen, with its own sidebar and dark theme plus "Back to admin". The admin sidebar shows **WACRM** right under WhatsApp Messaging, for owners only. |
+| Contacts | **The stores, read-only.** No adding, importing, editing or deleting. Tags, notes and custom-field values *about* a store are still allowed. |
+| Templates | The CRM's **Meta-synced** template manager stays: sync, create, edit, delete. It needs `WHATSAPP_WABA_ID`. WhatsApp Messaging keeps its own templates in code. |
+| Settings | **Removed:** WhatsApp credentials (they are env), Your profile, Login & security, Appearance, API keys. **Kept:** Overview, Templates, Quick replies, Inbox, Fields & tags, Deals & currency, and Team members (a read-only list of the owner admins). |
+| Opted-out stores | **The Inbox may message them.** Broadcasts still skip them, using WhatsApp Messaging's exclusion rules. |
+| Access | Owner admins only. The API refuses everyone else (`requireOwner`), the proxy answers 403, and the sidebar hides the link. |
+| Database | Only the changes that are needed: reuse what exists and add the rest, prefixed `wacrm_`. |
+
+Never ported:
+- auth pages (login, sign-up, password reset), `/join` invitations;
+- the public `/api/v1` API and API keys;
+- outgoing webhooks and the MCP server;
+- the in-browser broadcast sender;
+- CSV contact import and the CSV broadcast audience.
+
+## 2. Where it lives
+
+| Part | Path |
+|---|---|
+| Migration | `backend/db/migrations/0048_wacrm.sql` |
+| API module | `backend/src/modules/wacrm/` (one `*.routes.ts` + `*.service.ts` per area, `wacrm-webhook.ts`, `stores.ts`) |
+| Pure helpers (ported with their upstream tests) | `backend/src/lib/wacrm-*.ts` |
+| Mount | `adminRouter.use('/wacrm', requireOwner, wacrmRouter)` in `modules/admin/admin.routes.ts`, so everything is under `/api/v1/admin/wacrm` |
+| Shared with WhatsApp Messaging | `modules/whatsapp-marketing/audience.ts` (store exclusions), `marketing-worker.ts` (the sender), `integrations/whatsapp.ts` (the one WhatsApp client) |
+| Screens | `admin-panel/src/app/(wacrm)/wacrm/*` |
+| The CRM's copied code | `admin-panel/src/wacrm/` (components, hooks, lib, types, `messages/en.json`, `LICENSE`), imported as `@wacrm/*` |
+| Browser → API proxy (BFF) | `admin-panel/src/app/api/wacrm/[...path]/route.ts` |
+| Static files the proxy must never touch | `admin-panel/public/wacrm-static/` (voice-note encoder worker, inbox background, notification icon) |
+| Guard | `scripts/check-wacrm.mjs` (`npm run check:wacrm` at the repo root) |
+
+## 3. Data
+
+### 3.1 What is reused
+
+| CRM (Supabase) | TejoTime |
+|---|---|
+| `contacts` | `business` + its super-owner `app_user`, built when read (§4) |
+| `broadcasts`, `broadcast_recipients` | `whatsapp_batch` with `source = 'wacrm'`, and `whatsapp_message` |
+| `whatsapp_config` | env (§12) |
+| `profiles`, `auth.users` | `admins` (active owners) |
+| Storage buckets | the private S3 bucket, under `wacrm/{outbound,inbound,template}/…` |
+| RPCs and triggers | service code (TejoTime uses no triggers) |
+
+### 3.2 What 0048 adds
+
+Every new table is prefixed `wacrm_`, because `notification`, `whatsapp_message` and `customer`
+already mean something else here.
+
+| Group | Tables |
+|---|---|
+| Settings and people | `wacrm_settings` (one row: default currency, reply target), `wacrm_presence` |
+| Catalogues | `wacrm_tag`, `wacrm_business_tag`, `wacrm_custom_field`, `wacrm_custom_value`, `wacrm_note`, `wacrm_quick_reply` |
+| Inbox | `wacrm_conversation` (**one per store**, unique `business_id`), `wacrm_message` (unique `wamid`), `wacrm_reaction` (soft delete), `wacrm_pending_status`, `wacrm_notification` (the recipient is an admin) |
+| Templates | `wacrm_template` (unique name + language) |
+| Pipelines | `wacrm_pipeline`, `wacrm_stage`, `wacrm_deal` (`value_minor bigint`: integer minor units, like every amount in this schema) |
+
+Existing tables, additive only:
+- **`business`:** an expression index on `coalesce(nullif(whatsapp_phone,''), phone_full)`, for
+  inbound lookup and contact search.
+- **`whatsapp_batch`:**
+  - new columns `source` (`messaging` | `wacrm`), `name`, `template_id`, `template_language`,
+    `template_variables`, `header_media_key` and `scheduled_at`;
+  - the status may now also be `draft` or `scheduled`.
+  - **A draft or scheduled batch has no `whatsapp_message` rows.**
+
+**`updated_at` rule.** There are no triggers, so **every write sets `updated_at = now()`**. Live
+updates (§10) poll on it, and a write that forgets it is a missed update.
+
+Text columns use checks, not enums. Nothing existing is dropped or renamed. The migration is
+re-runnable.
+
+## 4. Contacts are the stores
+
+A contact's id **is** the store's `business.id`. `contacts.service.ts` builds each contact when it
+is read:
+
+| CRM field | From |
+|---|---|
+| name | the super owner's `app_user.name` (the store's name when it has none) |
+| company | `business.name` |
+| phone | `'+' + coalesce(nullif(whatsapp_phone,''), phone_full)` |
+| email | the super owner's `app_user.email` |
+| `store` (WACRM only) | slug, city, area, category, active, the WhatsApp number, and the opted-out / invalid / interested flags |
+
+- **Demo stores** (`domain/demo-stores.ts`) are never contacts: every route that takes a contact
+  id answers 404 for one.
+- **Search** matches the owner's name, the store's name, the email, and the number's digits.
+- **No contact routes write.** `POST /contacts` does not exist.
+- **Screens:**
+  - The Contacts list shows the stores, with no Add, Import, Edit or Delete.
+  - The detail sheet's Details tab is read-only, with an "Open the store" link to
+    `/stores/<id>`.
+  - Tags, Notes, Custom and Deals still work.
+
+## 5. Inbox
+
+**Conversations**
+- There is one conversation per store, created on the first message either way.
+- Rows come back in the CRM's own shapes, so its inbox components render them unchanged.
+- The CRM kept conversation times with triggers. The same rules now live in `inbox.service.ts` and
+  `wacrm-webhook.ts`:
+
+| Field | Rule |
+|---|---|
+| `last_inbound_at` | every store message (webhook) |
+| `last_reply_at` | every agent message that did not fail (send; a later failure recomputes it) |
+| `closed_at` | set when the status becomes closed, cleared when it reopens; a store's new message reopens it |
+
+**Sending**
+- Everything goes from the **marketing sender**: `WHATSAPP_MARKETING_PHONE_NUMBER_ID`, else
+  `WHATSAPP_PHONE_NUMBER_ID`. That covers text, photo/video/document, voice notes, interactive
+  messages, quick replies, templates and reactions.
+- Meta is called first, then the row is stored. A refused message leaves nothing behind, and the
+  composer keeps the text.
+- **Opted-out stores can be messaged** (client decision). The contact sidebar shows an "Opted out"
+  chip.
+- Demo stores, numbers outside `WHATSAPP_COUNTRY_CODES`, and invalid numbers are refused, with the
+  reason in plain words.
+- With `WHATSAPP_TEST_TO` set, every send goes to the test number, as WhatsApp Messaging does.
+
+**Assignment and the deal link**
+- **Assigning** a conversation to another owner admin writes a `wacrm_notification` for them. This
+  replaces the CRM's trigger.
+- `GET /conversations?contactId=<store>` returns that store's one conversation, or an empty list.
+  The deal form uses it to link a deal to the store's thread.
+
+**Not in Phase 1:** the CRM's "Draft with AI" button and AI banner. They return with AI Agents.
+
+## 6. The webhook: one endpoint, three consumers
+
+`POST /webhooks/whatsapp` checks the signature as before. Then `modules/webhooks/whatsapp.service.ts`
+hands each change to all three consumers:
+- the customer messages;
+- WhatsApp Messaging (`marketing-webhook.ts`);
+- WACRM (`wacrm-webhook.ts`).
+
+Each runs in its own `try`, and every write is awaited before the 200, so Meta's retry is the safety
+net.
+
+| Part of the payload | What WACRM does |
+|---|---|
+| `statuses[]` | Moves a `wacrm_message` forward by its wamid: never backward, and a failure keeps Meta's code and a plain-words reason. A status that matches no row anywhere yet is **buffered** in `wacrm_pending_status`, because Meta can report before the send has stored its id. The send path applies the buffer, and the scheduler purges unclaimed rows after an hour. |
+| `messages[]` | Only messages **to the marketing sender** are filed. The store is found as below; **nothing is created for anyone who is not a store.** A replay is a no-op (`on conflict (wamid) do nothing`). Reactions are upserted, or soft-deleted when the emoji is empty. |
+| `message_template_status_update` / `_quality_update` | Keep `wacrm_template` in step with Meta's review: status, rejection reason, quality score. |
+
+**Which store a message belongs to**, in order:
+1. **A reply** (`context.id`) to one of our messages: first an inbox message, then a WhatsApp
+   Messaging template.
+2. **Test mode** (`WHATSAPP_TEST_TO` set, and the sender is that number): whichever store was last
+   messaged in the past 24 hours.
+3. **The sender's number is a store's WhatsApp number.** If several stores share it, the one
+   already being talked to wins, then the most recently messaged one, then the oldest. Demo stores
+   are skipped.
+
+A store owner's STOP still goes through the existing `applyOptOut`. That also opts the number out as
+a *customer* at every store (§13).
+
+## 7. Media
+
+Every file lives in the **private** bucket under `wacrm/…`, which the public `/media` route never
+serves. Files are read only through the owner-only `GET /admin/wacrm/media/*`, which answers a
+302 to a short-lived signed link.
+
+- **Inbound** (photo, voice note, PDF):
+  1. The webhook stores Meta's media id.
+  2. Right after the commit, the file is copied to `wacrm/inbound/…`. A 5-minute sweep
+     (`jobs/scheduler.ts`) retries anything missed, up to 5 attempts.
+  3. Until a copy exists, the inbox streams the file from Meta on demand
+     (`GET /admin/wacrm/media/meta/:id`).
+
+  Documents over 25 MB stay on Meta.
+- **Outbound:**
+  1. The browser asks `POST /uploads/sign` for a signed PUT to `wacrm/outbound/…`.
+  2. It PUTs the file.
+  3. It sends. Meta fetches the file through a fresh signed link.
+- **Broadcast header media** is uploaded to Meta **once**, when the broadcast is sent, and its
+  media id goes into each message: a long batch would outlive a signed link.
+
+In the browser, a message's `media_url` is either `/api/wacrm/media/<key>` (ours) or
+`/api/wacrm/media/meta/<id>` (still on Meta).
+
+## 8. Broadcasts
+
+A WACRM broadcast **is** a `whatsapp_batch` with `source = 'wacrm'`. Its recipients are
+`whatsapp_message` rows, sent by **the same background sender** as WhatsApp Messaging (about one a
+second), with all of its rules: the test number, opt-outs, and forward-only statuses. Replies are
+matched by the existing webhook code.
+
+**The wizard** keeps its four steps (template, audience, personalize, send):
+- **Audience:** All, By tags, or By custom field, with optional excluded tags. The CSV audience is
+  gone.
+- **The estimate** (`POST /broadcasts/audience`) is worked out on the server, after WhatsApp
+  Messaging's exclusions: opted out, invalid, outside the WhatsApp countries, duplicate number,
+  demo. It says how many were left out and why.
+- **Header media:**
+  - a template's own uploaded file (`/api/wacrm/media/…`) or an http(s) link;
+  - left blank, the template's stored file is used.
+
+**Send** (`POST /broadcasts`, `mode: "send"`) is one transaction:
+1. Resolve the audience and its exclusions.
+2. Render every store's own values.
+3. Queue the messages.
+4. Wake the sender.
+
+The rest of the rules:
+- **Size and idempotency:** at most 5,000 stores (409 `AUDIENCE_TOO_LARGE`). The wizard sends one
+  `requestId`, so a double click or a retried request returns the first broadcast.
+- **Draft** (`mode: "draft"`) keeps the template, audience, variables and header with no
+  recipients. `POST /broadcasts/:id/send` later sends it to the audience **as it is then**.
+- **Stop** (`POST /broadcasts/:id/cancel`) cancels what is still queued. A message already on its
+  way still goes.
+- **Retry failed** (`POST /broadcasts/:id/retry-failed`) puts this broadcast's failed messages back
+  in its queue, re-rendered for each store's current number. A store that has since opted out, or
+  whose number no longer qualifies, is **skipped** with its reason. This replaces the CRM's "Resume
+  sending": a broadcast no longer depends on a browser tab.
+- **Delete** works only for a draft. **A sent broadcast is never deleted**, because its messages are
+  part of each store's WhatsApp history and reply matching (409 `BROADCAST_SENT`).
+- **Statuses:**
+  - broadcast: draft, scheduled, sending, sent, failed (every message failed), cancelled;
+  - recipient: pending, sent, delivered, read, replied, failed, skipped, cancelled.
+
+  The funnel counts are worked out when read.
+- **Waiting:** while sending, a broadcast says why it is not moving. `sending_off` means the server
+  has no WhatsApp token or phone number id. `other_server` means it was created by a server with a
+  different `WHATSAPP_TEST_TO`.
+
+**Inside WhatsApp Messaging:**
+- **History** lists WACRM broadcasts under their broadcast name, with a **WACRM** badge, and they
+  open on their WACRM page.
+- **The Failed list** and its retry cover **only** WhatsApp Messaging's own batches, so a WACRM
+  failure is never "resolved" from there.
+
+## 9. Templates
+
+- **The manager:** `POST /templates/sync` reads every template on the WABA (`WHATSAPP_WABA_ID`)
+  into `wacrm_template`. Create, edit and delete go to Meta first.
+- **Without `WHATSAPP_WABA_ID`:** the manager is read-only, with a banner. Sync, create, edit and
+  delete answer 409 `TEMPLATES_NOT_CONFIGURED`.
+- **Image, video and document headers** need `WHATSAPP_APP_ID` too, for Meta's resumable upload.
+- **Protected templates:** a sync also brings in the templates TejoTime itself sends, namely the
+  customer booking messages (`booking_cofirm`, the reminder and the review request) and WhatsApp
+  Messaging's own. Editing or deleting one would break production, so they are shown with a
+  **Locked** badge and the API refuses them (409 `TEMPLATE_PROTECTED`). The list is
+  `protectedTemplateNames()` in `templates.service.ts`.
+- **Sending:** the inbox's template picker and the broadcast wizard offer only APPROVED templates.
+
+## 10. Live updates (polling)
+
+The CRM used Supabase Realtime. WACRM **polls**:
+- **One poller per tab** (`admin-panel/src/wacrm/realtime/provider.tsx`) calls
+  `GET /admin/wacrm/events?since=<cursor>`. It runs every 2 s while the tab is visible, every 15 s
+  while it is hidden, and backs off on errors.
+- **What comes back:** conversations, messages, notifications and presence changed since the
+  cursor, the open conversation's reactions, and the unread totals.
+- **The cursor** is the database's clock. Each poll re-reads a short overlap, so a transaction that
+  started before the cursor and committed after it is not missed.
+- **De-duplication:** `realtime/dedupe.ts` (import-free, `npm run test:wacrm-events`) dedupes on
+  `(id, updated_at)` and turns rows into the INSERT / UPDATE / DELETE events the CRM's code expects.
+  This matters because the inbox adds 1 to the unread count on every INSERT.
+- **Hooks:** the CRM's hooks keep their signatures (`useRealtime`, `useTotalUnread`,
+  `useUnreadNotifications`, `usePresence`, the thread's reaction feed). SSE or sockets can replace
+  the poller later without touching a screen.
+- **Presence:** an open tab posts `POST /presence` every 30 s, as the CRM did (`lib/presence.ts`).
+
+## 11. The admin panel
+
+### 11.1 Layout and CSS
+
+- **Two root layouts:** `app/(admin)` (the panel) and `app/(wacrm)` (WACRM). Their CSS therefore
+  never meets.
+  - WACRM's Tailwind v4 (`app/(wacrm)/wacrm.css`) only scans `src/wacrm` and `app/(wacrm)`.
+  - The admin pages ship exactly the CSS they did before WACRM. The gate check compares it
+    byte for byte.
+  - Moving between the two is a full page load.
+  - `app/global-not-found.tsx` (`experimental.globalNotFound`) serves an unmatched URL, which has
+    no single root layout.
+- **Messages:** the CRM's `next-intl` messages live in `src/wacrm/messages/en.json`. The admin panel's
+  own strings stay in `src/i18n/en.json`.
+
+### 11.2 Access, routing and the proxy
+
+- **`src/proxy.ts`:**
+  - `/wacrm*` pages answer **403** to anyone but an owner. The role comes from `/admin/me` and is
+    cached for 30 s per token, so prefetches don't each ask.
+  - It also answers `/wacrm` with a **307 to `/wacrm/dashboard`**. A page-level `redirect()` would
+    arrive as a 200, because the layout streams first.
+- **The root layout** repeats the check: no session sends you to `/login`, and any role but owner
+  gets `notFound()`.
+- **The BFF** `app/api/wacrm/[...path]`:
+  - attaches the admin token server-side;
+  - refuses `.`/`..` segments;
+  - requires `assertSameOrigin` on writes (they send WhatsApp messages);
+  - passes the media 302 through and streams Meta media;
+  - answers errors in the **CRM's shape**, `{ error: "<message>", code, details?, requestId? }`,
+    because the CRM's screens read `error` as text in dozens of places.
+
+### 11.3 The data client
+
+- **`@wacrm/data/client.ts`:** `wacrmFetch()` returns `{ data, error }`, the same contract as
+  supabase-js, so `if (error) toast…` code is unchanged. A 401 sends the browser to `/login`.
+- **`useAuth()`** keeps the CRM's context shape, fed by `GET /me`. It adds `sending` (readiness,
+  test mode, a separate sender, templates ready) and `replyTargetMinutes`.
+- **Roles:** everyone is `owner`. `canManageMembers` is false, which hides invite, role and remove.
+
+### 11.4 Guards
+
+**`npm run check:wacrm`** fails on:
+- any `@supabase` import;
+- any `fetch("/api/…")` that isn't `/api/wacrm/…`;
+- any in-app link to a CRM screen without the `/wacrm` prefix.
+
+Links back into the panel go through `src/wacrm/lib/admin-links.ts`.
+
+**ESLint:** WACRM's copied code was written against eslint-plugin-react-hooks 7.0.1. The panel has
+7.1.1, whose React Compiler rules flag its load-data-in-an-effect pattern. For `src/wacrm/**` and
+`app/(wacrm)/**` only, `react-hooks/set-state-in-effect` and `react-hooks/preserve-manual-memoization`
+are warnings (`eslint.config.mjs`). The rest of the panel keeps them as errors. The vendored opus
+worker is ignored, as the CRM ignored it.
+
+## 12. API
+
+Everything is under **`/api/v1/admin/wacrm`**, behind `authenticateAdmin` + `requireOwner`:
+- an employee admin gets **403**, and no token gets **401**;
+- every limiter is keyed **per admin**.
+
+Responses use the CRM's **snake_case** row shapes (its `types/index.ts`), so about 25k lines of UI
+stay unchanged. This is a deliberate exception to TejoTime's camelCase DTOs, and it applies to
+`/admin/wacrm` only.
+
+| Area | Routes | Limiter |
+|---|---|---|
+| Session | `GET /me`, `GET /health`, `GET /members`, `GET\|PUT /settings` | wacrmRead / wacrmWrite |
+| Live updates | `GET /events?since`, `POST /presence`; `GET /presence` | wacrmPoll; wacrmRead |
+| Dashboard | `GET /dashboard?days&tz` (days 1, 7, 30, 90), `GET /dashboard/activity` | wacrmRead |
+| Contacts | `GET /contacts?search&tagIds&page&pageSize`, `GET /contacts/:id` | wacrmRead |
+| About a store | `GET\|POST\|DELETE /contacts/:id/tags`, `GET\|PUT /contacts/:id/custom-values`, `GET\|POST /contacts/:id/notes`, `DELETE /notes/:id` | wacrmRead / wacrmWrite |
+| Catalogues | `GET\|POST /tags`, `PUT\|DELETE /tags/:id`; the same for `/custom-fields`; `GET\|POST /quick-replies`, `PATCH\|DELETE /quick-replies/:id` | wacrmRead / wacrmWrite |
+| Inbox | `GET /conversations?contactId`, `POST /conversations` (find or create for a store), `GET\|PATCH /conversations/:id`, `POST /conversations/:id/read`, `GET /conversations/:id/messages?before`, `GET /conversations/:id/reactions` | wacrmRead / wacrmWrite |
+| Sending | `POST /send` (text, media, template, interactive), `POST /react` | wacrmSend (60/min) |
+| Notifications | `GET /notifications`, `POST /notifications/read` | wacrmRead / wacrmWrite |
+| Media | `POST /uploads/sign`, `GET /media/*`, `GET /media/meta/:mediaId` | wacrmUpload (120/h) / wacrmRead |
+| Pipelines | `GET\|POST /pipelines`, `PATCH\|DELETE /pipelines/:id`, `GET\|POST\|PUT /pipelines/:id/stages`, `DELETE /stages/:id` (409 `STAGE_HAS_DEALS`), `GET /deals?pipelineId&contactId`, `POST /deals`, `PATCH\|DELETE /deals/:id` | wacrmRead / wacrmWrite |
+| Broadcasts | `GET /broadcasts`, `POST /broadcasts/audience`, `POST /broadcasts`, `GET /broadcasts/:id`, `GET /broadcasts/:id/recipients?status`, `POST /broadcasts/:id/send\|cancel\|retry-failed`, `DELETE /broadcasts/:id` | Sending, sending a draft and retrying share WhatsApp Messaging's `whatsappBatchCreate` (30/h). The rest use wacrmRead / wacrmWrite. |
+| Templates | `GET /templates`; `POST /templates/sync`, `POST /templates`, `PATCH\|DELETE /templates/:id` | wacrmRead; wacrmTemplateWrite (30/h) |
+
+Limits: wacrmRead 600/min, wacrmWrite 120/min, wacrmPoll 120/min.
+
+## 13. Environment and Meta setup
+
+**New variables** (backend `env.ts` and every `.env*.example`):
+
+| Variable | Purpose |
+|---|---|
+| `WHATSAPP_WABA_ID` | The WhatsApp Business Account id. Blank makes the template manager read-only. |
+| `WHATSAPP_APP_ID` (optional) | The Meta app id. Needed only for image, video and document template headers. |
+
+**Reused:** every existing `WHATSAPP_*` variable (token, phone number ids, app secret, verify
+token, country codes, test number, send interval), `S3_*` and `APP_BASE_URL`. WACRM does **not**
+depend on `WHATSAPP_ENABLED`; like WhatsApp Messaging, it sends whenever the token and a phone number
+id are set.
+
+**Never introduced**, so they can be deleted along with the old app:
+- the Supabase keys;
+- `ENCRYPTION_KEY`, `META_APP_SECRET`, `META_APP_ID`;
+- `AUTOMATION_CRON_SECRET`;
+- `NEXT_PUBLIC_SITE_URL`, `ALLOWED_INVITE_HOSTS`, `WHATSAPP_TEMPLATES_DRY_RUN`.
+
+**Before going live:**
+1. The Meta token needs **`whatsapp_business_management`** (templates) as well as
+   `whatsapp_business_messaging`.
+2. Subscribe the webhook to **`messages`**, **`message_template_status_update`** and
+   **`message_template_quality_update`**.
+3. Set the bucket's **CORS** to allow, from the admin origin:
+   - **PUT**, for attachments;
+   - **GET**, for downloads. Without it, Download opens the file in a new tab instead.
+4. **Recommended:** set a separate `WHATSAPP_MARKETING_PHONE_NUMBER_ID`. Without one, the WACRM
+   inbox and broadcasts send from the customer number and share its quality rating.
+
+## 14. Tests
+
+| What | How to run | Proves |
+|---|---|---|
+| Unit (vitest + supertest), 7 files, 131 tests | `cd backend && npm test`: `wacrm-routes`, `wacrm-broadcast`, `wacrm-libs`, `wacrm-template-*` (3), `whatsapp-wacrm-client` | The owner-only matrix over every route; validation; demo stores 404; protected templates; audience rules; the ported pure helpers with their upstream cases; the WhatsApp client additions |
+| `backend/scripts/smoke-wacrm.mjs` (83 checks) | Running API + migrated throwaway DB (header of the script) | The end to end: 401/403, contacts = stores, tags/notes/values, signed inbound (replay, stranger, customer sender), `?contactId`, `/events`, reply + forward-only statuses + plain failure reasons, reactions, owner-only photo, assignment notification, template sync + locks, broadcast exclusions / send / idempotency / failure / retry / funnel / draft → send / no delete, pipeline + dashboard + activity |
+| `backend/scripts/smoke-wacrm-webhook-db.ts` (38 checks) | `DATABASE_URL=<throwaway> npx tsx scripts/smoke-wacrm-webhook-db.ts` | The real webhook SQL of all three consumers together: attribution, the buffer, reopening, media kinds, template events, and that WhatsApp Messaging still records the same reply |
+| `npm run test:wacrm-events` (17) | Repo root | The poller's de-duplication |
+| `npm run check:wacrm` | Repo root | No Supabase, no stray `/api/` fetch, no un-prefixed link |
+| Regression | `smoke-whatsapp-marketing.mjs`, `smoke-whatsapp.mjs` | WhatsApp Messaging and the customer messages unchanged |
+
+Like every smoke script here, these refuse the database `backend/.env` points at (the live
+preprod database), and nothing leaves the machine. The scripts run their own stand-in for Meta's
+Graph API (`WHATSAPP_API_BASE_URL`), and S3 points nowhere.
+
+**No browser test exists** (CLAUDE.md §12.3). The screens were checked with `tsc`, lint, the
+production build, and the gate checks: the HTTP status of every page, proxy 403/307, BFF CSRF
+refusals, the error shape, and CSS isolation. Clicking through every screen is still a manual step
+(§15).
+
+## 15. Trying it by hand
+
+1. Migrate a throwaway database and start the API against it, as in `smoke-wacrm.mjs`'s header, with
+   `WHATSAPP_API_BASE_URL` pointing at a stand-in or with real Meta credentials.
+2. Start the admin panel with `BACKEND_API_BASE_URL` pointing at that API. Sign in as the owner admin
+   and open **WACRM** in the sidebar.
+3. Post signed sample webhook deliveries with **`backend/scripts/wacrm-webhook-replay.mjs`**. It can
+   send a text, a reply, an image, a reaction, a stop, a status or a template event, and it refuses
+   a non-local API unless given `--allow-remote`.
+
+What to check:
+- the inbox (filters, reply, attachments, voice note, quick reply, template, reaction, assign);
+- notifications;
+- contacts (read-only), tags, notes and custom values;
+- pipelines (drag a deal);
+- broadcasts (draft, send, stop, retry);
+- templates (sync, lock);
+- the dashboard (range tabs, New ▾).
+
+Then confirm the access rules:
+- an employee admin has no WACRM link and gets 403;
+- the admin pages look the same after visiting WACRM.
+
+## 16. Known limits and risks
+
+- **Shared sender.** Without a separate marketing number, WACRM traffic counts against the customer
+  number's quality rating.
+- **Opt-out spill-over.** A store owner who types an English STOP is also opted out as a *customer*
+  at every store, through the existing `applyOptOut`. This is documented, not changed.
+- **One queue.** WACRM broadcasts and WhatsApp Messaging batches share one queue at about one
+  message a second, so a big batch delays the other.
+- **`updated_at` discipline.** A write that forgets `updated_at = now()` means a missed live update.
+  The smoke test checks one event per kind of change.
+- **Polling load.** Polling and the proxy's role check share the admin panel's limits. That is fine
+  for a few owners, but worth watching.
+- **Single replica.** WACRM polls and sends in-process (the backend must stay at one replica,
+  CLAUDE.md §9).
+- **No data import.** The old CRM app's conversations, tags, notes, deals and templates are not
+  moved. WACRM starts empty apart from the stores, and a template sync brings the WABA's templates
+  back. The plan's optional import script was not written. Retire the old app only once WACRM has
+  been checked in production.
+- **English only.** The CRM's other languages and its `NEXT_PUBLIC_APP_LOCALE` switch were not
+  carried over.
+
+## 17. Later phases (sketch)
+
+- **Phase 2: Automations and Flows.**
+  - New migrations, with the engines ported to `pg`.
+  - An in-process event emitter, fired after commit by the inbound handler, assignment, tagging
+    and store creation.
+  - Waits and time-based triggers on node-cron.
+  - The CRM's `send_webhook` step is dropped.
+  - Dashboard sections for automations and flows already exist, and return zeros until then.
+- **Phase 3: AI Agents.**
+  - AI configuration from env, knowledge documents with full-text search (pgvector only if the
+    server has it), and a usage log.
+  - A flag-gated provider seam.
+  - Auto-reply after commit, with a cap per conversation and a pause when a human takes over.
+
+## 18. Licence
+
+The CRM's code is MIT-licensed. Its licence is kept in `admin-panel/src/wacrm/LICENSE`, with
+shadcn/ui's in `LICENSE-shadcn.md`.

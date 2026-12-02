@@ -8,6 +8,15 @@ import {
   type WaMessageLike,
   type WaStatusLike,
 } from '../whatsapp-marketing/marketing-webhook';
+import {
+  applyCrmInbound,
+  applyCrmStatus,
+  applyCrmTemplateEvent,
+  bufferPendingStatus,
+  isTemplateWebhookField,
+  type WaContactFull,
+} from '../wacrm/wacrm-webhook';
+import type { InboundMessage } from '../../lib/wacrm-inbound';
 
 /**
  * Meta WhatsApp Cloud API webhook (docs/whatsapp-india.md). Two jobs:
@@ -17,8 +26,10 @@ import {
  *   - messages[] → honour STOP. Meta requires opt-out requests to be honoured; until this existed
  *     nothing ever set customer.sms_opt_out_at.
  *
- * The platform owner's WhatsApp Messaging to stores (docs/whatsapp-marketing.md) shares this one
- * webhook: every status and message is also handed to whatsapp-marketing/marketing-webhook.ts.
+ * The platform owner's WhatsApp Messaging to stores (docs/whatsapp-marketing.md) and WACRM, the
+ * platform owner's WhatsApp inbox (docs/wacrm.md), share this one webhook: every status and message
+ * is also handed to whatsapp-marketing/marketing-webhook.ts and wacrm/wacrm-webhook.ts, and template
+ * review events go to WACRM's template manager.
  *
  * Gated by its own secrets, not by WHATSAPP_ENABLED, so Meta's verification handshake can be done
  * before sending is switched on. Unsigned or wrongly signed POSTs are refused before any of this
@@ -70,7 +81,18 @@ type WaMessage = WaMessageLike;
 
 interface WaPayload {
   object?: string;
-  entry?: { changes?: { field?: string; value?: { statuses?: WaStatus[]; messages?: WaMessage[] } }[] }[];
+  entry?: {
+    changes?: {
+      field?: string;
+      value?: {
+        /** Which of our numbers the event is about (the customer sender or the marketing one). */
+        metadata?: { phone_number_id?: string; display_phone_number?: string };
+        contacts?: WaContactFull[];
+        statuses?: WaStatus[];
+        messages?: (WaMessage & InboundMessage)[];
+      } & Record<string, unknown>;
+    }[];
+  }[];
 }
 
 /** The text a customer sent, from a typed message or a tapped (quick-reply) button. */
@@ -86,16 +108,16 @@ function messageText(m: WaMessage): string | null {
  * "sent"), so a row only ever moves forward: queued → sent → delivered, and failed is final.
  * "read" has no value of its own in notification_status; it is a delivered message.
  */
-async function applyStatus(s: WaStatus): Promise<void> {
-  if (!s.id || !s.status) return;
+async function applyStatus(s: WaStatus): Promise<number> {
+  if (!s.id || !s.status) return 0;
   if (s.status === 'sent') {
-    await exec(
+    return exec(
       `update notification set status = 'sent', sent_at = coalesce(sent_at, now())
         where provider_message_id = $1 and channel = 'whatsapp' and status = 'queued'`,
       [s.id],
     );
   } else if (s.status === 'delivered' || s.status === 'read') {
-    await exec(
+    return exec(
       `update notification set status = 'delivered'
         where provider_message_id = $1 and channel = 'whatsapp' and status in ('queued', 'sent')`,
       [s.id],
@@ -103,12 +125,13 @@ async function applyStatus(s: WaStatus): Promise<void> {
   } else if (s.status === 'failed') {
     const e = s.errors?.[0];
     const error = e ? `${e.code ?? 'unknown'}: ${e.title ?? e.message ?? 'failed'}` : 'failed';
-    await exec(
+    return exec(
       `update notification set status = 'failed', error = $2
         where provider_message_id = $1 and channel = 'whatsapp'`,
       [s.id, error.slice(0, 500)],
     );
   }
+  return 0;
 }
 
 /**
@@ -131,9 +154,11 @@ async function applyOptOut(from: string): Promise<void> {
  * Never throws for a bad item: Meta retries the whole delivery on anything but a 200.
  *
  * Each item also goes to WhatsApp Messaging (the platform owner's templates to stores,
- * docs/whatsapp-marketing.md), in its own try so a failure on one side never skips the other.
- * Meta's ids are unique, so a status updates a `notification` row or a `whatsapp_message` row,
- * never both.
+ * docs/whatsapp-marketing.md) and to WACRM (docs/wacrm.md), each in its own try so a failure on one
+ * side never skips another. Meta's ids are unique, so a status updates a `notification`, a
+ * `whatsapp_message` or a `wacrm_message` row, never two. A status none of them knows yet is
+ * buffered for WACRM's send path (Meta can be faster than our insert). One log line per item says
+ * which consumer took it.
  */
 export async function handleWhatsAppWebhook(payload: unknown): Promise<void> {
   const body = (payload ?? {}) as WaPayload;
@@ -142,17 +167,37 @@ export async function handleWhatsAppWebhook(payload: unknown): Promise<void> {
     for (const change of entry.changes ?? []) {
       const value = change.value;
       if (!value) continue;
-      for (const s of value.statuses ?? []) {
+      // Template review events (WACRM's template manager) carry no statuses or messages.
+      if (isTemplateWebhookField(change.field)) {
         try {
-          await applyStatus(s);
+          const rows = await applyCrmTemplateEvent(change.field!, value as Parameters<typeof applyCrmTemplateEvent>[1]);
+          logger.info({ event: change.field, handler: 'wacrm', rows }, 'WhatsApp template event');
+        } catch (err) {
+          logger.warn({ err, event: change.field }, 'WACRM template event could not be applied');
+        }
+        continue;
+      }
+      const phoneNumberId = value.metadata?.phone_number_id;
+      for (const s of value.statuses ?? []) {
+        const rows = { customer: 0, marketing: 0, wacrm: 0 };
+        try {
+          rows.customer = await applyStatus(s);
         } catch (err) {
           logger.warn({ err, status: s.status }, 'WhatsApp status update failed');
         }
         try {
-          await applyMarketingStatus(s);
+          rows.marketing = await applyMarketingStatus(s);
         } catch (err) {
           logger.warn({ err, status: s.status }, 'WhatsApp marketing status update failed');
         }
+        let buffered = false;
+        try {
+          rows.wacrm = await applyCrmStatus(s);
+          if (!rows.customer && !rows.marketing && !rows.wacrm) buffered = await bufferPendingStatus(s, phoneNumberId);
+        } catch (err) {
+          logger.warn({ err, status: s.status }, 'WACRM status update failed');
+        }
+        logger.info({ event: 'status', wamid: s.id, status: s.status, rows, buffered }, 'WhatsApp status');
       }
       for (const m of value.messages ?? []) {
         if (!m.from) continue;
@@ -167,6 +212,15 @@ export async function handleWhatsAppWebhook(payload: unknown): Promise<void> {
           await applyMarketingReply(m);
         } catch (err) {
           logger.warn({ err }, 'WhatsApp marketing reply could not be recorded');
+        }
+        try {
+          const crm = await applyCrmInbound(m, value.contacts, phoneNumberId);
+          logger.info(
+            { event: 'message', wamid: m.id, type: m.type, handler: 'wacrm', stored: crm.stored, reason: crm.reason, via: crm.attribution },
+            'WhatsApp inbound message',
+          );
+        } catch (err) {
+          logger.warn({ err, wamid: m.id }, 'WACRM inbound message could not be stored');
         }
       }
     }

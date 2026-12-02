@@ -7,7 +7,6 @@ import {
   type WhatsAppTemplateDef,
 } from '../../config/whatsapp-templates';
 import { exec, many, one, transaction } from '../../db/pool';
-import { isDemoStorePhone } from '../../domain/demo-stores';
 import { AppError, Errors } from '../../domain/errors';
 import { marketingSendingReady, sendWhatsAppTemplate } from '../../integrations/whatsapp';
 import { plainErrorReason } from '../../lib/whatsapp-errors';
@@ -21,6 +20,16 @@ import {
   type MarketingStore,
   type RenderedTemplate,
 } from '../../lib/whatsapp-marketing-render';
+import {
+  STORE_SELECT,
+  countExclusions,
+  judge,
+  storesByIds,
+  toStore,
+  type ExclusionReason,
+  type Judged,
+  type StoreRow,
+} from './audience';
 import { pokeMarketingWorker } from './marketing-worker';
 import { buildStoreFilterSql, type StoreFilters } from './store-filters';
 
@@ -28,73 +37,24 @@ import { buildStoreFilterSql, type StoreFilters } from './store-filters';
  * WhatsApp Messaging: the platform owner's template messages to STORES (docs/whatsapp-marketing.md).
  * Every route reaching this is owner-only (marketing.routes.ts, behind requireOwner).
  *
- * Who can be messaged is decided here, once, for the store table, the Review step and the send
- * itself: a demo store, an opted-out store, a number marked invalid, a number that isn't a phone
- * number or isn't in WHATSAPP_COUNTRY_CODES, and every store after the first that shares a number
- * are left out, and the Review step says how many of each.
+ * Who can be messaged is decided once (audience.ts, shared with WACRM broadcasts), for the store
+ * table, the Review step and the send itself: a demo store, an opted-out store, a number marked
+ * invalid, a number that isn't a phone number or isn't in WHATSAPP_COUNTRY_CODES, and every store
+ * after the first that shares a number are left out, and the Review step says how many of each.
+ *
+ * WACRM broadcasts (docs/wacrm.md) are batches here too, with source = 'wacrm': they ride the same
+ * background sender and webhook, and show in History under their own name. Their failures are not
+ * on this page's Failed list: they are retried from the WACRM broadcast, which knows how to
+ * re-render a WACRM template (retryFailed below only knows the code-defined ones).
  */
 
-/** Why a store is left out. Checked in this order, so each store has one reason. */
-export type ExclusionReason = 'demo' | 'opted_out' | 'invalid' | 'other_country' | 'duplicate';
-export const EXCLUSION_REASONS: readonly ExclusionReason[] = ['opted_out', 'invalid', 'other_country', 'duplicate', 'demo'];
+export { EXCLUSION_REASONS, type ExclusionReason } from './audience';
 
 /** More stores than this matching the filters is refused: narrow them. The platform has hundreds. */
 const MAX_STORES = 5000;
 
 const WHATSAPP_DISABLED_MESSAGE =
   'WhatsApp is not set up on this server: WHATSAPP_ACCESS_TOKEN and a phone number ID are needed (WHATSAPP_ENABLED is not).';
-
-interface StoreRow {
-  id: string;
-  name: string | null;
-  slug: string | null;
-  category: string | null;
-  area: string | null;
-  city: string | null;
-  phone_full: string | null;
-  whatsapp_phone: string | null;
-  timezone: string | null;
-  is_active: boolean;
-  created_at: Date;
-  whatsapp_opted_out: boolean;
-  whatsapp_invalid: boolean;
-  whatsapp_interested: boolean;
-  last_whatsapp_at: Date | null;
-  last_status: string | null;
-  last_message_at: Date | null;
-  last_template: string | null;
-}
-
-/** Every store with its last marketing message (`lm`); buildStoreFilterSql writes the WHERE. */
-const STORE_SELECT = `
-  select b.id, b.name, b.slug, b.category, b.area, b.city, b.phone_full, b.whatsapp_phone, b.timezone, b.is_active,
-         b.created_at, b.whatsapp_opted_out, b.whatsapp_invalid, b.whatsapp_interested, b.last_whatsapp_at,
-         lm.status as last_status, lm.at as last_message_at, lm.template_name as last_template
-    from business b
-    left join lateral (
-      select m.status, coalesce(m.replied_at, m.read_at, m.delivered_at, m.failed_at, m.sent_at, m.created_at) as at,
-             m.template_name
-        from whatsapp_message m
-       where m.business_id = b.id and m.status not in ('cancelled', 'skipped')
-       order by m.created_at desc
-       limit 1
-    ) lm on true`;
-
-function toStore(
-  r: Pick<StoreRow, 'id' | 'name' | 'area' | 'city' | 'category' | 'phone_full' | 'whatsapp_phone' | 'timezone'>,
-): MarketingStore {
-  return {
-    id: r.id,
-    name: r.name,
-    area: r.area,
-    city: r.city,
-    category: r.category,
-    phoneFull: r.phone_full,
-    whatsappPhone: r.whatsapp_phone,
-    // send.date / send.time are on the store's clock, like its customers' messages.
-    timezone: r.timezone || env.DEFAULT_TIMEZONE,
-  };
-}
 
 function requireTemplate(name: string): WhatsAppTemplateDef {
   const def = findWhatsAppTemplate(name);
@@ -106,49 +66,6 @@ function assertSendingReady(): void {
   if (!marketingSendingReady()) throw Errors.conflict('WHATSAPP_DISABLED', WHATSAPP_DISABLED_MESSAGE);
 }
 
-/** The reason a store can't be messaged, judged on the store alone (duplicates come after). */
-function storeExclusion(r: StoreRow): ExclusionReason | null {
-  // The homepage demo stores and the /demo-store example are TejoTime's own showcase.
-  if (isDemoStorePhone(r.phone_full) || r.slug === 'demo-store') return 'demo';
-  if (r.whatsapp_opted_out) return 'opted_out';
-  if (r.whatsapp_invalid) return 'invalid';
-  return recipientProblem(recipientDigits(toStore(r)), whatsappCountryCodes);
-}
-
-interface Judged {
-  row: StoreRow;
-  phone: string;
-  exclusion: ExclusionReason | null;
-}
-
-/**
- * Judges every store, then keeps one store per number — the oldest — and marks the rest
- * `duplicate`, so a number shared by two stores gets one message, not two.
- */
-function judge(rows: StoreRow[]): Judged[] {
-  const items: Judged[] = rows.map((row) => ({ row, phone: recipientDigits(toStore(row)), exclusion: storeExclusion(row) }));
-  const keeper = new Map<string, StoreRow>();
-  for (const it of items) {
-    if (it.exclusion) continue;
-    const kept = keeper.get(it.phone);
-    const older =
-      !kept ||
-      it.row.created_at.getTime() < kept.created_at.getTime() ||
-      (it.row.created_at.getTime() === kept.created_at.getTime() && it.row.id < kept.id);
-    if (older) keeper.set(it.phone, it.row);
-  }
-  for (const it of items) {
-    if (!it.exclusion && keeper.get(it.phone)?.id !== it.row.id) it.exclusion = 'duplicate';
-  }
-  return items;
-}
-
-function countExclusions(items: Judged[]): Record<ExclusionReason, number> {
-  const counts: Record<ExclusionReason, number> = { opted_out: 0, invalid: 0, other_country: 0, duplicate: 0, demo: 0 };
-  for (const it of items) if (it.exclusion) counts[it.exclusion] += 1;
-  return counts;
-}
-
 async function storesMatching(filters: StoreFilters): Promise<{ rows: StoreRow[]; truncated: boolean }> {
   const { where, params } = buildStoreFilterSql(filters, env.DEFAULT_TIMEZONE);
   const rows = await many<StoreRow>(
@@ -156,11 +73,6 @@ async function storesMatching(filters: StoreFilters): Promise<{ rows: StoreRow[]
     params,
   );
   return { rows: rows.slice(0, MAX_STORES), truncated: rows.length > MAX_STORES };
-}
-
-async function storesByIds(ids: string[]): Promise<StoreRow[]> {
-  if (ids.length === 0) return [];
-  return many<StoreRow>(`${STORE_SELECT} where b.id = any($1::uuid[]) order by b.created_at desc, b.id`, [ids]);
 }
 
 function storeDto(it: Judged) {
@@ -446,9 +358,11 @@ export async function createBatch(adminId: string, input: AudienceInput & { requ
 interface BatchRow {
   id: string;
   template_name: string;
+  source: 'messaging' | 'wacrm';
+  name: string | null;
   created_at: Date;
   finished_at: Date | null;
-  status: 'sending' | 'completed' | 'cancelled';
+  status: 'draft' | 'scheduled' | 'sending' | 'completed' | 'cancelled';
   total: number;
   retry_of: string | null;
   test_to: string | null;
@@ -467,7 +381,7 @@ interface BatchRow {
  * also delivered and sent, so each count includes the ones after it.
  */
 const BATCH_SELECT = `
-  select b.id, b.template_name, b.created_at, b.finished_at, b.status, b.total, b.retry_of, b.test_to,
+  select b.id, b.template_name, b.source, b.name, b.created_at, b.finished_at, b.status, b.total, b.retry_of, b.test_to,
          a.name as created_by_name,
          count(m.id) filter (where m.status in ('queued', 'sending')) as pending,
          count(m.id) filter (where m.status in ('sent', 'delivered', 'read', 'replied')) as sent,
@@ -487,6 +401,9 @@ function batchDto(r: BatchRow) {
     id: r.id,
     templateName: r.template_name,
     templateLabel: findWhatsAppTemplate(r.template_name)?.label ?? r.template_name,
+    /** 'wacrm' for a WACRM broadcast; History shows those under their broadcast name. */
+    source: r.source,
+    name: r.name,
     createdAt: r.created_at,
     finishedAt: r.finished_at,
     status: r.status,
@@ -532,7 +449,8 @@ export interface BatchListFilters {
 }
 
 export async function listBatches(f: BatchListFilters) {
-  const clauses: string[] = [];
+  // A WACRM draft or scheduled broadcast has sent nothing yet, so it is not history.
+  const clauses: string[] = [`b.status not in ('draft', 'scheduled')`];
   const params: unknown[] = [];
   const p = (v: unknown) => {
     params.push(v);
@@ -547,7 +465,7 @@ export async function listBatches(f: BatchListFilters) {
     clauses.push(`b.status = ${p(f.status)}`);
   }
   const rows = await many<BatchRow>(
-    `${BATCH_SELECT} ${clauses.length ? `where ${clauses.join(' and ')}` : ''}
+    `${BATCH_SELECT} where ${clauses.join(' and ')}
       group by b.id, a.name
       order by b.created_at desc
       limit 200`,
@@ -639,9 +557,15 @@ export interface FailedFilters {
   to?: string;
 }
 
+/**
+ * Only WhatsApp Messaging's own batches. A WACRM broadcast's failures are retried from WACRM:
+ * retryFailed here can't find a WACRM template in code, and would close them unretried.
+ */
+const OWN_BATCH = `exists (select 1 from whatsapp_batch ob where ob.id = m.batch_id and ob.source = 'messaging')`;
+
 /** Every failed message not dealt with yet (retried, or its number marked invalid). */
 export async function listFailed(f: FailedFilters) {
-  const clauses = [`m.status = 'failed'`, 'm.resolved_at is null'];
+  const clauses = [`m.status = 'failed'`, 'm.resolved_at is null', OWN_BATCH];
   const params: unknown[] = [];
   const p = (v: unknown) => {
     params.push(v);
@@ -679,7 +603,7 @@ export async function listFailed(f: FailedFilters) {
 /** The sidebar badge. */
 export async function failedCount() {
   const row = await one<{ n: string }>(
-    `select count(*) as n from whatsapp_message where status = 'failed' and resolved_at is null`,
+    `select count(*) as n from whatsapp_message m where m.status = 'failed' and m.resolved_at is null and ${OWN_BATCH}`,
   );
   return { count: Number(row?.n ?? 0) };
 }
@@ -692,8 +616,8 @@ export async function failedCount() {
 export async function retryFailed(adminId: string, messageIds: string[]) {
   assertSendingReady();
   const failed = await many<{ id: string; batch_id: string; business_id: string; template_name: string }>(
-    `select id, batch_id, business_id, template_name from whatsapp_message
-      where id = any($1::uuid[]) and status = 'failed' and resolved_at is null`,
+    `select m.id, m.batch_id, m.business_id, m.template_name from whatsapp_message m
+      where m.id = any($1::uuid[]) and m.status = 'failed' and m.resolved_at is null and ${OWN_BATCH}`,
     [messageIds],
   );
   if (failed.length === 0) throw Errors.notFound('None of these are open failed messages.');

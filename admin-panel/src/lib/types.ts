@@ -921,9 +921,14 @@ export interface WhatsAppBatch {
   id: string;
   templateName: string;
   templateLabel: string;
+  /** "wacrm" for a WACRM broadcast (docs/wacrm.md); History shows it under its broadcast name. */
+  source: "messaging" | "wacrm";
+  /** The WACRM broadcast name; null for a WhatsApp Messaging batch. */
+  name: string | null;
   createdAt: string;
   finishedAt: string | null;
-  status: "sending" | "completed" | "cancelled";
+  // History never lists a WACRM draft or scheduled broadcast, but a batch read by id can be one.
+  status: "draft" | "scheduled" | "sending" | "completed" | "cancelled";
   total: number;
   retryOf: string | null;
   createdBy: string | null;

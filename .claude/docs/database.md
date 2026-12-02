@@ -58,6 +58,7 @@ written to be **idempotent / re-runnable**.
 | 0045 | `customer_followup.sql` | `customer_followup` (one current-state row per customer: what a "Due to come back" call achieved — snooze or not interested) and the partial visit index `(business_id, customer_id, completed_at desc)` ([docs/customer-due-list.md](../../docs/customer-due-list.md)) |
 | 0047 | `whatsapp_marketing.sql` | WhatsApp Messaging (platform owner → stores). `business` gains `whatsapp_phone` (a marketing-only number), `whatsapp_opted_out`, `whatsapp_invalid`, `whatsapp_interested`, `last_whatsapp_at`; new `whatsapp_batch` (`request_id` unique = idempotency key, `test_to` = which test number it was created under) and `whatsapp_message` (one row per store per batch; unique `wamid`; status queued → sending → sent → delivered → read → replied, or failed / skipped / cancelled; `resolved_at` closes a failure). Text + checks, no enums ([docs/whatsapp-marketing.md](../../docs/whatsapp-marketing.md)) |
 | 0046 | `checkout_tips.sql` | `business.tip_enabled` (unused: the switch was dropped 2026-10-30), `visit.tip_paise`, `card_payment.tip_paise` (both `>= 0`). `queue_checkout` gains `p_tip_paise` (4-arg signature dropped) and `card_payment_start` gains `p_tip_paise` (old signature dropped); `card_payment_complete` banks `charged - tip` as the bill and the tip apart; `visit_commission` is dropped and recreated with `tip_paise` appended ([docs/checkout-tips.md](../../docs/checkout-tips.md)) |
+| 0048 | `wacrm.sql` | WACRM, the WhatsApp CRM in the admin panel. **17 new `wacrm_*` tables** (§3 "WACRM tables"). `whatsapp_batch` gains `source` (`messaging` \| `wacrm`, default `messaging`), `name`, `template_id` → `wacrm_template`, `template_language`, `template_variables` jsonb, `header_media_key`, `scheduled_at`, and its status check widens to `draft` / `scheduled` (**a draft has no `whatsapp_message` rows**). New index on `business` `coalesce(nullif(whatsapp_phone,''), phone_full)` (inbound lookup, contact search). No triggers: every WACRM write sets `updated_at = now()` itself, because the admin panel polls on it. Additive and re-runnable ([docs/wacrm.md](../../docs/wacrm.md)) |
 
 > **`0016` is duplicated** across two independent files. Ordering relies on the filename sort, which
 > is deterministic. **Use a strictly increasing prefix from 0025 onward.**
@@ -113,7 +114,9 @@ Added later: `country_code`, `phone_number`, **`phone_full` (generated column,
 `theme` jsonb, `instagram_url`, `facebook_url`, `twitter_url`, `linkedin_url`, `yelp_url`,
 `created_by_admin_id`, and (0047, WhatsApp Messaging) `whatsapp_phone`, `whatsapp_opted_out`,
 `whatsapp_invalid`, `whatsapp_interested`, `last_whatsapp_at`: the store as a RECIPIENT of the
-platform owner's WhatsApp templates, apart from its customers' `sms_opt_out_at`.
+platform owner's WhatsApp templates, apart from its customers' `sms_opt_out_at`. The store is also
+WACRM's contact (0048, read-only, built when read). `coalesce(nullif(whatsapp_phone,''), phone_full)`
+is indexed so an inbound WhatsApp message finds its store.
 
 `phone_full` is the microsite's by-phone lookup key (`/{phone}` route → `GET
 /public/businesses/by-phone/:phone`).
@@ -350,7 +353,7 @@ as a Date and normalise in TS.
 | `master_data` | admin lookup values, `team_noun` | live |
 | `inquiry` | marketing lead capture | live |
 | `notification` | outbound message log | partial |
-| `whatsapp_batch`, `whatsapp_message` | WhatsApp Messaging: the platform owner's template sends to stores and each message's status, matched by the webhook on `wamid` (0047) | live |
+| `whatsapp_batch`, `whatsapp_message` | The platform owner's template sends to stores and each message's status, matched by the webhook on `wamid` (0047). `source` (0048) says whose batch it is: `messaging` (WhatsApp Messaging) or `wacrm` (a WACRM broadcast); both are drained by the same background sender | live |
 | `token_counter` | daily ticket numbering | live |
 | `payment` | payments | **scaffolding only** |
 | `otp_verification` | OTP | **scaffolding only** |
@@ -359,6 +362,29 @@ as a Date and normalise in TS.
 
 `auth_session` has `user_agent` and `ip` columns that are **never written**, so there is no session
 list and no targeted revoke.
+
+### WACRM tables (0048)
+
+The admin panel's WhatsApp CRM ([docs/wacrm.md](../../docs/wacrm.md)). Platform-wide, not
+per-tenant: the rows belong to the platform owner, and a store appears only as `business_id`.
+Most tables carry `updated_at`, and **every write to one sets `updated_at = now()` in its SQL**:
+there are no triggers, and `GET /admin/wacrm/events` polls on it.
+
+| Table | Purpose |
+|---|---|
+| `wacrm_settings` | one row (`id boolean pk check (id)`): `default_currency`, `reply_target_minutes` 1–1440 |
+| `wacrm_presence` | `admin_id` pk → `admins`, online / away, `last_seen_at` |
+| `wacrm_tag`, `wacrm_business_tag` | tags (unique `lower(name)`) and which store carries which |
+| `wacrm_custom_field`, `wacrm_custom_value` | field definitions (unique `lower(field_name)`) and each store's value |
+| `wacrm_note` | notes about a store, by an admin |
+| `wacrm_conversation` | **one per store** (unique `business_id`): status open / pending / closed, `assigned_admin_id`, `unread_count`, `last_message_*`, `first_inbound_at`, `last_inbound_at`, `last_reply_at`, `closed_at`, `wa_profile_name` |
+| `wacrm_message` | sender customer / agent / bot, content type, text, `media_key` (our private `wacrm/…` copy) or `media_id` (still on Meta) + `media_attempts`, template name/language, **unique `wamid`**, status sending → sent → delivered → read, or failed with `error_code` / `error_title` / `error_details`, reply-to, interactive payloads |
+| `wacrm_reaction` | one per message per actor (`coalesce(actor_admin_id, zero uuid)`), soft-deleted with `deleted_at` |
+| `wacrm_pending_status` | a delivery status that arrived before its message was stored; applied by the send, purged hourly |
+| `wacrm_notification` | for an admin (recipient), e.g. `conversation_assigned` |
+| `wacrm_template` | Meta templates synced from the WABA, unique `(name, language)`, with Meta's status, rejection reason and quality |
+| `wacrm_quick_reply` | text or interactive canned replies |
+| `wacrm_pipeline`, `wacrm_stage`, `wacrm_deal` | sales pipelines; a deal links a store and its conversation, `value_minor bigint` (integer minor units) + `currency` |
 
 ---
 

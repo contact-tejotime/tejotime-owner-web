@@ -108,10 +108,14 @@ backend/src/
   middleware/       authenticate, authorize, require-permission, validate, rate-limit,
                     request-id, error-handler
   modules/<name>/   <name>.routes.ts + <name>.service.ts (+ .schemas.ts)
+  modules/wacrm/    the admin panel's WhatsApp CRM (docs/wacrm.md): one routes + service pair per
+                    area, wacrm-webhook.ts (its webhook consumer), stores.ts (contacts = stores),
+                    mounted at /admin/wacrm behind requireOwner
   realtime/         io.ts (namespaces + handshake auth), emitters.ts
-  jobs/scheduler.ts in-process node-cron
-  lib/              queue-engine.ts (pure), eta-notify.ts, time, phone, format, ttl-cache
-  integrations/     storage (S3), sms, email — provider seams
+  jobs/scheduler.ts in-process node-cron (incl. WACRM's 5-min media sweep + hourly status purge)
+  lib/              queue-engine.ts (pure), eta-notify.ts, time, phone, format, ttl-cache,
+                    wacrm-*.ts (pure helpers ported from the CRM, with their upstream tests)
+  integrations/     storage (S3), sms, email, whatsapp — provider seams
   observability/    health.ts
 ```
 
@@ -154,6 +158,16 @@ cannot read. So `components/LiveRefresh.tsx` trades it for a ticket:
 The pages that use it are Dashboard, Appointments and Calendar. Details are in
 [docs/owner-web-live-queue.md](../../docs/owner-web-live-queue.md).
 
+**WACRM polls; it uses no socket** ([docs/wacrm.md](../../docs/wacrm.md) §10). The CRM it came from
+used Supabase Realtime. In the admin panel:
+- **One poller per tab** (`src/wacrm/realtime/provider.tsx`) calls `GET /admin/wacrm/events?since=`
+  through the BFF. It polls every 2 s while the tab is visible and every 15 s while hidden.
+- **The server** re-reads a 10 s overlap behind the cursor, because `updated_at` is a transaction's
+  *start* time.
+- **`realtime/dedupe.ts`** drops rows already seen, by `(id, updated_at)`, and turns the rest into
+  the INSERT / UPDATE events the CRM's hooks expect.
+- **This depends on every WACRM write setting `updated_at = now()`.** There are no triggers.
+
 ---
 
 ## 5. Why the backend is pinned to one replica
@@ -162,6 +176,10 @@ The Socket.IO adapter, the `express-rate-limit` store, and the `node-cron` sched
 **in-process**. A second replica would split realtime rooms across instances, halve the effective
 rate limits, and run every cron sweep twice. `numReplicas` must stay `1` until there is a Redis
 Socket.IO adapter, a Redis rate-limit store, and cron moved to a dedicated worker.
+
+WhatsApp Messaging's background sender (`marketing-worker.ts`) is in-process too, and it also sends
+WACRM broadcasts. Its claim uses `for update skip locked`, so two processes never send one row twice.
+A second replica would still double the send rate Meta sees.
 
 ---
 
@@ -190,6 +208,13 @@ axes, one of them being each Appearance panel's `key()` dirty-check. An axis mis
 list is silently **unsaveable**, with no error anywhere.
 
 > None of `check:theme`, `check:crop`, `check:axes`, `test:theme` run in CI. Run them by hand.
+
+**`admin-panel/src/wacrm/` is not a mirror.** It is a one-time port of the open-source CRM
+(ArnasDon/wacrm, MIT, licence kept in that folder), changed to call TejoTime's API. Nothing keeps it
+in step with upstream. `npm run check:wacrm` stops the port's old habits from coming back:
+- a Supabase import;
+- a `fetch("/api/…")` outside `/api/wacrm/`;
+- a link to a CRM screen without `/wacrm`.
 
 ---
 
@@ -222,12 +247,29 @@ exported from `MarketingChrome.tsx`. Shared style helpers live in their own non-
 `npx tsc --noEmit` does **not** catch this. Run `npm run build` when touching anything imported
 across that boundary.
 
+**admin-panel has two root layouts** (2026-12-02, [docs/wacrm.md](../../docs/wacrm.md) §11):
+`app/(admin)` (the panel: login and `(protected)`) and `app/(wacrm)` (WACRM, full screen, dark).
+- **Why:** the two CSS systems never load on one page.
+- **Moving between them is a full page load.**
+- **An unmatched URL** belongs to neither layout, so `app/global-not-found.tsx` serves it
+  (`experimental.globalNotFound` in `next.config.ts`).
+- **The traps:**
+  - WACRM's layout streams before its pages, so a page `redirect()` arrives as a **200**. `/wacrm`
+    → `/wacrm/dashboard` is therefore a 307 in `src/proxy.ts`, after the owner-only role check.
+  - `public/wacrm-static/` (the voice-note encoder worker and the inbox background) is excluded
+    from the proxy's matcher, like the other static files.
+
 ---
 
 ## 8. Styling and strings
 
 - `frontend` uses **Tailwind v4** (`@tailwindcss/postcss`). `owner-web` and `admin-panel` use
   **hand-written CSS custom properties** in `globals.css`. Three web apps, two styling systems.
+  - **The one exception is admin-panel's WACRM.** It keeps the CRM's Tailwind v4 and UI kit in its
+    own root layout: `app/(wacrm)/wacrm.css` scans only `src/wacrm` and `app/(wacrm)`. The admin
+    pages ship byte-identical CSS to before.
+  - **Its strings** are the CRM's `next-intl` messages (`src/wacrm/messages/en.json`, read with
+    `useTranslations`), not the panel's `t`.
 - Every app has `src/i18n/{en.json,index.ts}` exporting `t` (the plain parsed JSON), `format()`
   and `plural()`. `t` is a plain object with no provider, so it works identically in Server and
   Client Components, and a typo fails the build.

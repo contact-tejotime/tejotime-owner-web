@@ -5,6 +5,8 @@ import { logger } from '../config/logger';
 import { broadcastQueue } from '../modules/queue/queue.service';
 import { appointmentReminderSweep } from '../modules/notifications/sms-dispatch';
 import { recurringSweep } from '../modules/appointments/series.service';
+import { mirrorSweep } from '../modules/wacrm/media.service';
+import { purgePendingStatuses } from '../modules/wacrm/wacrm-webhook';
 
 /**
  * In-process scheduled jobs (single instance). Swap for BullMQ + Redis workers
@@ -105,7 +107,16 @@ export function startScheduler(): void {
     recurringSweep().catch((err) => logger.error({ err }, 'recurringSweep failed'));
   });
   recurringSweep().catch((err) => logger.error({ err }, 'recurringSweep (startup) failed'));
+  // Every 5 minutes: copy WACRM inbound media the webhook's own copy missed (docs/wacrm.md). Meta
+  // keeps a file only for a while, so a copy that failed once is retried, up to 5 tries.
+  cron.schedule('*/5 * * * *', () => {
+    mirrorSweep().catch((err) => logger.error({ err }, 'wacrm mirrorSweep failed'));
+  });
+  // Hourly: drop WACRM delivery statuses no message claimed within an hour.
+  cron.schedule('23 * * * *', () => {
+    purgePendingStatuses().catch((err) => logger.error({ err }, 'wacrm purgePendingStatuses failed'));
+  });
   logger.info(
-    'Scheduler started (eta-notify-sweep, appointment-reminder, stale-cleanup, otp-purge, session-purge, recurring-sweep)',
+    'Scheduler started (eta-notify-sweep, appointment-reminder, stale-cleanup, otp-purge, session-purge, recurring-sweep, wacrm-media-sweep, wacrm-status-purge)',
   );
 }

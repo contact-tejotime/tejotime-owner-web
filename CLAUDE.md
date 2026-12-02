@@ -57,7 +57,7 @@ app has its own `package.json`, `package-lock.json`, and `node_modules`.
 |---|---|---|---|
 | `backend/` | `tejotime-api` | Express 4 + TypeScript + Postgres (no ORM) + Socket.IO + node-cron | 8080 |
 | `frontend/` | `tejotime-web` | Next.js 16 / React 19 — marketing site + public customer microsite | 3000 |
-| `admin-panel/` | `tejotime-admin` | Next.js 16 — **platform** admin (provisioning, analytics, billing) | 3001 |
+| `admin-panel/` | `tejotime-admin` | Next.js 16 — **platform** admin (provisioning, analytics, billing, WhatsApp Messaging, WACRM) | 3001 |
 | `owner-web/` | `tejotime-owner-web` | Next.js 16 — **business owner/staff** portal | 3002 |
 | `app/` | `tejotime-mobile` | Expo 56 / React Native 0.85 / expo-router — owner mobile app | Expo |
 | `docs/` | — | Written specification (see caveat below) | — |
@@ -84,7 +84,10 @@ Dev: `tsx` (watch/run), `vitest`, `eslint`, `supertest` (router-level HTTP tests
 **Web apps** — Next.js 16.2.9, React 19.2.4, TypeScript 5, App Router, Server Components.
 `frontend` also uses Tailwind v4 (`@tailwindcss/postcss`), `socket.io-client`, `qrcode.react`.
 `admin-panel` uses `recharts`. All three use `libphonenumber-js`. `owner-web` and `admin-panel`
-use **plain CSS custom properties + `globals.css`**, not Tailwind.
+use **plain CSS custom properties + `globals.css`**, not Tailwind. The one exception is admin-panel's
+WACRM screens (`app/(wacrm)`). They keep the CRM's Tailwind v4 and UI kit (`@base-ui/react`,
+`next-intl`, `@dnd-kit`, `sonner`, `lucide-react`, …), inside their own root layout
+([docs/wacrm.md](docs/wacrm.md) §11).
 
 **Mobile** — Expo 56, expo-router (typed routes, React Compiler on), expo-secure-store (token
 storage), react-native-reanimated 4, socket.io-client, expo-screen-orientation (tablets rotate,
@@ -189,8 +192,26 @@ observability/     health.ts (/healthz liveness, /readyz db-readiness)
   - Sends are batches drained by an in-process background sender (`marketing-worker.ts`, ~1/s,
     started by `server.ts`).
   - It reuses the WhatsApp client and webhook. Customer messages are untouched.
-- Webhooks: `/webhooks/payments`, `/webhooks/sms` (both inert), and `/webhooks/whatsapp` (live: Meta's
-  signed delivery reports and STOP replies, see [docs/whatsapp-india.md](docs/whatsapp-india.md)).
+- **WACRM** (`/admin/wacrm/*`, [docs/wacrm.md](docs/wacrm.md), 2026-12-02) is the open-source
+  WhatsApp CRM (ArnasDon/wacrm, MIT), moved off Supabase into this backend and the admin panel's
+  `/wacrm`.
+  - **Phase 1 only:** inbox, contacts, pipelines, broadcasts, Meta templates, dashboard. Automations,
+    Flows and AI Agents come later.
+  - **Owner-only**, like WhatsApp Messaging: `requireOwner` on the whole router, and a 403 from
+    `proxy.ts` for the pages.
+  - **Its contacts are the stores**, read-only: the super owner's name, the store's name, its WhatsApp
+    number. Demo stores never appear. Tags, notes and custom values about a store are WACRM's own.
+  - **Broadcasts** are `whatsapp_batch` rows with `source='wacrm'`, sent by WhatsApp Messaging's
+    background sender with the same exclusions. WhatsApp Messaging's Failed list and retry cover
+    `source='messaging'` only.
+  - **Responses** keep the CRM's snake_case row shapes (§16's one exception). Live updates are polled
+    (`GET /events`), not Socket.IO.
+- Webhooks: `/webhooks/payments`, `/webhooks/sms` (both inert), and `/webhooks/whatsapp`.
+  - `/webhooks/whatsapp` is live: Meta's signed delivery reports and STOP replies, see
+    [docs/whatsapp-india.md](docs/whatsapp-india.md).
+  - It feeds three consumers, each in its own `try`: the customer messages, WhatsApp Messaging, and
+    WACRM. WACRM takes store owners' messages to the marketing sender, and template review events
+    ([docs/wacrm.md](docs/wacrm.md) §6).
 
 ### Realtime (Socket.IO)
 
@@ -206,7 +227,8 @@ Events: `queue:snapshot`, `queue:entry.started|completed`, `availability:updated
 `customer:followup` (a call logged or undone on the "Due to come back" list).
 **All emits happen after the DB commit.** A staff socket deliberately does **not** join the
 business room (it would leak the whole shop's queue); seat-scoped emits are not implemented yet,
-so staff clients fall back to polling.
+so staff clients fall back to polling. WACRM in the admin panel does not use Socket.IO at all: it
+polls `GET /admin/wacrm/events` through its BFF ([docs/wacrm.md](docs/wacrm.md) §10).
 
 ---
 
@@ -260,6 +282,19 @@ tip parameter (old signatures dropped); `card_payment_complete` splits the charg
 - `whatsapp_batch` has `request_id` (unique, the idempotency key) and `test_to` (only a server with
   the same `WHATSAPP_TEST_TO` sends it).
 - `whatsapp_message` is one row per store per batch, matched by the webhook on its unique `wamid`.
+
+0048 is WACRM ([docs/wacrm.md](docs/wacrm.md)):
+- **17 new `wacrm_*` tables.** They are prefixed because `notification` and `whatsapp_message`
+  already mean something else here. They hold:
+  - settings, presence, tags, custom fields and values, and notes;
+  - conversations (one per store), messages (unique `wamid`), reactions, a buffer for early delivery
+    statuses, and notifications for admins;
+  - templates, quick replies, pipelines, stages, and deals (`value_minor`, integer minor units).
+- **`whatsapp_batch`** gains `source` (`messaging` | `wacrm`), `name`, `template_id`,
+  `template_language`, `template_variables`, `header_media_key`, `scheduled_at`, and the `draft` /
+  `scheduled` statuses. **A draft has no `whatsapp_message` rows.**
+- **An expression index** on `coalesce(nullif(whatsapp_phone,''), phone_full)`, for inbound lookup.
+- **No triggers:** every WACRM write sets `updated_at = now()`, because live updates poll on it.
 
 Notable constraints and conventions:
 - UUID PKs (`gen_random_uuid()`); `pgcrypto` + `pg_trgm` extensions.
@@ -371,12 +406,21 @@ performs token rotation there, because Server Components cannot write cookies. I
 excludes static assets specifically so a page load refreshes **once** (the backend revokes the
 old session on rotation, so a double refresh would break the other in-flight request).
 `session-cookie.ts` is split out from `session.ts` so the Edge proxy never pulls in `node:crypto`.
-admin-panel's proxy is a cookie-presence check, with one exception (2026-12-01): for `/whatsapp*`
-pages it asks `/admin/me` for the role and answers **403** to anyone but the platform owner. A
-page's own `notFound()` can't set the status once `(protected)/loading.tsx` has streamed, so
-Team/Inquiries/Billing still answer a 200 "not found" page. In Next 16 the proxy runs on Node.
+admin-panel's proxy is a cookie-presence check, with one exception (2026-12-01, widened to WACRM
+2026-12-02):
+- **Owner-only pages:** for `/whatsapp*` and `/wacrm*` pages it asks `/admin/me` for the role and
+  answers **403** to anyone but the platform owner. The answer is cached 30 s per token, because
+  WACRM's sidebar prefetches.
+- **`/wacrm`:** it answers with a 307 to `/wacrm/dashboard`. WACRM's layout streams first, so a
+  page `redirect()` would arrive as a 200.
+- **Other pages:** a page's own `notFound()` can't set the status once `(protected)/loading.tsx` has
+  streamed, so Team/Inquiries/Billing still answer a 200 "not found" page.
+
+In Next 16 the proxy runs on Node.
 Mutation routes additionally call `assertSameOrigin` (`Sec-Fetch-Site` / `Origin`) — `sameSite:
-lax` alone is thin protection for a subdomain hosting destructive actions.
+lax` alone is thin protection for a subdomain hosting destructive actions. In admin-panel only
+WACRM's BFF (`app/api/wacrm/[...path]`, whose writes send WhatsApp messages) calls it so far
+(`lib/same-origin.ts`).
 
 ---
 
@@ -655,7 +699,7 @@ it in the Appearance panel with a live `?preview=1` iframe of the microsite (gat
 |---|---|---|
 | Object storage | **Railway Buckets** (S3-compatible) via AWS SDK v3 | **Live** |
 | SMS / alerts | **Twilio SMS** behind `SMS_ENABLED` | Wired, flag-gated |
-| WhatsApp (+91 customers; and the platform owner's messages to stores) | **Meta WhatsApp Cloud API** behind `WHATSAPP_ENABLED`; webhook `/webhooks/whatsapp`, shared by both | Wired, flag-gated ([docs/whatsapp-india.md](docs/whatsapp-india.md), [docs/whatsapp-marketing.md](docs/whatsapp-marketing.md)) |
+| WhatsApp (+91 customers; the platform owner's messages to stores; WACRM's inbox, broadcasts and templates) | **Meta WhatsApp Cloud API**; the customer messages are behind `WHATSAPP_ENABLED`, the two admin features need only the token and a phone number id; webhook `/webhooks/whatsapp`, shared by all three | Wired, flag-gated ([docs/whatsapp-india.md](docs/whatsapp-india.md), [docs/whatsapp-marketing.md](docs/whatsapp-marketing.md), [docs/wacrm.md](docs/wacrm.md)) |
 | Email | SES/Postmark | **Deferred no-op** (`EMAIL_ENABLED=false`) |
 | Payments | Razorpay/Stripe | **Deferred** — `upgrade()` flips the plan directly when `PAYMENTS_ENABLED=false` |
 | OTP | — | **Deferred stub** (`OTP_ENABLED=false`) |
@@ -673,6 +717,10 @@ calling it from a service.
 3. The **stable** URL persisted in the DB is `{APP_BASE_URL}/media/{fileKey}`.
 4. `GET /media/*` 302-redirects to a freshly signed GET, so bytes stream from the bucket (free
    egress) and the stored URL never expires.
+
+WACRM's chat media is private. It lives under `wacrm/…`, a prefix the public `/media/*`
+`KEY_PATTERN` never serves. Only the owner-only `/admin/wacrm/media/*` signs a link to it
+([docs/wacrm.md](docs/wacrm.md) §7).
 
 > `APP_BASE_URL` is baked into every stored `/media/...` URL. **Changing the API domain later
 > means rewriting those stored URLs.**
@@ -751,7 +799,9 @@ campaign's Messaging Service instead of `TWILIO_FROM`; see [docs/sms-opt-in-a2p.
 blank = the same sender, and `WHATSAPP_MARKETING_SEND_INTERVAL_MS`, default 1000. WhatsApp Messaging
 does **not** depend on `WHATSAPP_ENABLED`: it sends whenever the token and a phone number ID are set,
 while that flag switches only the customer messages; see
-[docs/whatsapp-marketing.md](docs/whatsapp-marketing.md)),
+[docs/whatsapp-marketing.md](docs/whatsapp-marketing.md). WACRM adds `WHATSAPP_WABA_ID` (its Meta
+template manager; blank = read-only) and the optional `WHATSAPP_APP_ID` (image, video and document
+template headers), and it ignores that flag too; see [docs/wacrm.md](docs/wacrm.md) §13),
 `EMAIL_ENABLED`, `CHATBOT_ENABLED` (+ `CHATBOT_PROVIDER` `none|gemini|groq|openai`,
 `CHATBOT_API_KEY`, `CHATBOT_MODEL` — server-side only; no key needed for the FAQ-only mode),
 `AUTOFILL_ENABLED` (+ `AUTOFILL_API_KEY` — a Groq key, `AUTOFILL_MODEL`, `AUTOFILL_TIMEOUT_MS`; admin
@@ -809,6 +859,15 @@ drift, plus `app/src/lib/date-grid.ts`. Both files must stay import-free.
 And `npm run test:checkout` — the same for the two copies of `lib/checkout-amount.ts`, the checkout
 sheet's amount-box arithmetic ([docs/checkout-add-ons.md](docs/checkout-add-ons.md)); import-free too.
 It also pins the "Paid by" lists (`paymentMethodsFor`) against the backend's own, in `domain/enums.ts`.
+And `npm run check:wacrm` guards WACRM's code in the admin panel (`src/wacrm`, `app/(wacrm)`). That
+code was ported from a Supabase app, and the guard fails on any of:
+- an `@supabase` import;
+- a `fetch("/api/…")` that isn't `/api/wacrm/…`;
+- a link to a CRM screen without the `/wacrm` prefix.
+
+`npm run test:wacrm-events` checks the de-duplication in its poller
+(`admin-panel/src/wacrm/realtime/dedupe.ts`, import-free). `admin-panel/src/wacrm` is a one-time
+port, not a mirror: no generator keeps it in step with the CRM's upstream.
 
 > These checks are **not wired into CI**. Run them manually after touching the theme engine, the
 > cropper, a theme axis, or the mobile breakpoints.
@@ -870,7 +929,7 @@ Checklist for any owner-facing change:
 
 ### 12.1 What exists today
 
-- `backend/tests/unit/` — **59 vitest files, 824 tests** (2026-12-01), run with `npm test` in `backend/`
+- `backend/tests/unit/` — **66 vitest files, 960 tests** (2026-12-02), run with `npm test` in `backend/`
   (`vitest run`; there is **no `vitest.config.*`** — it runs on defaults).
   Ten cover **pure functions** (`queue-engine`, `eta-notify`, `ttl-cache`, `sms`,
   `service-pricing`, `chat-faq`, `chat-platform`, `open-status` — the microsite's open/closed + next-opening arithmetic, clock frozen with
@@ -999,6 +1058,26 @@ Checklist for any owner-facing change:
   `smoke-recurring.mjs` (running API + seeded throwaway DB; spends 8 public writes), and for Phase 2
   `smoke-recurring-edit.mjs` (same setup; ~10 public writes — fresh API) plus the Phase 2 half of
   `smoke-recurring-sweep.ts`. See [docs/recurring-appointments.md](docs/recurring-appointments.md) §16.
+  WACRM has two scripts and a hand tool ([docs/wacrm.md](docs/wacrm.md) §14):
+  - `backend/scripts/smoke-wacrm.mjs` proves Phase 1 over HTTP.
+    - **Needs:** a running API, and a **migrated** (not seeded) throwaway DB that it also reads and
+      writes (`SMOKE_DATABASE_URL`). It runs its own Meta stand-in, and S3 points nowhere.
+    - **Proves:**
+      - owner-only on every area; contacts = stores;
+      - a signed inbound message reaches the right store, and nothing is stored for a stranger or
+        for a message to the customer sender;
+      - replies, forward-only statuses, reactions, assignment notifications;
+      - template sync with locks;
+      - broadcasts: exclusions, the shared sender, idempotency, retry, draft → send, no delete once
+        sent;
+      - pipelines and the dashboard.
+    - **Cost:** re-runnable; three admin logins and six of the hour's 30 broadcast sends.
+  - `backend/scripts/smoke-wacrm-webhook-db.ts` (`npx tsx`; a migrated throwaway DB; refuses
+    `backend/.env`'s DB) runs the real webhook SQL of all three consumers together and deletes what
+    it made.
+  - `backend/scripts/wacrm-webhook-replay.mjs` posts signed sample deliveries (text, reply, photo,
+    reaction, stop, status, template event) to a local API, for trying the screens by hand. It
+    refuses a remote API without `--allow-remote`.
 - `docs/qa-report-2026-07-10.md` — a manual QA record.
 
 **There is no E2E framework.** No Playwright, Cypress, Detox, Maestro, Puppeteer, WebdriverIO,
@@ -1185,6 +1264,11 @@ must not sit in a path containing a space** — three separate iOS build scripts
   backend DTOs with **no compiler between them** — `call<T>` casts parsed JSON straight to `T`,
   so a drifted interface type-checks perfectly and renders `undefined` at runtime. This has
   already shipped a bug. **Change both sides together.**
+- **One exception to the camelCase DTOs: `/admin/wacrm/*`.**
+  - It answers in the CRM's own snake_case row shapes (`admin-panel/src/wacrm/types/index.ts`), so
+    the ported screens run unchanged.
+  - Its BFF turns errors into the CRM's `{ error: "<message>", code }`.
+  - Keep both confined to WACRM ([docs/wacrm.md](docs/wacrm.md) §12).
 - **An owner-facing change lands on all three owner surfaces — owner-web, iOS and Android — or
   says explicitly which one it skipped and why.** `owner-web/` and `app/` are separate
   implementations that share no code, and one mobile codebase still renders differently on the two
@@ -1219,6 +1303,10 @@ must not sit in a path containing a space** — three separate iOS build scripts
   so consecutive runs are not independent.
 - No test database separation — the base URL is hardcoded to `localhost:8080` and the only
   fixture factory is the tenant-wide `db/seed.ts`.
+- `backend` `npx tsc --noEmit` reports 4 TS2493 errors in `tests/unit/message-routing.test.ts` and
+  `tests/unit/store-drafts.test.ts`.
+  - **Cause:** zero-argument `vi.fn(async () => 1)` mocks indexed as `mock.calls[0][1]`.
+  - **Impact:** vitest does not type-check, so `npm test` and CI pass. `src/` and `db/` are clean.
 
 **Correctness / security**
 - `verifyAdminOtp` mints a full 12h admin JWT against a **hardcoded constant**. Flag-gated off,
@@ -1243,5 +1331,16 @@ must not sit in a path containing a space** — three separate iOS build scripts
 - i18n migration is partial; most strings are still inline.
 - `frontend` uses Tailwind v4 while `admin-panel`/`owner-web` use hand-written CSS variables —
   three web apps, two styling systems.
+  - Since 2026-12-02 admin-panel also carries Tailwind v4. It is confined to WACRM's own root layout
+    (`app/(wacrm)`, which scans `src/wacrm` only), and the admin pages ship exactly the CSS they did
+    before.
+  - WACRM's ported code was written for eslint-plugin-react-hooks 7.0.1, and the panel runs 7.1.1.
+    For that code only, `react-hooks/set-state-in-effect` and `preserve-manual-memoization` are
+    warnings (`admin-panel/eslint.config.mjs`).
+- WACRM is a port of a third-party CRM: ~28k lines in admin-panel (`src/wacrm`, `app/(wacrm)`, 174
+  files) and ~6k in the backend.
+  - Its broadcasts share WhatsApp Messaging's queue (~1 message/s).
+  - Without a separate `WHATSAPP_MARKETING_PHONE_NUMBER_ID`, its inbox sends from the customer
+    number.
 - Duplicate migration number `0016` (`0016_business_theme_color.sql` and
   `0016_fix_queue_add_overload.sql`) — ordering relies on filename sort.

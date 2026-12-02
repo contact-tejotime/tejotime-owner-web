@@ -1,0 +1,76 @@
+import { Router, Request, Response } from 'express';
+import { z } from 'zod';
+import { asyncHandler } from '../../http/async-handler';
+import { validate } from '../../middleware/validate';
+import { limiters } from '../../middleware/rate-limit';
+import * as session from './session.service';
+
+/**
+ * WACRM API (docs/wacrm.md): the platform owner's WhatsApp CRM, moved from its own Supabase app
+ * into TejoTime. Mounted by admin.routes.ts at `/admin/wacrm` BEHIND requireAdminAuth AND
+ * requireOwner: an employee admin gets 403 on every route here, and a store owner's token never
+ * passes requireAdminAuth at all. The admin panel's hidden nav item and proxy 403 are presentation;
+ * this is the gate.
+ *
+ * Responses use the CRM's own snake_case row shapes (its types/index.ts), not TejoTime's camelCase
+ * DTOs: the CRM's screens were moved as they were, and every field they read is named here exactly
+ * as they read it. A deliberate exception to CLAUDE.md §16, scoped to this router.
+ *
+ * Each area registers its routes from its own file; this one holds the session reads.
+ */
+export const wacrmRouter = Router();
+
+export const adminId = (req: Request) => req.admin!.id;
+
+wacrmRouter.get(
+  '/me',
+  limiters.wacrmRead,
+  asyncHandler(async (req: Request, res: Response) => {
+    res.json(await session.me(adminId(req)));
+  }),
+);
+
+wacrmRouter.get(
+  '/health',
+  limiters.wacrmRead,
+  asyncHandler(async (_req: Request, res: Response) => {
+    res.json(await session.health());
+  }),
+);
+
+wacrmRouter.get(
+  '/members',
+  limiters.wacrmRead,
+  asyncHandler(async (_req: Request, res: Response) => {
+    res.json(await session.members());
+  }),
+);
+
+wacrmRouter.get(
+  '/settings',
+  limiters.wacrmRead,
+  asyncHandler(async (_req: Request, res: Response) => {
+    res.json(await session.getSettings());
+  }),
+);
+
+const settingsSchema = z
+  .object({
+    default_currency: z
+      .string()
+      .trim()
+      .regex(/^[A-Za-z]{3}$/, 'a 3-letter currency code')
+      .transform((v) => v.toUpperCase())
+      .optional(),
+    reply_target_minutes: z.coerce.number().int().min(1).max(1440).optional(),
+  })
+  .strict();
+
+wacrmRouter.put(
+  '/settings',
+  limiters.wacrmWrite,
+  validate({ body: settingsSchema }),
+  asyncHandler(async (req: Request, res: Response) => {
+    res.json(await session.updateSettings(req.body));
+  }),
+);

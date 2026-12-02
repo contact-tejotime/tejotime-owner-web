@@ -211,9 +211,24 @@ Numbers are digits with the country code (`91XXXXXXXXXX`), as Meta takes them.
 - A row opens the batch: a row per store with ✓ sent, ✓✓ delivered, blue ✓✓ read, replied or
   failed, the time, the error reason and the reply text. It has its own CSV export.
 
+**WACRM broadcasts in History** (since 2026-12-02, [wacrm.md](wacrm.md) §8). The admin panel's
+WhatsApp CRM sends its broadcasts as batches here (`whatsapp_batch.source = 'wacrm'`, migration
+0048), through the same background sender, exclusions and webhook. History lists them too:
+- **Name:** under the broadcast's name, with a **WACRM** badge.
+- **Opening one:** the row opens the broadcast's WACRM page (`/wacrm/broadcasts/:id`, a full page
+  load).
+- **CSV:** the label is `<name> (WACRM)`.
+- **Left out:** WACRM drafts and scheduled broadcasts. They have sent nothing and have no message
+  rows, so they are not history.
+
 **Failed messages.** Every failed message not yet dealt with, from **both** sources: the send
 call's own error and a later webhook "failed". Each row has the store, phone, template, date,
 Meta's code and a plain-English reason (`backend/src/lib/whatsapp-errors.ts`).
+
+The list, its red badge and **Retry selected** cover **WhatsApp Messaging's own batches only**
+(`source = 'messaging'`). A WACRM broadcast's failures are retried from its WACRM page ("Retry
+failed"), because this page's retry only knows the templates in code. It treats any other template
+as removed and closes the row unsent, so WACRM rows are kept off this list.
 
 | Code | Reason shown |
 |---|---|
@@ -227,6 +242,8 @@ Meta's code and a plain-English reason (`backend/src/lib/whatsapp-errors.ts`).
 | 131042 | payment problem on the WhatsApp Business account |
 | 190 | access token expired |
 | `network`, `interrupted` | ours: may have reached Meta, so not resent |
+| `opted_out`, `invalid` | ours, `skipped`: the store changed between "Send" and its turn in the queue |
+| `other_country`, `duplicate`, `demo` | ours, `skipped` by a WACRM "Retry failed": the store's number no longer qualifies ([wacrm.md](wacrm.md) §8) |
 
 Actions:
 - **Retry selected.** Makes a new batch per template, marked as a retry. It sends to each store's
@@ -256,10 +273,15 @@ Each store's admin Overview has a small **WhatsApp** card, shown to the platform
 ## Webhook
 
 The existing endpoint and signature check (see [whatsapp-india.md](whatsapp-india.md#webhook-delivery-and-stop)).
-Every status and every message is handed to the customer side **and** to
-`modules/whatsapp-marketing/marketing-webhook.ts`, each in its own try, so a failure on one side
-never skips the other. Meta's ids are unique, so a status updates a `notification` row or a
-`whatsapp_message` row, never both.
+Every status and every message is handed to three consumers, each in its own try, so a failure on
+one never skips another:
+- the customer side;
+- `modules/whatsapp-marketing/marketing-webhook.ts`;
+- since 2026-12-02, WACRM's `modules/wacrm/wacrm-webhook.ts` ([wacrm.md](wacrm.md) §6).
+
+Meta's ids are unique, so a status updates a `notification` row, a `whatsapp_message` row or a
+`wacrm_message` row, never two. A WACRM broadcast's messages are `whatsapp_message` rows, so their
+statuses and replies are handled here exactly like WhatsApp Messaging's.
 
 **Statuses**, matched on `whatsapp_message.wamid`. They only move forward, and each timestamp is
 set once, from Meta's own `timestamp`:
@@ -311,6 +333,15 @@ became singular, like every other table here, and `store_id` is `business_id`.
 `total`, `status` (sending / completed / cancelled), `retry_of`, `request_id` (unique: the
 idempotency key), `test_to`, `created_at`, `finished_at`.
 
+Migration 0048 ([wacrm.md](wacrm.md) §3) adds WACRM's broadcast columns:
+- `source` (`messaging`, the default, or `wacrm`);
+- `name`, `template_id`, `template_language`, `template_variables`, `header_media_key` and
+  `scheduled_at`;
+- the statuses `draft` and `scheduled`.
+
+**A draft or scheduled batch has no `whatsapp_message` rows.** A batch becomes `sending` in the same
+transaction that inserts them; otherwise the sender would complete it as empty.
+
 **`whatsapp_message`:**
 - `id`, `batch_id`, `business_id`, `phone`, `template_name`, `language`;
 - `components` (exactly what is sent), `wamid` (unique);
@@ -333,9 +364,9 @@ only forwards plain path segments to `/admin/whatsapp/*`.
 | `POST /audience` | `{ templateName, filters, selection }` → recipients, exclusions, 7-day list, first-store preview, cost |
 | `POST /test` | `{ templateName, businessId? }` → sent to the admin's own mobile (20/hour) |
 | `POST /batches` | `{ templateName, filters, selection, requestId? }` → 201 batch (30/hour) |
-| `GET /batches?template&from&to&status`, `GET /batches/:id`, `GET /batches/:id/messages?status` | history, progress, per-store rows |
+| `GET /batches?template&from&to&status`, `GET /batches/:id`, `GET /batches/:id/messages?status` | history, progress, per-store rows. Each batch carries `source` (`messaging` \| `wacrm`) and `name` (a WACRM broadcast's name, else null); drafts and scheduled WACRM broadcasts are not listed |
 | `POST /batches/:id/cancel` | stop a sending batch |
-| `GET /failed?template&from&to`, `GET /failed/count`, `POST /failed/retry` | the Failed tab and its badge |
+| `GET /failed?template&from&to`, `GET /failed/count`, `POST /failed/retry` | the Failed tab and its badge; `source = 'messaging'` batches only |
 | `GET /businesses/:id/messages` | the Overview card |
 | `PUT /stores/:id/invalid`, `PUT /stores/:id/whatsapp-phone` | mark invalid / valid; set or clear the WhatsApp number |
 
