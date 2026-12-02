@@ -134,7 +134,6 @@ export interface OverviewSetup {
   whatsappConnected: boolean
   hasContacts: boolean
   hasApprovedTemplate: boolean
-  memberCount: number
   hasConversations: boolean
 }
 
@@ -272,22 +271,21 @@ export function bucketDate(t: string): Date {
 }
 
 export interface SetupStep {
-  id: 'whatsapp' | 'template' | 'teammate'
+  id: 'whatsapp' | 'template'
   done: boolean
   href: string
 }
 
 /**
  * WACRM: "Connect WhatsApp" is now a read-only check: the connection is the server's environment, and
- * Settings → Overview says what is missing. "Add contacts" is gone: contacts are the stores. A
- * teammate is another owner admin, added on the admin panel's Team page (Settings → Team members
- * links there).
+ * Settings → Overview says what is missing. "Add contacts" is gone: contacts are the stores. "Add
+ * another owner" is gone too (client, 2026-12-02): WACRM is for the platform owner, and a second owner
+ * admin is not a setup step.
  */
 export function setupSteps(setup: OverviewSetup): SetupStep[] {
   return [
     { id: 'whatsapp', done: setup.whatsappConnected, href: '/wacrm/settings?tab=overview' },
     { id: 'template', done: setup.hasApprovedTemplate, href: '/wacrm/settings?tab=templates' },
-    { id: 'teammate', done: setup.memberCount > 1, href: '/wacrm/settings?tab=members' },
   ]
 }
 

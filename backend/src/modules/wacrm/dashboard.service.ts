@@ -389,11 +389,11 @@ async function campaigns() {
 }
 
 async function setup() {
-  const row = await one<{ has_contacts: boolean; has_approved: boolean; members: number; has_conversations: boolean }>(
+  // No owner-admin count: the "Add another owner" step left the checklist (client, 2026-12-02).
+  const row = await one<{ has_contacts: boolean; has_approved: boolean; has_conversations: boolean }>(
     `select exists (select 1 from business b
                      where not (coalesce(b.phone_full, '') = any($1::text[])) and coalesce(b.slug, '') <> 'demo-store') as has_contacts,
             exists (select 1 from wacrm_template where status = 'APPROVED') as has_approved,
-            (select count(*)::int from admins where role = 'owner' and is_active) as members,
             exists (select 1 from wacrm_conversation) as has_conversations`,
     [DEMO_PHONES],
   );
@@ -401,7 +401,6 @@ async function setup() {
     whatsappConnected: marketingSendingReady(),
     hasContacts: row?.has_contacts ?? false,
     hasApprovedTemplate: row?.has_approved ?? false,
-    memberCount: row?.members ?? 0,
     hasConversations: row?.has_conversations ?? false,
   };
 }
