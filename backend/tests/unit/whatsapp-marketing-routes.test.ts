@@ -231,6 +231,34 @@ describe('WhatsApp Messaging routes', { timeout: 30_000 }, () => {
     expect((await call('get', '/stores?createdFrom=yesterday')).status).toBe(400);
   });
 
+  // WACRM broadcasts are batches here too (source = 'wacrm', docs/wacrm.md). Before 0048 the Failed
+  // list and its retry were source-blind, and retryFailed — which only knows the templates in code —
+  // would have closed a WACRM failure as "template removed" without retrying it.
+  it('keeps WACRM broadcasts off the Failed list and its retry, and drafts out of History', async () => {
+    const sqlOf = () => many.mock.calls.map(([sql]) => String(sql)).join('\n') + one.mock.calls.map(([sql]) => String(sql)).join('\n');
+
+    expect((await call('get', '/failed')).status).toBe(200);
+    expect(sqlOf()).toContain(`ob.source = 'messaging'`);
+
+    many.mockClear();
+    one.mockClear();
+    one.mockResolvedValueOnce({ n: '0' });
+    expect((await call('get', '/failed/count')).status).toBe(200);
+    expect(sqlOf()).toContain(`ob.source = 'messaging'`);
+
+    // A WACRM failure is not an "open failed message" here: nothing is selected, so nothing is closed.
+    many.mockClear();
+    one.mockClear();
+    const retry = await call('post', '/failed/retry', { messageIds: [UUID] });
+    expect(retry.status).toBe(404);
+    expect(sqlOf()).toContain(`ob.source = 'messaging'`);
+    expect(exec).not.toHaveBeenCalled();
+
+    many.mockClear();
+    expect((await call('get', '/batches')).status).toBe(200);
+    expect(sqlOf()).toContain(`b.status not in ('draft', 'scheduled')`);
+  });
+
   it('refuses a batch nobody can receive', async () => {
     const res = await call('post', '/batches', { templateName: TEMPLATE, selection: { mode: 'all', excludeIds: [] } });
     expect(res.status).toBe(409);

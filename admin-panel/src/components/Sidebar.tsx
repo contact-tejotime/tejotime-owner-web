@@ -187,6 +187,12 @@ export function Sidebar({
                 </span>
               )}
             </Link>
+
+            {/* WACRM (docs/wacrm.md), owner-only the same way. A plain <a>, not <Link>: it has its
+                own root layout and stylesheet, so getting there is a full page load either way. */}
+            <a href="/wacrm" className="nav-link">
+              <Icon name="messagesSquare" size={NAV_ICON} className="nav-ic" /> {t.nav.wacrm}
+            </a>
           </>
         )}
 

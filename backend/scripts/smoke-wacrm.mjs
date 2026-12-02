@@ -1,0 +1,486 @@
+// End-to-end smoke test for WACRM (docs/wacrm.md): the WhatsApp CRM inside the admin panel, over
+// real HTTP against a running API and a migrated throwaway database, which this script also reads
+// and writes (to make a second owner admin, to opt a store out, and to check what was stored).
+//
+// No message can leave the machine: the script runs its own stand-in for Meta's Graph API (messages,
+// media, template list/create/delete) and the API under test is pointed at it with
+// WHATSAPP_API_BASE_URL. Store numbers are +91 5… (no Indian mobile starts with 5) and +1 555….
+//
+// RUNNING IT
+//   cd backend
+//   DATABASE_URL=<throwaway> npm run migrate          (a seed is not needed; the demo admin comes from migrate)
+//   DATABASE_URL=<throwaway> PORT=8081 SMS_ENABLED=false WHATSAPP_ENABLED=false \
+//     WHATSAPP_API_BASE_URL=http://localhost:8790 WHATSAPP_ACCESS_TOKEN=smoke \
+//     WHATSAPP_PHONE_NUMBER_ID=smoke WHATSAPP_MARKETING_PHONE_NUMBER_ID=smoke-marketing \
+//     WHATSAPP_WABA_ID=smoke-waba WHATSAPP_APP_SECRET=smoke-app-secret WHATSAPP_WEBHOOK_VERIFY_TOKEN=smoke-verify \
+//     WHATSAPP_TEST_TO= WHATSAPP_MARKETING_SEND_INTERVAL_MS=50 \
+//     S3_ENDPOINT=http://127.0.0.1:9 S3_ACCESS_KEY_ID=smoke S3_SECRET_ACCESS_KEY=smoke S3_BUCKET=smoke \
+//     npm run dev
+//   SMOKE_BASE_URL=http://localhost:8081/api/v1 SMOKE_DATABASE_URL=<the same throwaway> node scripts/smoke-wacrm.mjs
+//
+// S3 points nowhere on purpose: nothing may be written to a real bucket. So an inbound photo is NOT
+// copied to the bucket here; it is served from "Meta" on demand instead, which is what the panel does
+// until the copy lands (the copy itself needs a bucket and is not proven by this script).
+//
+// SMOKE_WA_STUB_PORT (8790) and SMOKE_WA_APP_SECRET must match the API's WHATSAPP_API_BASE_URL /
+// WHATSAPP_APP_SECRET. SMOKE_DATABASE_URL is refused when it is the database backend/.env points at
+// (the live preprod DB). The admin login defaults to the demo admin `npm run migrate` gives a throwaway
+// database (919399385943 / admin456): SMOKE_ADMIN_MOBILE, SMOKE_ADMIN_PASSWORD.
+//
+// It spends 3 admin logins and 6 of the admin's 30 broadcast sends an hour (whatsappBatchCreate),
+// creates 2 admins and 4 stores of its own (in a city unique to the run, so it is re-runnable) and
+// leaves them behind. It makes no public writes.
+//
+// What it proves:
+//   - /admin/wacrm is 401 without a token and 403 for an EMPLOYEE admin, on every area;
+//   - contacts ARE the stores: owner name, store name, the store's WhatsApp number, read-only;
+//   - tags, custom values and notes about a store;
+//   - a signed inbound message to the WACRM sender opens the store's conversation (unread 1); a replay,
+//     a stranger's number and a message to the CUSTOMER sender each add nothing;
+//   - /events delivers the new conversation and message after a cursor;
+//   - the dashboard's reply queue holds the store until an agent replies; the reply reaches "Meta"
+//     at the store's number from the WACRM sender; statuses move forward only; a failure keeps its
+//     reason in plain words;
+//   - a reaction is sent, listed and removed; an inbound photo is served to owners only;
+//   - assigning a conversation notifies the other owner admin;
+//   - template sync, with WhatsApp Messaging's own templates locked (409 on delete);
+//   - a broadcast: the audience preview and its exclusions (opted out, other country), the send
+//     through the shared background sender with each store's own values, idempotent requestId, a
+//     refused send failing with its reason and NOT on WhatsApp Messaging's Failed list, retry, the
+//     funnel from webhook statuses; draft → send, and a sent broadcast refusing delete;
+//   - a deal won shows on the dashboard; the activity feed lists the store's message.
+import { createHmac, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+
+const BASE = process.env.SMOKE_BASE_URL ?? 'http://localhost:8080/api/v1';
+const STUB_PORT = Number(process.env.SMOKE_WA_STUB_PORT ?? 8790);
+const APP_SECRET = process.env.SMOKE_WA_APP_SECRET ?? 'smoke-app-secret';
+const ADMIN_MOBILE = process.env.SMOKE_ADMIN_MOBILE ?? '919399385943';
+const ADMIN_PASSWORD = process.env.SMOKE_ADMIN_PASSWORD ?? 'admin456';
+// The API's WHATSAPP_MARKETING_PHONE_NUMBER_ID and WHATSAPP_PHONE_NUMBER_ID.
+const WACRM_SENDER = process.env.SMOKE_WA_MARKETING_SENDER ?? 'smoke-marketing';
+const CUSTOMER_SENDER = process.env.SMOKE_WA_CUSTOMER_SENDER ?? 'smoke';
+
+const dbUrl = process.env.SMOKE_DATABASE_URL;
+if (!dbUrl) {
+  console.error('SMOKE_DATABASE_URL is required: the throwaway database the API under test is using.');
+  process.exit(1);
+}
+try {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const dotenvUrl = readFileSync(join(here, '..', '.env'), 'utf8')
+    .split(/\r?\n/)
+    .find((l) => l.startsWith('DATABASE_URL='))
+    ?.slice('DATABASE_URL='.length)
+    .trim()
+    .replace(/^["']|["']$/g, '');
+  if (dotenvUrl && dotenvUrl === dbUrl) {
+    console.error('Refusing: SMOKE_DATABASE_URL is the database backend/.env points at. Use a throwaway one.');
+    process.exit(1);
+  }
+} catch {
+  // No backend/.env — nothing to compare against.
+}
+
+let pass = 0, fail = 0;
+const ok = (c, m) => { if (c) { pass++; console.log('  ✓', m); } else { fail++; console.log('  ✗ FAIL:', m); } };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function call(method, path, { token, body, raw } = {}) {
+  const res = await fetch(BASE + path, {
+    method,
+    redirect: 'manual',
+    headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (raw) return { status: res.status, bytes: Buffer.from(await res.arrayBuffer()), type: res.headers.get('content-type') };
+  const json = await res.json().catch(() => ({}));
+  return { status: res.status, json };
+}
+const cr = (method, path, opts) => call(method, `/admin/wacrm${path}`, opts);
+
+// ── Unique per run ────────────────────────────────────────────────────────────────────────────
+const run = String(Date.now()).slice(-7);
+const CITY = `WACRM Smoke ${run}`;
+const inNational = (n) => `5${String((Number(run) * 10 + n) % 1_000_000_000).padStart(9, '0')}`;
+const usNational = () => `555${String((Number(run) + 7) % 10_000_000).padStart(7, '0')}`;
+const TEMPLATE = `wacrm_smoke_${run}`;
+let PROTECTED = ''; // one of WhatsApp Messaging's code-defined templates, read at setup
+const PHOTO = Buffer.from('ffd8ffe000104a46494600010100000100010000ffd9', 'hex'); // a tiny JPEG
+
+// ── The stand-in for Meta's Graph API ────────────────────────────────────────────────────────────
+const sent = []; // every POST …/messages: { id, url, body }
+let seq = 0;
+let FAIL_TO = null;
+const stub = createServer((req, res) => {
+  let raw = '';
+  req.on('data', (c) => { raw += c; });
+  req.on('end', () => {
+    const url = req.url ?? '';
+    const json = (status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
+    if (req.method === 'POST' && /\/messages$/.test(url)) {
+      const body = JSON.parse(raw || '{}');
+      if (FAIL_TO && body.to === FAIL_TO) {
+        sent.push({ id: null, url, body });
+        return json(400, { error: { code: 131026, message: 'Message undeliverable', error_data: { details: 'Recipient is not a valid WhatsApp user' } } });
+      }
+      const id = `wamid.smoke-wacrm-${run}-${++seq}`;
+      sent.push({ id, url, body });
+      return json(200, { messaging_product: 'whatsapp', contacts: [], messages: [{ id }] });
+    }
+    if (req.method === 'POST' && /\/media$/.test(url)) return json(200, { id: `media-up-${++seq}` });
+    if (req.method === 'GET' && /\/message_templates/.test(url)) {
+      return json(200, {
+        data: [
+          {
+            id: `meta-${TEMPLATE}`,
+            name: TEMPLATE,
+            language: 'en_US',
+            status: 'APPROVED',
+            category: 'MARKETING',
+            components: [{ type: 'BODY', text: 'Hello {{1}}, from TejoTime', example: { body_text: [['Store']] } }],
+          },
+          {
+            id: `meta-${PROTECTED}`,
+            name: PROTECTED,
+            language: 'en',
+            status: 'APPROVED',
+            category: 'MARKETING',
+            components: [{ type: 'BODY', text: 'Protected body' }],
+          },
+        ],
+      });
+    }
+    if (req.method === 'DELETE' && /\/message_templates/.test(url)) return json(200, { success: true });
+    // An inbound photo: Meta's media info, then the bytes behind its (authenticated) URL.
+    if (req.method === 'GET' && /\/v[\d.]+\/media-in-/.test(url)) {
+      const id = url.split('/').pop().split('?')[0];
+      return json(200, { url: `http://localhost:${STUB_PORT}/files/${id}`, mime_type: 'image/jpeg', file_size: PHOTO.length, id });
+    }
+    if (req.method === 'GET' && url.startsWith('/files/')) {
+      res.writeHead(200, { 'content-type': 'image/jpeg', 'content-length': String(PHOTO.length) });
+      return res.end(PHOTO);
+    }
+    res.writeHead(404).end();
+  });
+});
+
+/** POSTs a webhook delivery the way Meta does: signed over the exact bytes. */
+async function webhook(value, { field = 'messages' } = {}) {
+  const raw = JSON.stringify({ object: 'whatsapp_business_account', entry: [{ id: 'WABA', changes: [{ field, value }] }] });
+  const res = await fetch(`${BASE}/webhooks/whatsapp`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-hub-signature-256': `sha256=${createHmac('sha256', APP_SECRET).update(raw).digest('hex')}` },
+    body: raw,
+  });
+  return res.status;
+}
+const ts = () => String(Math.floor(Date.now() / 1000));
+const inbound = (from, message, { to = WACRM_SENDER, name = 'Smoke Owner' } = {}) =>
+  webhook({
+    messaging_product: 'whatsapp',
+    metadata: { display_phone_number: '15550000000', phone_number_id: to },
+    contacts: [{ profile: { name }, wa_id: from }],
+    messages: [{ from, timestamp: ts(), ...message }],
+  });
+const status = (wamid, s, recipient, extra = {}) =>
+  webhook({
+    messaging_product: 'whatsapp',
+    metadata: { display_phone_number: '15550000000', phone_number_id: WACRM_SENDER },
+    statuses: [{ id: wamid, status: s, timestamp: ts(), recipient_id: recipient, ...extra }],
+  });
+
+const db = new pg.Client({ connectionString: dbUrl });
+const q = async (sql, params) => (await db.query(sql, params)).rows;
+
+async function waitFor(fn, ms = 20_000) {
+  const until = Date.now() + ms;
+  let v = await fn();
+  while (!v && Date.now() < until) {
+    await sleep(150);
+    v = await fn();
+  }
+  return v;
+}
+
+async function main() {
+  await new Promise((r) => stub.listen(STUB_PORT, r));
+  await db.connect();
+
+  console.log('SETUP');
+  const login = await call('POST', '/admin/auth/login', { body: { mobile: ADMIN_MOBILE, password: ADMIN_PASSWORD } });
+  ok(login.status === 200 && login.json.token, `the platform owner logs in (${login.status})`);
+  const owner = login.json.token;
+  const me = await cr('GET', '/me', { token: owner });
+  ok(me.status === 200 && me.json.profile?.account_role === 'owner', `/me answers for the owner (${me.status})`);
+  ok(me.json.sending?.ready === true && me.json.sending?.separateSender === true, 'sending is ready, from the WACRM sender');
+  const ownerId = me.json.profile?.user_id;
+
+  const configured = (await call('GET', '/admin/whatsapp/templates', { token: owner })).json.data ?? [];
+  PROTECTED = configured[0]?.name ?? 'smoke_protected';
+
+  // An employee admin (no WACRM), and a second OWNER admin (made one in the database: the API only
+  // ever creates employees) for assignment notifications.
+  async function newAdmin(label) {
+    const mobile = `91${label}${run}`.slice(0, 12).padEnd(12, '0');
+    const r = await call('POST', '/admin/admins', { token: owner, body: { name: `WACRM ${label} ${run}`, mobile, password: 'smoke-pass-1' } });
+    return { mobile, status: r.status, id: r.json.id ?? r.json.admin?.id };
+  }
+  const emp = await newAdmin('97');
+  const second = await newAdmin('96');
+  ok(emp.status === 201 && second.status === 201, `two admins created (${emp.status}, ${second.status})`);
+  await q(`update admins set role = 'owner' where mobile = $1`, [second.mobile]);
+  const employee = (await call('POST', '/admin/auth/login', { body: { mobile: emp.mobile, password: 'smoke-pass-1' } })).json.token;
+  const owner2 = (await call('POST', '/admin/auth/login', { body: { mobile: second.mobile, password: 'smoke-pass-1' } })).json.token;
+  ok(!!employee && !!owner2, 'both log in');
+  const owner2Id = (await cr('GET', '/me', { token: owner2 })).json.profile?.user_id;
+
+  async function store(key, { cc = '91', national, tz = 'Asia/Kolkata', currency = 'INR' }) {
+    const r = await call('POST', '/admin/businesses', {
+      token: owner,
+      body: {
+        name: `WACRM ${key} ${run}`,
+        category: 'Salon & Barber',
+        area: 'Centre',
+        address: '1 Smoke Road',
+        city: CITY,
+        tagline: 'Smoke test store',
+        countryCode: cc,
+        phoneNumber: national,
+        timezone: tz,
+        currency,
+        hours: [],
+        services: [],
+        staff: [],
+        owner: { password: 'smoke-pass-123' },
+      },
+    });
+    if (r.status !== 201) console.log('    store create failed:', r.status, JSON.stringify(r.json));
+    return { key, id: r.json.id ?? r.json.business?.id, phone: `${cc}${national}`, name: `WACRM ${key} ${run}`, status: r.status };
+  }
+  const A = await store('A', { national: inNational(1) });
+  const B = await store('B', { national: inNational(2) });
+  const C = await store('C', { cc: '1', national: usNational(), tz: 'America/New_York', currency: 'USD' });
+  const D = await store('D', { national: inNational(4) });
+  ok([A, B, C, D].every((s) => s.status === 201 && s.id), 'four stores created in this run’s city');
+  await q('update business set whatsapp_opted_out = true where id = $1', [D.id]);
+
+  console.log('OWNER ONLY');
+  for (const [m, p] of [['GET', '/me'], ['GET', '/contacts'], ['GET', '/conversations'], ['GET', '/broadcasts'], ['GET', '/dashboard'], ['GET', '/templates'], ['GET', '/pipelines'], ['GET', '/events']]) {
+    const none = await cr(m, p);
+    const empR = await cr(m, p, { token: employee });
+    ok(none.status === 401 && empR.status === 403, `${m} ${p}: 401 without a token, 403 for an employee (${none.status}, ${empR.status})`);
+  }
+  ok((await cr('POST', '/send', { token: employee, body: { contact_id: A.id, message_type: 'text', content_text: 'x' } })).status === 403, 'an employee cannot send');
+
+  console.log('CONTACTS = STORES');
+  const found = await cr('GET', `/contacts?search=${encodeURIComponent(A.name)}`, { token: owner });
+  const ca = found.json.contacts?.[0];
+  ok(found.status === 200 && found.json.total === 1 && ca?.id === A.id, `search finds the store (${found.json.total})`);
+  ok(ca?.company === A.name && ca?.phone === `+${A.phone}` && !!ca?.name, `company = store name, phone = its number, name = "${ca?.name}"`);
+  const byDigits = await cr('GET', `/contacts?search=${A.phone.slice(-6)}`, { token: owner });
+  ok(byDigits.json.contacts?.some((c) => c.id === A.id), 'and by the last digits of its number');
+  ok((await cr('POST', '/contacts', { token: owner, body: { name: 'x', phone: '+15550000000' } })).status === 404, 'contacts cannot be added (no such route)');
+
+  console.log('TAGS, FIELDS, NOTES');
+  const tag = await cr('POST', '/tags', { token: owner, body: { name: `smoke-${run}` } });
+  ok(tag.status === 201 && tag.json.id, `a tag (${tag.status})`);
+  ok((await cr('POST', '/tags', { token: owner, body: { name: `SMOKE-${run}` } })).status === 409, 'the same name in other case is a 409');
+  for (const s of [A, B, C, D]) await cr('POST', `/contacts/${s.id}/tags`, { token: owner, body: { tag_id: tag.json.id } });
+  const aTags = await cr('GET', `/contacts/${A.id}/tags`, { token: owner });
+  ok(aTags.json?.some?.((t) => t.tag_id === tag.json.id), 'the store carries it');
+  const field = await cr('POST', '/custom-fields', { token: owner, body: { field_name: `Plan ${run}` } });
+  ok(field.status === 201 && field.json.id, 'a custom field');
+  const vals = await cr('PUT', `/contacts/${A.id}/custom-values`, { token: owner, body: { values: [{ custom_field_id: field.json.id, value: 'Gold' }] } });
+  ok(vals.status === 200 && vals.json.some?.((v) => v.value === 'Gold'), 'a value about the store');
+  const note = await cr('POST', `/contacts/${A.id}/notes`, { token: owner, body: { note_text: 'Called about the plan' } });
+  ok(note.status === 201, 'a note');
+
+  console.log('INBOX: INBOUND');
+  const c0 = (await cr('GET', '/events', { token: owner })).json.cursor;
+  ok(typeof c0 === 'string', 'an events cursor');
+  const inId = `wamid.in-${run}-1`;
+  ok((await inbound(A.phone, { id: inId, type: 'text', text: { body: 'Hello WACRM' } })) === 200, 'a signed inbound message is accepted');
+  await inbound(A.phone, { id: inId, type: 'text', text: { body: 'Hello WACRM' } }); // a replay
+  await inbound(`91${inNational(9)}`, { id: `wamid.in-${run}-stranger`, type: 'text', text: { body: 'Who?' } });
+  await inbound(B.phone, { id: `wamid.in-${run}-cust`, type: 'text', text: { body: 'to the customer number' } }, { to: CUSTOMER_SENDER });
+  const conv = (await cr('GET', '/conversations', { token: owner })).json.conversations?.find((c) => c.contact_id === A.id);
+  ok(!!conv && conv.unread_count === 1 && conv.last_message_text === 'Hello WACRM', `the store's conversation, unread ${conv?.unread_count}`);
+  const inRows = await q(`select count(*)::int as n from wacrm_message where wamid = $1`, [inId]);
+  ok(inRows[0].n === 1, 'the replay added nothing');
+  const others = await q(
+    `select count(*)::int as n from wacrm_message m join wacrm_conversation c on c.id = m.conversation_id
+      where m.wamid in ($1, $2)`,
+    [`wamid.in-${run}-stranger`, `wamid.in-${run}-cust`],
+  );
+  ok(others[0].n === 0, 'a stranger’s number and a message to the customer sender add nothing');
+  // The deal form links a deal to its store's thread through ?contactId (one conversation per store).
+  const byStore = await cr('GET', `/conversations?contactId=${A.id}`, { token: owner });
+  ok(
+    byStore.status === 200 && byStore.json.conversations?.length === 1 && byStore.json.conversations[0].id === conv?.id,
+    `?contactId gives the store's one conversation (${byStore.json.conversations?.length})`,
+  );
+  const noConv = await cr('GET', `/conversations?contactId=${B.id}`, { token: owner });
+  ok(noConv.status === 200 && noConv.json.conversations?.length === 0, 'and none for a store that has only written to the customer sender');
+  ok((await cr('GET', '/conversations?contactId=not-a-uuid', { token: owner })).status === 400, 'a malformed contactId is a 400');
+  const ev = await cr('GET', `/events?since=${encodeURIComponent(c0)}`, { token: owner });
+  ok(ev.json.conversations?.some((c) => c.id === conv?.id) && ev.json.messages?.some((m) => m.message_id === inId), '/events after the cursor has the conversation and the message');
+  ok(ev.json.totals?.unreadConversations >= 1, 'and the unread total');
+
+  const dashBefore = (await cr('GET', '/dashboard?days=7&tz=Asia/Kolkata', { token: owner })).json;
+  ok(dashBefore.attention?.queue?.some((x) => x.conversationId === conv?.id), 'the dashboard’s reply queue holds the store');
+  ok(dashBefore.volume?.series?.length === 7 && dashBefore.volume?.hourly?.length === 24, 'a 7-day series and 24 hours');
+
+  console.log('INBOX: REPLY, STATUSES, REACTIONS');
+  const before = sent.length;
+  const reply = await cr('POST', '/send', { token: owner, body: { conversation_id: conv?.id, message_type: 'text', content_text: 'Hi from TejoTime' } });
+  const out = sent[before];
+  ok(reply.status === 200 && reply.json.whatsapp_message_id, `the reply is sent (${reply.status})`);
+  ok(out?.body?.to === A.phone && out?.url?.includes(`/${WACRM_SENDER}/messages`) && out?.body?.text?.body === 'Hi from TejoTime', 'to the store’s number, from the WACRM sender');
+  const wamid = reply.json.whatsapp_message_id;
+  await status(wamid, 'read', A.phone);
+  await status(wamid, 'delivered', A.phone); // late, must not move it back
+  const [stored] = await q('select status from wacrm_message where wamid = $1', [wamid]);
+  ok(stored?.status === 'read', `statuses move forward only (${stored?.status})`);
+  const dashAfter = (await cr('GET', '/dashboard?days=7&tz=Asia/Kolkata', { token: owner })).json;
+  ok(!dashAfter.attention?.queue?.some((x) => x.conversationId === conv?.id), 'replied: off the reply queue');
+
+  const second2 = await cr('POST', '/send', { token: owner, body: { conversation_id: conv?.id, message_type: 'text', content_text: 'Second' } });
+  await status(second2.json.whatsapp_message_id, 'failed', A.phone, {
+    errors: [{ code: 131047, title: 'Re-engagement message', message: 'Re-engagement message', error_data: { details: 'More than 24 hours have passed' } }],
+  });
+  const msgs = (await cr('GET', `/conversations/${conv?.id}/messages`, { token: owner })).json.messages ?? [];
+  const failedMsg = msgs.find((m) => m.message_id === second2.json.whatsapp_message_id);
+  ok(failedMsg?.status === 'failed' && typeof failedMsg?.error_reason === 'string' && failedMsg.error_reason.length > 0, `a failure keeps a plain reason: “${failedMsg?.error_reason}”`);
+
+  const inMsg = msgs.find((m) => m.message_id === inId);
+  const react = await cr('POST', '/react', { token: owner, body: { message_id: inMsg?.id, emoji: '👍' } });
+  ok(react.status === 200 && sent.at(-1)?.body?.type === 'reaction' && sent.at(-1)?.body?.reaction?.message_id === inId, 'a reaction reaches “Meta” on the store’s message');
+  const reactions = (await cr('GET', `/conversations/${conv?.id}/reactions`, { token: owner })).json;
+  const list = reactions.reactions ?? reactions;
+  ok(Array.isArray(list) && list.some((r) => r.emoji === '👍' && r.message_id === inMsg?.id), 'and is listed');
+  await cr('POST', '/react', { token: owner, body: { message_id: inMsg?.id, emoji: '' } });
+  const [gone] = await q(`select deleted_at from wacrm_reaction where message_id = $1 and actor_type <> 'customer'`, [inMsg?.id]);
+  ok(!!gone?.deleted_at, 'removing it soft-deletes it');
+
+  console.log('INBOX: PHOTO');
+  await inbound(A.phone, { id: `wamid.in-${run}-photo`, type: 'image', image: { id: `media-in-${run}`, mime_type: 'image/jpeg', caption: 'Our new chair' } });
+  const photoOwner = await cr('GET', `/media/meta/media-in-${run}`, { token: owner, raw: true });
+  ok(photoOwner.status === 200 && photoOwner.bytes.equals(PHOTO), `an owner gets the photo (${photoOwner.status})`);
+  ok((await cr('GET', `/media/meta/media-in-${run}`, { token: employee, raw: true })).status === 403, 'an employee does not');
+
+  console.log('ASSIGNMENT');
+  const before2 = (await cr('GET', '/notifications', { token: owner2 })).json.unread ?? 0;
+  const assign = await cr('PATCH', `/conversations/${conv?.id}`, { token: owner, body: { assigned_agent_id: owner2Id } });
+  ok(assign.status === 200, `assigned to the other owner admin (${assign.status})`);
+  const n2 = (await cr('GET', '/notifications', { token: owner2 })).json;
+  ok(n2.unread === before2 + 1 && n2.notifications?.[0]?.type === 'conversation_assigned', 'who is notified');
+  ok((await cr('PATCH', `/conversations/${conv?.id}`, { token: owner, body: { assigned_agent_id: emp.id } })).status !== 200, 'an employee cannot be assigned');
+
+  console.log('TEMPLATES');
+  const sync = await cr('POST', '/templates/sync', { token: owner });
+  ok(sync.status === 200 && sync.json.total === 2, `synced from “Meta” (${sync.status}, ${sync.json.total})`);
+  const templates = (await cr('GET', '/templates', { token: owner })).json.templates ?? [];
+  const tpl = templates.find((t) => t.name === TEMPLATE);
+  const locked = templates.find((t) => t.name === PROTECTED);
+  ok(tpl?.status === 'APPROVED' && tpl?.protected === false, 'the CRM’s template, approved');
+  ok(locked?.protected === true, `WhatsApp Messaging’s “${PROTECTED}” is locked`);
+  ok((await cr('DELETE', `/templates/${locked?.id}`, { token: owner })).json.error?.code === 'TEMPLATE_PROTECTED', 'and cannot be deleted');
+
+  console.log('BROADCASTS');
+  const audience = { type: 'tags', tagIds: [tag.json.id] };
+  const preview = (await cr('POST', '/broadcasts/audience', { token: owner, body: { audience } })).json;
+  ok(preview.count === 2 && preview.matched === 4, `2 of 4 tagged stores can be messaged (${preview.count}/${preview.matched})`);
+  ok(preview.excluded?.opted_out === 1 && preview.excluded?.other_country === 1, 'the opted-out and the US store are left out, and counted');
+  const variables = { 1: { type: 'field', value: 'company' } };
+  const requestId = randomUUID();
+  FAIL_TO = B.phone;
+  const sentBefore = sent.length;
+  const bc = await cr('POST', '/broadcasts', { token: owner, body: { mode: 'send', name: `Smoke ${run}`, template_id: tpl?.id, audience, variables, requestId } });
+  ok(bc.status === 201 && bc.json.broadcast?.status === 'sending' && bc.json.broadcast?.total_recipients === 2, `sent to 2 (${bc.status})`);
+  const again = await cr('POST', '/broadcasts', { token: owner, body: { mode: 'send', name: `Smoke ${run}`, template_id: tpl?.id, audience, variables, requestId } });
+  ok(again.json.broadcast?.id === bc.json.broadcast?.id, 'the same requestId makes no second broadcast');
+  const bid = bc.json.broadcast?.id;
+  const done = await waitFor(async () => {
+    const b = (await cr('GET', `/broadcasts/${bid}`, { token: owner })).json.broadcast;
+    return b && b.status !== 'sending' ? b : null;
+  });
+  ok(done?.sent_count === 1 && done?.failed_count === 1, `the background sender sent 1 and 1 failed (${done?.sent_count}/${done?.failed_count})`);
+  const toA = sent.slice(sentBefore).find((s) => s.body.to === A.phone);
+  const bodyParam = toA?.body?.template?.components?.find((c) => c.type === 'body')?.parameters?.[0]?.text;
+  ok(toA?.body?.template?.name === TEMPLATE && bodyParam === A.name && toA.url.includes(`/${WACRM_SENDER}/`), `each store gets its own value ({{1}} = “${bodyParam}”)`);
+  const failedR = (await cr('GET', `/broadcasts/${bid}/recipients?status=failed`, { token: owner })).json.recipients ?? [];
+  ok(failedR.length === 1 && failedR[0].contact_id === B.id && failedR[0].error_message, `B failed, in plain words: “${failedR[0]?.error_message}”`);
+  const mktFailed = (await call('GET', '/admin/whatsapp/failed', { token: owner })).json.data ?? [];
+  ok(!mktFailed.some((m) => m.batchId === bid), 'and it is not on WhatsApp Messaging’s Failed list');
+  FAIL_TO = null;
+  const retry = await cr('POST', `/broadcasts/${bid}/retry-failed`, { token: owner });
+  ok(retry.status === 200 && retry.json.retried === 1, `retry re-queues it (${retry.status})`);
+  const after = await waitFor(async () => {
+    const b = (await cr('GET', `/broadcasts/${bid}`, { token: owner })).json.broadcast;
+    return b && b.status !== 'sending' ? b : null;
+  });
+  ok(after?.sent_count === 2 && after?.failed_count === 0 && after?.status === 'sent', `then both are sent (${after?.sent_count}, ${after?.status})`);
+  const aRec = ((await cr('GET', `/broadcasts/${bid}/recipients`, { token: owner })).json.recipients ?? []).find((r) => r.contact_id === A.id);
+  await status(aRec?.whatsapp_message_id, 'delivered', A.phone);
+  await status(aRec?.whatsapp_message_id, 'read', A.phone);
+  const funnel = (await cr('GET', `/broadcasts/${bid}`, { token: owner })).json.broadcast;
+  ok(funnel?.delivered_count === 1 && funnel?.read_count === 1, `the funnel follows the webhook (delivered ${funnel?.delivered_count}, read ${funnel?.read_count})`);
+  ok((await cr('DELETE', `/broadcasts/${bid}`, { token: owner })).json.error?.code === 'BROADCAST_SENT', 'a sent broadcast cannot be deleted');
+
+  const draft = await cr('POST', '/broadcasts', { token: owner, body: { mode: 'draft', name: `Draft ${run}`, template_id: tpl?.id, audience, variables } });
+  const did = draft.json.broadcast?.id;
+  ok(draft.status === 201 && draft.json.broadcast?.status === 'draft', `a draft is saved (${draft.status})`);
+  ok((await q('select count(*)::int as n from whatsapp_message where batch_id = $1', [did]))[0].n === 0, 'with no messages queued');
+  const draft2 = await cr('POST', '/broadcasts', { token: owner, body: { mode: 'draft', name: `Draft2 ${run}`, template_id: tpl?.id, audience, variables } });
+  ok((await cr('DELETE', `/broadcasts/${draft2.json.broadcast?.id}`, { token: owner })).status === 200, 'a draft can be deleted');
+  const sendDraft = await cr('POST', `/broadcasts/${did}/send`, { token: owner });
+  ok(sendDraft.status === 200 && sendDraft.json.broadcast?.status === 'sending', `the draft is sent (${sendDraft.status})`);
+  ok((await cr('POST', `/broadcasts/${did}/send`, { token: owner })).json.error?.code === 'BROADCAST_ALREADY_SENT', 'only once');
+  const draftDone = await waitFor(async () => {
+    const b = (await cr('GET', `/broadcasts/${did}`, { token: owner })).json.broadcast;
+    return b && b.status !== 'sending' ? b : null;
+  });
+  ok(draftDone?.sent_count === 2, `and goes out (${draftDone?.sent_count})`);
+  const listed = (await cr('GET', '/broadcasts', { token: owner })).json.broadcasts ?? [];
+  ok(listed.some((b) => b.id === bid) && listed.some((b) => b.id === did), 'both are listed');
+  const history = (await call('GET', '/admin/whatsapp/batches', { token: owner })).json.data ?? [];
+  const inHistory = history.find((b) => b.id === bid);
+  ok(inHistory?.source === 'wacrm' && inHistory?.name === `Smoke ${run}`, 'WhatsApp Messaging’s History shows it under its name');
+
+  console.log('PIPELINES AND THE DASHBOARD');
+  const dash0 = (await cr('GET', '/dashboard?days=7&tz=Asia/Kolkata', { token: owner })).json;
+  const pipe = await cr('POST', '/pipelines', { token: owner, body: { name: `Sales ${run}`, stages: [{ name: 'Lead' }, { name: 'Trial' }] } });
+  const stage = pipe.json.stages?.[0];
+  ok(pipe.status === 201 && pipe.json.pipeline?.id && stage?.id, `a pipeline with two stages (${pipe.status})`);
+  const deal = await cr('POST', '/deals', {
+    token: owner,
+    body: { title: `Premium ${run}`, value: 1500, currency: dash0.currency ?? 'INR', contact_id: A.id, pipeline_id: pipe.json.pipeline?.id, stage_id: stage?.id },
+  });
+  ok(deal.status === 201 && deal.json.deal?.value === 1500 && deal.json.deal?.conversation_id === conv?.id, 'a deal for the store, linked to its conversation');
+  ok((await cr('PATCH', `/deals/${deal.json.deal?.id}`, { token: owner, body: { status: 'won' } })).status === 200, 'won');
+  const dash1 = (await cr('GET', '/dashboard?days=7&tz=Asia/Kolkata', { token: owner })).json;
+  ok(dash1.kpis?.dealsWon === dash0.kpis?.dealsWon + 1 && dash1.kpis?.dealsWonValue === dash0.kpis?.dealsWonValue + 1500, `the dashboard counts it (${dash1.kpis?.dealsWonValue})`);
+  ok(dash1.pipeline?.pipelines?.some((p) => p.id === pipe.json.pipeline?.id), 'and lists the pipeline');
+  ok(dash1.campaigns?.latestBroadcast?.id === did, 'the latest broadcast is the draft just sent');
+  ok(dash1.setup?.whatsappConnected === true && dash1.setup?.hasApprovedTemplate === true, 'setup: sending ready, a template approved');
+  ok((await cr('GET', '/dashboard?days=5', { token: owner })).status === 400, 'only 1, 7, 30 or 90 days');
+  const activity = (await cr('GET', '/dashboard/activity', { token: owner })).json;
+  ok(activity.messages?.some((m) => m.conversation_id === conv?.id), 'the activity feed lists the store’s message');
+}
+
+main()
+  .catch((err) => {
+    fail++;
+    console.error('  ✗ FAIL: threw', err);
+  })
+  .finally(async () => {
+    console.log(`\n${pass} passed, ${fail} failed`);
+    await db.end().catch(() => undefined);
+    stub.close();
+    process.exit(fail ? 1 : 0);
+  });

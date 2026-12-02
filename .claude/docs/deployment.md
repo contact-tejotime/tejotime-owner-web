@@ -67,6 +67,12 @@ Deploy-order note from `docs/18`: migrations `0016_business_theme_color.sql` and
 `0017_business_theme.sql` had to be applied before the backend image went live, because the admin
 started sending `theme` on every save.
 
+`0048_wacrm.sql` (WACRM, 2026-12-02) works the same way. It is additive and re-runnable, but it must
+land before the backend that reads it:
+- **WhatsApp Messaging's History** now reads `whatsapp_batch.source`.
+- **The webhook** now writes `wacrm_*` tables. Without them, WACRM's consumer fails inside its own
+  `try`; the customer messages and WhatsApp Messaging carry on.
+
 ---
 
 ## 3. Health checks
@@ -124,6 +130,27 @@ dashboard**):
 **Microsite chatbot:** `CHATBOT_PROVIDER` (`none` default · `gemini` · `groq` · `openai`),
 `CHATBOT_API_KEY` (server-side only), `CHATBOT_MODEL` (blank ⇒ free-tier default). With the flag
 on and no provider it still answers from FAQs — no key required. See `docs/customer-chatbot-v1.md`.
+
+**WhatsApp** (`WHATSAPP_*`, see [docs/whatsapp-india.md](../../docs/whatsapp-india.md),
+[docs/whatsapp-marketing.md](../../docs/whatsapp-marketing.md) and
+[docs/wacrm.md](../../docs/wacrm.md) §13). WACRM adds two variables:
+- `WHATSAPP_WABA_ID`: blank makes its template manager read-only.
+- `WHATSAPP_APP_ID` (optional): image, video and document template headers.
+
+Before WACRM goes live:
+1. The Meta token needs `whatsapp_business_management`, as well as `whatsapp_business_messaging`.
+2. The Meta app's webhook must subscribe to `messages`, `message_template_status_update` and
+   `message_template_quality_update`.
+3. The bucket's CORS must allow, from the admin origin, **PUT** (attachments) and **GET**
+   (downloads).
+4. **Recommended:** set a separate `WHATSAPP_MARKETING_PHONE_NUMBER_ID`. Without one, WACRM's inbox and
+   broadcasts send from the customer number and share its quality rating.
+
+The admin panel needs no new variable: WACRM has no `NEXT_PUBLIC_*` of its own.
+
+The CRM app WACRM replaces (its own Supabase project and env) can be retired once WACRM is checked
+in production. **No import script was written**, so that app's conversations, tags and deals stay
+behind. WACRM starts empty, apart from the stores themselves.
 
 ### Client vars and the build-time trap
 

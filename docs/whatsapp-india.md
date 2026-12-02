@@ -156,6 +156,24 @@ these lookups use. It is numbered 0044 because 0042 and 0043 are taken by the Pa
   "Interested" act on **stores** only. An English STOP from a number still opts its customers out
   exactly as before, and now also opts out any store whose WhatsApp number it is.
 
+**And with WACRM (2026-12-02).** The admin panel's WhatsApp CRM ([wacrm.md](wacrm.md) §6) is a
+third consumer of this endpoint, `modules/wacrm/wacrm-webhook.ts`, also in its own try.
+- **Messages:** it files only messages sent **to the marketing sender**
+  (`WHATSAPP_MARKETING_PHONE_NUMBER_ID`, else `WHATSAPP_PHONE_NUMBER_ID`), and only from a **store's**
+  WhatsApp number.
+  - A customer's message is not stored in WACRM unless their number is also a store's.
+  - With no separate marketing number, every message reaches the one sender, and the same number
+    check is what keeps customers out.
+- **Statuses:** it moves its own `wacrm_message` rows forward. A status that matches no row anywhere
+  yet is kept for an hour (`wacrm_pending_status`), because Meta can report before the send has
+  stored its id.
+- **Templates:** it reads the `message_template_status_update` and
+  `message_template_quality_update` fields. Subscribe to those next to `messages` once WACRM is
+  live (Going live, below).
+- **Customer messages are unaffected:** the rules above, the customer templates and their
+  statuses. WACRM's template manager shows the customer templates with a lock and refuses to edit
+  or delete them (409 `TEMPLATE_PROTECTED`).
+
 ## Environment
 
 All of these are in `backend/src/config/env.ts`. The four `backend/.env*.example` files list
@@ -203,6 +221,8 @@ preprod customers with +91 numbers. Keep `WHATSAPP_TEST_TO` set, or the flag off
    - Verify token = `WHATSAPP_WEBHOOK_VERIFY_TOKEN`;
    - subscribe to the **`messages`** field. That one field carries both statuses and incoming
      messages.
+   - For WACRM ([wacrm.md](wacrm.md) §13), also subscribe to `message_template_status_update` and
+     `message_template_quality_update`.
 5. **Test on preprod.** Set `WHATSAPP_ENABLED=true` and `WHATSAPP_TEST_TO=<your +91 number>`, then
    restart. Book on a store page with the box ticked, then check:
    - the backend log shows `WhatsApp message sent`;

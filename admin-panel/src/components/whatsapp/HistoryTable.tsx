@@ -15,6 +15,19 @@ const STATUS_OPTIONS = (["sending", "completed", "cancelled", "with_failures"] a
 }));
 
 /**
+ * A WACRM broadcast (docs/wacrm.md) goes through the same sender, so it is listed here too: under its
+ * broadcast name, with a WACRM badge, and it opens on its WACRM page (a full page load: WACRM is the
+ * other root layout).
+ */
+function batchHref(b: WhatsAppBatch): string {
+  return b.source === "wacrm" ? `/wacrm/broadcasts/${b.id}` : `/whatsapp/batches/${b.id}`;
+}
+
+function batchLabel(b: WhatsAppBatch): string {
+  return b.source === "wacrm" ? (b.name ?? b.templateLabel) : b.templateLabel;
+}
+
+/**
  * The History tab: one row per batch. Sent · Delivered · Read · Replied are a funnel — a read
  * message was also delivered and sent — and Failed is apart.
  */
@@ -45,7 +58,7 @@ export default function HistoryTable({
       ],
       ...batches.map((b) => [
         formatDateTime(b.createdAt),
-        b.templateLabel,
+        b.source === "wacrm" ? `${batchLabel(b)} (${t.whatsapp.wacrmBadge})` : b.templateLabel,
         b.createdBy ?? t.whatsapp.unknownAdmin,
         String(b.total),
         String(b.counts.sent),
@@ -85,14 +98,19 @@ export default function HistoryTable({
               </tr>
             )}
             {batches.map((b) => (
-              <tr key={b.id} className="clickable" onClick={() => router.push(`/whatsapp/batches/${b.id}`)}>
+              <tr key={b.id} className="clickable" onClick={() => router.push(batchHref(b))}>
                 <td style={{ whiteSpace: "nowrap" }}>
-                  <Link href={`/whatsapp/batches/${b.id}`} onClick={(e) => e.stopPropagation()} suppressHydrationWarning>
+                  <Link href={batchHref(b)} onClick={(e) => e.stopPropagation()} suppressHydrationWarning>
                     {formatDateTime(b.createdAt)}
                   </Link>
                 </td>
                 <td>
-                  {b.templateLabel}{" "}
+                  {batchLabel(b)}{" "}
+                  {b.source === "wacrm" && (
+                    <span className="badge badge-active" title={t.whatsapp.wacrmBadgeTitle}>
+                      {t.whatsapp.wacrmBadge}
+                    </span>
+                  )}{" "}
                   {b.status !== "completed" && (
                     <span className={`badge ${b.status === "sending" ? "badge-vip" : "badge-inactive"}`}>
                       {t.whatsapp.batchStatus[b.status]}

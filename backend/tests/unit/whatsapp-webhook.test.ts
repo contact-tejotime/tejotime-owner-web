@@ -236,9 +236,10 @@ describe('WhatsApp webhook', { timeout: 30_000 }, () => {
       const res = await post(body, sign(JSON.stringify(body)));
       expect(res.status).toBe(200);
       // Both customer updates were still tried after the first threw, and each status was also
-      // offered to WhatsApp Messaging in its own try: 2 + 2.
+      // offered to WhatsApp Messaging and to WACRM (docs/wacrm.md), each in its own try: 2 + 2 + 2.
       expect(notificationRuns()).toHaveLength(2);
-      expect(exec).toHaveBeenCalledTimes(4);
+      expect(exec).toHaveBeenCalledTimes(6);
+      expect(exec.mock.calls.filter(([sql]) => String(sql).includes('update wacrm_message'))).toHaveLength(2);
     });
 
     it('ignores a payload that is not a WhatsApp Business Account event', async () => {

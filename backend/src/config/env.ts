@@ -160,6 +160,17 @@ const schema = z.object({
   WHATSAPP_MARKETING_PHONE_NUMBER_ID: z.string().trim().default(''),
   /** The gap between two marketing sends, in ms (~1 message a second). Only the smoke test lowers it. */
   WHATSAPP_MARKETING_SEND_INTERVAL_MS: blankAsUnset(z.coerce.number().int().min(50).max(60_000).default(1000)),
+  /**
+   * WACRM's template manager (docs/wacrm.md): the WhatsApp Business ACCOUNT id (WhatsApp Manager →
+   * Account tools, not the phone number id) whose templates it lists, creates, edits and deletes.
+   * The token then also needs whatsapp_business_management. Blank ⇒ the manager is read-only.
+   */
+  WHATSAPP_WABA_ID: z.string().trim().default(''),
+  /**
+   * The Meta app's id. Only needed to create a template with an image, video or document header:
+   * Meta's resumable upload (the header sample) is addressed to the app. Blank ⇒ text headers only.
+   */
+  WHATSAPP_APP_ID: z.string().trim().default(''),
 
   /**
    * Customer microsite chatbot (docs/customer-chatbot-v1.md). OFF by default: the widget is

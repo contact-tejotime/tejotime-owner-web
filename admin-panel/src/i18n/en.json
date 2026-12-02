@@ -71,7 +71,8 @@
     "logout": "Log out",
     "loggingOut": "Logging out…",
     "team": "Team",
-    "whatsapp": "WhatsApp Messaging"
+    "whatsapp": "WhatsApp Messaging",
+    "wacrm": "WACRM"
   },
   "login": {
     "brand": "TejoTime Admin",
@@ -1208,6 +1209,8 @@
     "batchCountOne": "1 batch",
     "allTemplates": "All templates",
     "batchStatus": {
+      "draft": "Draft",
+      "scheduled": "Scheduled",
       "sending": "Sending",
       "completed": "Completed",
       "cancelled": "Stopped",
@@ -1228,6 +1231,8 @@
     "colCode": "Code",
     "retryBadge": "Retry",
     "testBadge": "Test mode",
+    "wacrmBadge": "WACRM",
+    "wacrmBadgeTitle": "A WACRM broadcast: opens in WACRM",
     "batchTitle": "{template}",
     "batchMeta": "Sent {date} by {by} · {count} stores",
     "unknownAdmin": "a removed admin",
@@ -1282,6 +1287,7 @@
   },
   "api": {
     "invalidJson": "Invalid JSON body.",
+    "csrf": "Cross-site request rejected.",
     "notAuthenticated": "Not authenticated",
     "failedToReach": "Failed to reach backend",
     "backendUnreachable": "Could not reach the backend API at {backend}. Is it running? ({message})",

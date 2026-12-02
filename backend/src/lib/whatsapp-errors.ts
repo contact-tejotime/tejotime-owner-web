@@ -43,6 +43,10 @@ const REASONS: Record<string, string> = {
   // Skipped (never sent): the store changed between "Send" and its turn in the queue.
   opted_out: 'Not sent: the store opted out before its turn',
   invalid: 'Not sent: the number was marked invalid before its turn',
+  // Skipped by a WACRM "Retry failed": the store's number changed since the send (docs/wacrm.md).
+  other_country: 'Not retried: the number is no longer in a WhatsApp country',
+  duplicate: 'Not retried: another store in this broadcast now has the same number',
+  demo: 'Not retried: a demo store',
 };
 
 /** The plain-English reason for a failure, falling back to Meta's own wording. */
