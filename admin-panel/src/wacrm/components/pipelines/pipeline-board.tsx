@@ -18,12 +18,13 @@ import type { Deal, PipelineStage } from "@wacrm/types";
 import { DealCard } from "./deal-card";
 import { Button } from "@wacrm/components/ui/button";
 import { Plus } from "lucide-react";
-import { useAuth } from "@wacrm/hooks/use-auth";
 import { formatCurrency } from "@wacrm/lib/currency";
 import { useTranslations } from "next-intl";
 
 interface PipelineBoardProps {
   stages: PipelineStage[];
+  /** The pipeline's currency (0050): its column totals are in this, as every deal in it is. */
+  currency: string;
   deals: Deal[];
   onDealMoved: (dealId: string, newStageId: string) => void;
   onAddDeal: (stageId: string) => void;
@@ -32,12 +33,12 @@ interface PipelineBoardProps {
 
 export function PipelineBoard({
   stages,
+  currency,
   deals,
   onDealMoved,
   onAddDeal,
   onEditDeal,
 }: PipelineBoardProps) {
-  const { defaultCurrency } = useAuth();
   const [activeDealId, setActiveDealId] = useState<string | null>(null);
 
   const sortedStages = useMemo(
@@ -116,7 +117,7 @@ export function PipelineBoard({
               stage={stage}
               deals={stageDeals}
               totalValue={totalValue}
-              currency={defaultCurrency}
+              currency={currency}
               onAddDeal={onAddDeal}
               onEditDeal={onEditDeal}
             />

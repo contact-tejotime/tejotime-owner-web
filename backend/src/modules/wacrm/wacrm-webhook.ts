@@ -9,6 +9,7 @@ import {
   templateStatusFromWebhookEvent,
 } from '../../lib/wacrm-template-status';
 import { isDemoStore } from '../whatsapp-marketing/audience';
+import { queueAutoReply } from './auto-reply.service';
 import { queueMediaMirror } from './media.service';
 
 /**
@@ -75,11 +76,12 @@ export async function applyCrmStatus(s: WaStatusFull): Promise<number> {
   if (moved > 0) {
     // A reply that failed was never a reply: "last reply" goes back to the latest one that wasn't
     // (the CRM's track_conversation_message_times trigger), so the dashboard counts it as waiting.
+    // Only a person's reply counts: the auto-reply (sender 'bot') never sets last_reply_at.
     if (s.status === 'failed') {
       await exec(
         `update wacrm_conversation c
             set last_reply_at = (select max(m.created_at) from wacrm_message m
-                                  where m.conversation_id = c.id and m.sender_type <> 'customer' and m.status <> 'failed'),
+                                  where m.conversation_id = c.id and m.sender_type = 'agent' and m.status <> 'failed'),
                 updated_at = now()
           where c.id = (select conversation_id from wacrm_message where wamid = $1 and sender_type <> 'customer')`,
         [s.id],
@@ -290,6 +292,11 @@ export async function applyCrmInbound(
   });
 
   if (result.hasMedia && result.messageId) queueMediaMirror(result.messageId);
+  // A new message (not a replay, not a reaction), after commit: the auto-reply decides for itself
+  // whether to answer (auto-reply.service.ts).
+  if (result.messageId && result.conversationId) {
+    queueAutoReply({ conversationId: result.conversationId, businessId: store.businessId, receivedAt, message: m });
+  }
   const { hasMedia: _hasMedia, ...out } = result;
   return { ...out, attribution: store.how };
 }

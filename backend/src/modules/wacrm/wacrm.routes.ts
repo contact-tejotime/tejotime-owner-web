@@ -63,6 +63,8 @@ const settingsSchema = z
       .transform((v) => v.toUpperCase())
       .optional(),
     reply_target_minutes: z.coerce.number().int().min(1).max(1440).optional(),
+    auto_reply_enabled: z.boolean().optional(),
+    auto_reply_text: z.string().trim().max(1024).optional(),
   })
   .strict();
 

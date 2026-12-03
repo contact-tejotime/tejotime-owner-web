@@ -28,6 +28,7 @@ import { GitBranch, Plus, ChevronDown, Settings } from "lucide-react";
 import { toast } from "sonner";
 import { useCan } from "@wacrm/hooks/use-can";
 import { useAuth } from "@wacrm/hooks/use-auth";
+import { CURRENCIES } from "@wacrm/lib/currency";
 import { GatedButton } from "@wacrm/components/ui/gated-button";
 import { useTranslations } from "next-intl";
 
@@ -52,7 +53,7 @@ export default function PipelinesPage() {
   const tGate = useTranslations("GatedButton");
   const canEditSettings = useCan("edit-settings");
   const canCreateDeals = useCan("send-messages");
-  const { accountId } = useAuth();
+  const { accountId, defaultCurrency } = useAuth();
 
   const [pipelines, setPipelines] = useState<Pipeline[]>([]);
   const [selectedPipelineId, setSelectedPipelineId] = useState<string>("");
@@ -63,6 +64,8 @@ export default function PipelinesPage() {
   // Dialog / sheet state
   const [newPipelineOpen, setNewPipelineOpen] = useState(false);
   const [newPipelineName, setNewPipelineName] = useState("");
+  // Each pipeline has its own currency (0050); a new one starts on the default currency.
+  const [newPipelineCurrency, setNewPipelineCurrency] = useState(defaultCurrency);
   const [creating, setCreating] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
@@ -251,6 +254,7 @@ export default function PipelinesPage() {
       method: "POST",
       body: {
         name,
+        currency: newPipelineCurrency,
         stages: SPEC_DEFAULT_STAGES.map((s) => ({
           name: t(`defaultStages.${s.nameKey}`),
           color: s.color,
@@ -275,6 +279,13 @@ export default function PipelinesPage() {
   }
 
   const selectedPipeline = pipelines.find((p) => p.id === selectedPipelineId);
+  // Every deal in a pipeline is in its currency, so the board, its totals and the form use it.
+  const pipelineCurrency = selectedPipeline?.currency ?? defaultCurrency;
+
+  function openNewPipeline() {
+    setNewPipelineCurrency(defaultCurrency);
+    setNewPipelineOpen(true);
+  }
 
   if (loading) {
     return (
@@ -350,7 +361,7 @@ export default function PipelinesPage() {
             variant="outline"
             canAct={canEditSettings}
             gateReason={tGate("reasons.createPipelines")}
-            onClick={() => setNewPipelineOpen(true)}
+            onClick={openNewPipeline}
             className="border-border bg-card text-foreground hover:bg-muted"
           >
             <Plus className="mr-1 h-4 w-4" />
@@ -382,7 +393,7 @@ export default function PipelinesPage() {
           <GatedButton
             canAct={canEditSettings}
             gateReason={tGate("reasons.createPipelines")}
-            onClick={() => setNewPipelineOpen(true)}
+            onClick={openNewPipeline}
             className="mt-4 bg-primary text-primary-foreground hover:bg-primary/90"
           >
             <Plus className="mr-1 h-4 w-4" />
@@ -391,9 +402,10 @@ export default function PipelinesPage() {
         </div>
       ) : (
         <>
-          <PipelineAnalytics stages={stages} deals={deals} />
+          <PipelineAnalytics stages={stages} deals={deals} currency={pipelineCurrency} />
           <PipelineBoard
             stages={stages}
+            currency={pipelineCurrency}
             deals={deals}
             onDealMoved={handleDealMoved}
             onAddDeal={handleAddDeal}
@@ -419,6 +431,22 @@ export default function PipelinesPage() {
                 if (e.key === "Enter") handleCreatePipeline();
               }}
             />
+            <Label htmlFor="new-pipeline-currency" className="mt-4 block text-muted-foreground">
+              {t("currency")}
+            </Label>
+            <select
+              id="new-pipeline-currency"
+              value={newPipelineCurrency}
+              onChange={(e) => setNewPipelineCurrency(e.target.value)}
+              className="mt-2 h-9 w-full rounded-lg border border-border bg-muted px-2.5 text-sm text-foreground outline-none focus:border-primary focus:ring-1 focus:ring-primary"
+            >
+              {CURRENCIES.map((c) => (
+                <option key={c.code} value={c.code}>
+                  {c.code} — {c.label} ({c.symbol})
+                </option>
+              ))}
+            </select>
+            <p className="mt-2 text-xs text-muted-foreground">{t("currencyDesc")}</p>
             <p className="mt-2 text-xs text-muted-foreground">
               {t("defaultStagesDesc")}
             </p>
@@ -449,11 +477,13 @@ export default function PipelinesPage() {
           onOpenChange={setSettingsOpen}
           pipeline={selectedPipeline}
           stages={stages}
+          dealCount={deals.length}
           onPipelinesChanged={refreshPipelines}
           onStagesChanged={refreshStages}
+          onDealsChanged={refreshDeals}
           onCreateNewPipeline={() => {
             setSettingsOpen(false);
-            setNewPipelineOpen(true);
+            openNewPipeline();
           }}
         />
       )}
@@ -464,6 +494,7 @@ export default function PipelinesPage() {
         onOpenChange={setDealFormOpen}
         deal={editingDeal}
         pipelineId={selectedPipelineId}
+        currency={pipelineCurrency}
         stages={stages}
         defaultStageId={defaultStageId}
         onSaved={refreshDeals}

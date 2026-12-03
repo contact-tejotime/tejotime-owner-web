@@ -403,6 +403,8 @@ export interface Pipeline {
   id: string;
   user_id: string;
   name: string;
+  /** WACRM 0050: every deal in the pipeline is in this currency (ISO 4217). */
+  currency: string;
   created_at: string;
 }
 

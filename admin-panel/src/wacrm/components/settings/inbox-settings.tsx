@@ -20,6 +20,7 @@ import {
 } from "@wacrm/components/ui/card";
 import { SettingsPanelHead } from "./settings-panel-head";
 import { BrowserNotificationsCard } from "./browser-notifications-card";
+import { AutoReplyCard } from "./auto-reply-card";
 
 export function InboxSettings() {
   // `refreshProfile` re-reads /me, whose settings feed the inbox's own reply-target clock.
@@ -122,6 +123,7 @@ export function InboxSettings() {
           )}
         </CardContent>
       </Card>
+      <AutoReplyCard className="mt-6" />
       {/* WACRM: the CRM showed this on "Your profile", which is gone (the admin's profile lives in
           the panel). It is per browser, so it sits with the other inbox preferences. */}
       <BrowserNotificationsCard className="mt-6" />

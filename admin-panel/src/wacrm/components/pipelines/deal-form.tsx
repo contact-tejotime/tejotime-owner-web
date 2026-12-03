@@ -27,12 +27,12 @@ import { Button } from "@wacrm/components/ui/button";
 import { Input } from "@wacrm/components/ui/input";
 import { Label } from "@wacrm/components/ui/label";
 import { Textarea } from "@wacrm/components/ui/textarea";
+import { DatePicker } from "@wacrm/components/ui/date-picker";
 import {
   Check,
   X,
   Trash2,
   MessageSquare,
-  DollarSign,
   Loader2,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -43,6 +43,8 @@ interface DealFormProps {
   onOpenChange: (open: boolean) => void;
   deal?: Deal | null;
   pipelineId: string;
+  /** The pipeline's currency: every deal in it is in this one (0050), so the form doesn't ask. */
+  currency: string;
   stages: PipelineStage[];
   defaultStageId?: string;
   onSaved: () => void;
@@ -53,16 +55,17 @@ export function DealForm({
   onOpenChange,
   deal,
   pipelineId,
+  currency,
   stages,
   defaultStageId,
   onSaved,
 }: DealFormProps) {
   const t = useTranslations("Pipelines.form");
-  const { accountId, defaultCurrency } = useAuth();
+  const { accountId } = useAuth();
+  const currencySymbol = CURRENCIES.find((c) => c.code === currency)?.symbol ?? currency;
 
   const [title, setTitle] = useState("");
   const [value, setValue] = useState("");
-  const [currency, setCurrency] = useState(defaultCurrency);
   const [contactId, setContactId] = useState("");
   const [stageId, setStageId] = useState("");
   const [assignedTo, setAssignedTo] = useState("");
@@ -94,7 +97,6 @@ export function DealForm({
     if (deal) {
       setTitle(deal.title);
       setValue(String(deal.value ?? ""));
-      setCurrency(deal.currency || defaultCurrency);
       // contact_id is nullable when the contact has been deleted
       // (migration 004: ON DELETE SET NULL). "" means "no selection".
       setContactId(deal.contact_id ?? "");
@@ -105,14 +107,13 @@ export function DealForm({
     } else {
       setTitle("");
       setValue("");
-      setCurrency(defaultCurrency);
       setContactId("");
       setStageId(defaultStageId || stages[0]?.id || "");
       setAssignedTo("");
       setExpectedCloseDate("");
       setNotes("");
     }
-  }, [open, deal, defaultStageId, stages, defaultCurrency]);
+  }, [open, deal, defaultStageId, stages]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
   // Load supporting data once the sheet is open
@@ -191,8 +192,8 @@ export function DealForm({
 
     const payload = {
       title: title.trim(),
+      // No currency: the server puts the deal in its pipeline's.
       value: parseFloat(value) || 0,
-      currency,
       contact_id: contactId,
       pipeline_id: pipelineId,
       stage_id: stageId,
@@ -323,43 +324,37 @@ export function DealForm({
               )}
             </div>
 
-            <div className="grid grid-cols-[1fr_110px] gap-3">
-              <div className="grid gap-2">
-                <Label className="text-muted-foreground">{t("value")}</Label>
-                <div className="relative">
-                  <DollarSign className="absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-                  <Input
-                    type="number"
-                    value={value}
-                    onChange={(e) => setValue(e.target.value)}
-                    placeholder="0"
-                    className="border-border bg-muted pl-7 text-foreground"
-                  />
-                </div>
+            <div className="grid gap-2">
+              <Label htmlFor="deal-value" className="text-muted-foreground">
+                {t("valueIn", { currency })}
+              </Label>
+              <div className="relative">
+                <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-sm text-muted-foreground">
+                  {currencySymbol}
+                </span>
+                <Input
+                  id="deal-value"
+                  type="number"
+                  min={0}
+                  value={value}
+                  onChange={(e) => setValue(e.target.value)}
+                  placeholder="0"
+                  className="border-border bg-muted text-foreground"
+                  style={{ paddingLeft: `${Math.max(1.75, 0.75 + currencySymbol.length * 0.6)}rem` }}
+                />
               </div>
-              <div className="grid gap-2">
-                <Label className="text-muted-foreground">{t("currency")}</Label>
-                <select
-                  value={currency}
-                  onChange={(e) => setCurrency(e.target.value)}
-                  className="h-9 w-full rounded-lg border border-border bg-muted px-2.5 text-sm text-foreground outline-none focus:border-primary"
-                >
-                  {CURRENCIES.map((c) => (
-                    <option key={c.code} value={c.code}>
-                      {c.code}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <p className="text-xs text-muted-foreground">{t("currencyFromPipeline", { currency })}</p>
             </div>
 
             <div className="grid gap-2">
-              <Label className="text-muted-foreground">{t("expectedCloseDate")}</Label>
-              <Input
-                type="date"
+              <Label htmlFor="deal-close-date" className="text-muted-foreground">
+                {t("expectedCloseDate")}
+              </Label>
+              <DatePicker
+                id="deal-close-date"
                 value={expectedCloseDate}
-                onChange={(e) => setExpectedCloseDate(e.target.value)}
-                className="border-border bg-muted text-foreground"
+                onChange={setExpectedCloseDate}
+                placeholder={t("pickCloseDate")}
               />
             </div>
 
