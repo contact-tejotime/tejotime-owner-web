@@ -86,7 +86,7 @@ interface AuthContextValue {
   canSendMessages: boolean;
   /** WACRM: the sender's state from `/me`; null until it loads. */
   sending: SendingState | null;
-  /** WACRM: Settings → Inbox's reply target, in minutes. */
+  /** WACRM: the auto-reply's wait in Settings → Inbox, in minutes; the dashboard's "late" line too. */
   replyTargetMinutes: number;
 }
 

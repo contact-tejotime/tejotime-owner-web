@@ -7,6 +7,7 @@ import { appointmentReminderSweep } from '../modules/notifications/sms-dispatch'
 import { recurringSweep } from '../modules/appointments/series.service';
 import { mirrorSweep } from '../modules/wacrm/media.service';
 import { purgePendingStatuses } from '../modules/wacrm/wacrm-webhook';
+import { AUTO_REPLY_SWEEP_SECONDS, autoReplySweep } from '../modules/wacrm/auto-reply.service';
 
 /**
  * In-process scheduled jobs (single instance). Swap for BullMQ + Redis workers
@@ -112,11 +113,17 @@ export function startScheduler(): void {
   cron.schedule('*/5 * * * *', () => {
     mirrorSweep().catch((err) => logger.error({ err }, 'wacrm mirrorSweep failed'));
   });
+  // Every 15 seconds: WACRM's auto-reply to each store nobody has answered within the wait
+  // (docs/wacrm.md §6a). Often, so "after 5 minutes" means 5 minutes, not 6; with it switched off a
+  // pass is one settings read.
+  cron.schedule(`*/${AUTO_REPLY_SWEEP_SECONDS} * * * * *`, () => {
+    autoReplySweep().catch((err) => logger.error({ err }, 'wacrm autoReplySweep failed'));
+  });
   // Hourly: drop WACRM delivery statuses no message claimed within an hour.
   cron.schedule('23 * * * *', () => {
     purgePendingStatuses().catch((err) => logger.error({ err }, 'wacrm purgePendingStatuses failed'));
   });
   logger.info(
-    'Scheduler started (eta-notify-sweep, appointment-reminder, stale-cleanup, otp-purge, session-purge, recurring-sweep, wacrm-media-sweep, wacrm-status-purge)',
+    'Scheduler started (eta-notify-sweep, appointment-reminder, stale-cleanup, otp-purge, session-purge, recurring-sweep, wacrm-media-sweep, wacrm-auto-reply, wacrm-status-purge)',
   );
 }

@@ -9,7 +9,6 @@ import {
   templateStatusFromWebhookEvent,
 } from '../../lib/wacrm-template-status';
 import { isDemoStore } from '../whatsapp-marketing/audience';
-import { queueAutoReply } from './auto-reply.service';
 import { queueMediaMirror } from './media.service';
 
 /**
@@ -292,11 +291,8 @@ export async function applyCrmInbound(
   });
 
   if (result.hasMedia && result.messageId) queueMediaMirror(result.messageId);
-  // A new message (not a replay, not a reaction), after commit: the auto-reply decides for itself
-  // whether to answer (auto-reply.service.ts).
-  if (result.messageId && result.conversationId) {
-    queueAutoReply({ conversationId: result.conversationId, businessId: store.businessId, receivedAt, message: m });
-  }
+  // No auto-reply from here: it waits for a person to answer first, and a scheduled sweep sends it
+  // once nobody has in time (auto-reply.service.ts).
   const { hasMedia: _hasMedia, ...out } = result;
   return { ...out, attribution: store.how };
 }
