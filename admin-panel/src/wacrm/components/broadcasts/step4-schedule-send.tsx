@@ -60,15 +60,11 @@ export function Step4ScheduleSend({
     calculateReach();
   }, [audience]);
 
-  // Stores ticked one by one in the Audience step's list are a pick, not "All contacts".
-  const audienceLabel =
-    audience.type === 'all' && audience.contactIds
-      ? t('scheduleSend.audienceSelected', { count: audience.contactIds.length })
-      : audience.type === 'all'
-      ? t('scheduleSend.audienceAll')
-      : audience.type === 'tags'
-        ? t('scheduleSend.audienceTags')
-        : t('scheduleSend.audienceField');
+  // Stores ticked one by one in the Audience step's list are a pick, not "All contacts". The
+  // wizard has no other audience (client, 2026-12-03: no tags or custom fields).
+  const audienceLabel = audience.contactIds
+    ? t('scheduleSend.audienceSelected', { count: audience.contactIds.length })
+    : t('scheduleSend.audienceAll');
 
   return (
     <div className="space-y-6">

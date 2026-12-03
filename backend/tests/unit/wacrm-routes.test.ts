@@ -284,6 +284,36 @@ describe('WACRM routes', { timeout: 60_000 }, () => {
       }
       expect(exec).not.toHaveBeenCalled();
     });
+
+    it('a contact is named without the " Owner" that Create store adds to the owner’s login', async () => {
+      const stored = (id: string, owner_name: string | null, company: string) => ({
+        id, company, slug: null, city: null, area: null, category: null, logo_url: null, is_active: true,
+        created_at: new Date('2026-12-01T00:00:00Z'), updated_at: new Date('2026-12-01T00:00:00Z'),
+        phone_full: '919000000001', whatsapp_phone: null, whatsapp_opted_out: false, whatsapp_invalid: false,
+        whatsapp_interested: false, last_whatsapp_at: null, google_review_url: null, wa_number: '919000000001',
+        owner_name, owner_email: null,
+      });
+      one.mockResolvedValueOnce({ n: '6' });
+      many.mockResolvedValueOnce([
+        stored('a', 'Sharp Cut Owner', 'Sharp Cut'),
+        stored('b', 'Glow Studio owner ', 'Glow Studio'),
+        stored('c', 'Ravi Kumar', 'Ravi’s Salon'),
+        stored('d', 'Owner', 'Bare Store'),
+        stored('e', null, 'No Login Store'),
+        stored('f', 'Ravi Owner Kumar', 'Middle Word'),
+      ]);
+      const res = await call('get', '/contacts');
+      expect(res.status).toBe(200);
+      expect(res.body.contacts.map((c: { name: string }) => c.name)).toEqual([
+        'Sharp Cut',
+        'Glow Studio',
+        'Ravi Kumar', // a real person's name is kept
+        'Bare Store', // nothing but "Owner": the store's name
+        'No Login Store',
+        'Ravi Owner Kumar', // only a trailing "Owner" goes
+      ]);
+      expect(res.body.contacts[0].company).toBe('Sharp Cut');
+    });
   });
 
   describe('templates', () => {

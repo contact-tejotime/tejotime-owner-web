@@ -21,8 +21,6 @@ interface OverviewCounts {
   pendingInvites: number | null;
   templates: number | null;
   templatesPending: number | null;
-  tags: number | null;
-  customFields: number | null;
 }
 
 /** WACRM: the sender is the server's environment (`/me`), its number and quality from `/health`. */
@@ -59,11 +57,9 @@ export function SettingsOverview({
     // Cheap counts — resolve fast, render immediately.
     (async () => {
       setCountsLoading(true);
-      const [members, templates, tags, fields] = await Promise.all([
+      const [members, templates] = await Promise.all([
         wacrmFetch<{ members: unknown[] }>('/members'),
         wacrmFetch<{ templates: { status: string }[] }>('/templates'),
-        wacrmFetch<unknown[]>('/tags'),
-        wacrmFetch<unknown[]>('/custom-fields'),
       ]);
       if (cancelled) return;
       setCounts({
@@ -74,8 +70,6 @@ export function SettingsOverview({
         templatesPending: templates.data
           ? templates.data.templates.filter((tpl) => tpl.status === 'PENDING').length
           : null,
-        tags: tags.data?.length ?? null,
-        customFields: fields.data?.length ?? null,
       });
       setCountsLoading(false);
     })();
@@ -141,16 +135,6 @@ export function SettingsOverview({
       section: 'deals',
       loading: false,
       subtitle: `${defaultCurrency} — ${currencyLabel}`,
-    },
-    {
-      section: 'fields',
-      loading: countsLoading,
-      subtitle:
-        counts?.tags == null && counts?.customFields == null
-          ? t('tagsAndFields')
-          : `${t('tagsCount', { count: counts?.tags ?? 0 })} · ${t('fieldsCount', {
-              count: counts?.customFields ?? 0,
-            })}`,
     },
   ];
 
@@ -223,9 +207,6 @@ export function SettingsOverview({
                   : whatsapp.number
                     ? t('sendingFrom', { number: whatsapp.number })
                     : null}
-                {!whatsapp.separateSender ? (
-                  <span className="block">{t('sendingShared')}</span>
-                ) : null}
               </span>
             ) : null}
           </span>

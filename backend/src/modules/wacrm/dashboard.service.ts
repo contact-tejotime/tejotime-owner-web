@@ -27,7 +27,9 @@ export type OverviewRange = (typeof OVERVIEW_RANGES)[number];
 const CONTACT_JOIN = `
   left join business ct on ct.id = c.business_id
   left join app_user cu on cu.business_id = ct.id and cu.is_super_owner`;
-const CONTACT_NAME = `coalesce(nullif(btrim(cu.name), ''), ct.name)`;
+// contacts.service storeContactName in SQL: the owner's name without a trailing " Owner" word
+// (Postgres spells the word boundary \y), else the store's name. Change the two together.
+const CONTACT_NAME = `coalesce(nullif(btrim(regexp_replace(coalesce(cu.name, ''), '\\s*\\yowner\\s*$', '', 'i')), ''), ct.name)`;
 const CONTACT_PHONE = `nullif('+' || regexp_replace(coalesce(nullif(ct.whatsapp_phone, ''), ct.phone_full, ''), '\\D', '', 'g'), '+')`;
 
 /** Message counts of a WACRM broadcast, a funnel like the CRM's. */

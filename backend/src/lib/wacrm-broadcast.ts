@@ -58,7 +58,8 @@ export const STORE_DETAIL_FIELDS = ['company', 'phone', 'city', 'area', 'page_ur
  * Keys no longer offered but still accepted, so a draft saved with one still sends (client,
  * 2026-12-03):
  *   name      the CRM's contact name: the owner login's name, which Create store fills with the
- *             placeholder "<store> Owner" and nothing ever edits
+ *             placeholder "<store> Owner" and nothing ever edits. Since that " Owner" is dropped
+ *             (contacts.service storeContactName) it is usually just the store's name
  *   email     the owner's email, which Create store never asks for
  *   category  removed from the list at the client's request
  */

@@ -9,7 +9,6 @@ import { SettingsRail } from '@wacrm/components/settings/settings-rail';
 import { SettingsOverview } from '@wacrm/components/settings/settings-overview';
 import { TemplateManager } from '@wacrm/components/settings/template-manager';
 import { QuickRepliesManager } from '@wacrm/components/settings/quick-replies-manager';
-import { FieldsAndTagsPanel } from '@wacrm/components/settings/fields-and-tags-panel';
 import { DealsSettings } from '@wacrm/components/settings/deals-settings';
 import { InboxSettings } from '@wacrm/components/settings/inbox-settings';
 import { MembersTab } from '@wacrm/components/settings/members-tab';
@@ -42,8 +41,8 @@ function SettingsPageInner() {
 
   // The URL (`?tab=`) is the single source of truth for the active
   // section — deep-linkable, and it keeps the existing links in the
-  // app sidebar/header working. Legacy tab values (tags, custom-fields)
-  // resolve onto their new home; unknown/empty → the Overview landing.
+  // app sidebar/header working. Unknown/empty values (and the removed
+  // Fields & tags section's) → the Overview landing.
   const section = resolveSection(searchParams.get('tab'));
 
   const go = (next: SettingsSection) => {
@@ -66,7 +65,6 @@ function SettingsPageInner() {
     overview: <SettingsOverview onSelect={go} />,
     templates: <TemplateManager />,
     'quick-replies': <QuickRepliesManager />,
-    fields: <FieldsAndTagsPanel />,
     inbox: <InboxSettings />,
     deals: <DealsSettings />,
     members: <MembersTab />,

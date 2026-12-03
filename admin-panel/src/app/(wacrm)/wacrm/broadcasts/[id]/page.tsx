@@ -307,7 +307,7 @@ export default function BroadcastDetailPage() {
   if (error || !broadcast) {
     return (
       <div className="flex h-64 flex-col items-center justify-center gap-2">
-        <p className="text-sm text-red-400">{error ?? t('notFound')}</p>
+        <p className="text-sm text-red-600">{error ?? t('notFound')}</p>
         <Button variant="outline" onClick={() => router.push('/wacrm/broadcasts')}>
           {t('backToBroadcasts')}
         </Button>
@@ -395,7 +395,7 @@ export default function BroadcastDetailPage() {
                 : 'border-red-500/30 bg-red-500/10'
             }`}
           >
-            <span className={confirmAction === 'send' ? 'text-foreground' : 'text-red-300'}>
+            <span className={confirmAction === 'send' ? 'text-foreground' : 'text-red-500'}>
               {confirmPrompt}
             </span>
             <Button
@@ -445,7 +445,7 @@ export default function BroadcastDetailPage() {
                 variant="outline"
                 size="sm"
                 onClick={() => setConfirmAction('stop')}
-                className="border-red-500/30 bg-transparent text-red-400 hover:bg-red-500/10"
+                className="border-red-500/30 bg-transparent text-red-600 hover:bg-red-500/10"
               >
                 <CircleStop className="h-3.5 w-3.5" />
                 {t('stopSending')}
@@ -457,7 +457,7 @@ export default function BroadcastDetailPage() {
                 size="sm"
                 onClick={() => setConfirmAction('delete')}
                 title={t('deleteHover')}
-                className="border-red-500/30 bg-transparent text-red-400 hover:bg-red-500/10"
+                className="border-red-500/30 bg-transparent text-red-600 hover:bg-red-500/10"
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 {t('delete')}
@@ -528,28 +528,28 @@ export default function BroadcastDetailPage() {
           value={broadcast.delivered_count}
           total={broadcast.total_recipients}
           icon={<CheckCheck className="h-4 w-4" />}
-          color="bg-teal-500/10 text-teal-400"
+          color="bg-teal-500/10 text-teal-600"
         />
         <StatCard
           label={t('stats.read')}
           value={broadcast.read_count}
           total={broadcast.total_recipients}
           icon={<Eye className="h-4 w-4" />}
-          color="bg-blue-500/10 text-blue-400"
+          color="bg-blue-500/10 text-blue-600"
         />
         <StatCard
           label={t('stats.replied')}
           value={broadcast.replied_count}
           total={broadcast.total_recipients}
           icon={<MessageCircle className="h-4 w-4" />}
-          color="bg-indigo-500/10 text-indigo-400"
+          color="bg-indigo-500/10 text-indigo-600"
         />
         <StatCard
           label={t('stats.failed')}
           value={broadcast.failed_count}
           total={broadcast.total_recipients}
           icon={<AlertCircle className="h-4 w-4" />}
-          color="bg-red-500/10 text-red-400"
+          color="bg-red-500/10 text-red-600"
         />
       </div>
 
@@ -666,7 +666,9 @@ export default function BroadcastDetailPage() {
                     <TableRow key={recipient.id} className="border-border">
                       <TableCell className="font-medium text-foreground">
                         {recipient.contact?.name ?? t('unknownContact')}
-                        {recipient.contact?.company && (
+                        {/* Only when it differs from the name, which is usually the store's name. */}
+                        {recipient.contact?.company &&
+                          recipient.contact.company.trim() !== (recipient.contact.name ?? '').trim() && (
                           <span className="block text-xs font-normal text-muted-foreground">
                             {recipient.contact.company}
                           </span>
@@ -698,7 +700,7 @@ export default function BroadcastDetailPage() {
                           : '-'}
                       </TableCell>
                       <TableCell
-                        className="max-w-xs truncate text-xs text-red-400"
+                        className="max-w-xs truncate text-xs text-red-600"
                         title={recipient.error_message ?? undefined}
                       >
                         {recipient.error_message ?? '-'}
