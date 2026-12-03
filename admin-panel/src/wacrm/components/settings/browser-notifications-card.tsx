@@ -1,11 +1,10 @@
 'use client';
 
 import { useState, useSyncExternalStore } from 'react';
-import { Bell, BellRing, CircleAlert, Loader2 } from 'lucide-react';
+import { Bell, CircleAlert, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useTranslations } from 'next-intl';
 
-import { Button } from '@wacrm/components/ui/button';
 import {
   Card,
   CardContent,
@@ -84,18 +83,6 @@ export function BrowserNotificationsCard({ className }: { className?: string }) 
     }
   };
 
-  const sendTest = () => {
-    try {
-      new Notification(t('testTitle'), {
-        body: t('testBody'),
-        icon: '/icon',
-        tag: 'wacrm-test-notification',
-      });
-    } catch {
-      toast.error(t('unsupported'));
-    }
-  };
-
   const statusKey =
     permission === 'granted'
       ? 'statusGranted'
@@ -148,17 +135,6 @@ export function BrowserNotificationsCard({ className }: { className?: string }) 
                 <span>{t('deniedHint')}</span>
               </p>
             )}
-
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={sendTest}
-              disabled={!checked}
-            >
-              <BellRing className="size-4" />
-              {t('sendTest')}
-            </Button>
           </>
         )}
       </CardContent>

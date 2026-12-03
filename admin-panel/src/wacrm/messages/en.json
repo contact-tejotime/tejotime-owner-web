@@ -2124,9 +2124,6 @@
       "statusDenied": "Blocked in browser settings",
       "deniedHint": "Allow notifications for this site in your browser's site settings (usually the lock icon next to the address bar), then reload the page.",
       "unsupported": "This browser doesn't support desktop notifications.",
-      "sendTest": "Send test notification",
-      "testTitle": "Test notification",
-      "testBody": "Notifications are working. New customer messages will show up like this.",
       "permissionDeniedToast": "Your browser blocked notifications",
       "labels": {
         "fallbackTitle": "New message",
