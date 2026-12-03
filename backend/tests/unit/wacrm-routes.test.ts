@@ -654,6 +654,120 @@ describe('WACRM routes', { timeout: 60_000 }, () => {
       expect(transaction).not.toHaveBeenCalled();
     });
 
+    // The cost (client, 2026-12-03, docs/wacrm.md §8): Meta's USD rate per delivered message, by the
+    // number's country and the template's category, plus 18% GST.
+    it('the Send step’s estimate: the stores that will get it, at the template’s rate, plus GST', async () => {
+      const PIA = '55555555-5555-4555-8555-555555555555';
+      many.mockResolvedValueOnce([
+        storeRow(ASHA, 'Asha Salon', '919800000001'),
+        storeRow(PIA, 'Pia Salon', '919800000002'),
+        storeRow(BAY, 'Bay Cuts', '14155550100'), // another country: left out, so not paid for
+        storeRow(ZED, 'Zed Salon', '919800000003', { whatsapp_opted_out: true }),
+      ]);
+      one.mockResolvedValueOnce({ category: 'Marketing' });
+      const res = await call('post', '/broadcasts/audience', { audience: { type: 'all' }, template_id: TEMPLATE_ID });
+      expect(res.status).toBe(200);
+      expect(res.body.count).toBe(2);
+      expect(res.body.cost).toMatchObject({
+        currency: 'USD',
+        category: 'Marketing',
+        basis: 'estimate',
+        messages: 2,
+        lines: [{ market: 'India', messages: 2, rateUsd: 0.0118, amountUsd: 0.0236 }],
+        unpriced: 0,
+        subtotalUsd: 0.0236,
+        gstPercent: 18,
+        gstUsd: 0.0042,
+        totalUsd: 0.0278,
+      });
+      expect(one.mock.calls[0][0]).toMatch(/select category from wacrm_template where id = \$1/);
+      expect(one.mock.calls[0][1]).toEqual([TEMPLATE_ID]);
+
+      // No template asked about: no cost key, as before. A template gone: no cost, not an error.
+      many.mockResolvedValueOnce([storeRow(ASHA, 'Asha Salon', '919800000001')]);
+      const plain = await call('post', '/broadcasts/audience', { audience: { type: 'all' } });
+      expect(plain.body).not.toHaveProperty('cost');
+      many.mockResolvedValueOnce([storeRow(ASHA, 'Asha Salon', '919800000001')]);
+      one.mockResolvedValueOnce(null);
+      const gone = await call('post', '/broadcasts/audience', { audience: { type: 'all' }, template_id: TEMPLATE_ID });
+      expect(gone.status).toBe(200);
+      expect(gone.body.cost).toBeNull();
+      const bad = await call('post', '/broadcasts/audience', { audience: { type: 'all' }, template_id: 'spring' });
+      expect(bad.status).toBe(400);
+    });
+
+    it('in test mode the estimate prices the test number, where every message really goes', async () => {
+      many.mockResolvedValueOnce([storeRow(ASHA, 'Asha Salon', '919800000001'), storeRow(ZED, 'Zed Salon', '919800000003')]);
+      one.mockResolvedValueOnce({ category: 'Utility' });
+      const res = await call('post', '/broadcasts/audience', { audience: { type: 'all' }, template_id: TEMPLATE_ID }, { WHATSAPP_TEST_TO: '+1 415 555 0199' });
+      expect(res.body.cost.lines).toEqual([{ market: 'North America', messages: 2, rateUsd: 0.0034, amountUsd: 0.0068 }]);
+    });
+
+    const broadcastRowFixture = (over: Record<string, unknown> = {}) => ({
+      id: UUID,
+      created_by: UUID,
+      created_by_name: 'Platform Owner',
+      name: 'Spring',
+      template_id: TEMPLATE_ID,
+      template_name: 'spring_offer',
+      template_language: 'en',
+      template_variables: {},
+      filters_used: { audience: { type: 'all' } },
+      header_media_key: null,
+      scheduled_at: null,
+      status: 'completed',
+      total: 4,
+      test_to: null,
+      created_at: new Date('2026-12-03T10:00:00Z'),
+      finished_at: null,
+      pending: '0',
+      sent: '4',
+      delivered: '4',
+      read: '1',
+      replied: '0',
+      failed: '0',
+      skipped: '0',
+      template_category: 'Marketing',
+      delivered_by_market: { IN: 3, '': 1 },
+      ...over,
+    });
+
+    it('history: only DELIVERED messages are charged, at the category the broadcast was sent as', async () => {
+      one.mockResolvedValueOnce(broadcastRowFixture({ filters_used: { audience: { type: 'all' }, category: 'Utility' } }));
+      const res = await call('get', `/broadcasts/${UUID}`);
+      expect(res.status).toBe(200);
+      expect(res.body.broadcast.cost).toMatchObject({
+        category: 'Utility', // kept at send time; the template has since become Marketing
+        basis: 'delivered',
+        messages: 4,
+        lines: [{ market: 'India', messages: 3, rateUsd: 0.0014, amountUsd: 0.0042 }],
+        unpriced: 1, // a country with no rate
+        subtotalUsd: 0.0042,
+        gstUsd: 0.0008,
+        totalUsd: 0.005,
+      });
+      const sql = String(one.mock.calls[0][0]);
+      expect(sql).toMatch(/jsonb_object_agg/);
+      expect(sql).toMatch(/d\.status in \('delivered', 'read', 'replied'\)/);
+      expect(sql).toContain(`when d.phone like '91%' then 'IN'`);
+      expect(sql).toMatch(/left join wacrm_template t on t\.id = b\.template_id/);
+      expect(sql).toMatch(/group by b\.id, a\.name, t\.category/);
+    });
+
+    it('history: a broadcast sent before the category was kept uses the template’s; a draft has no cost; test mode is the test number', async () => {
+      one.mockResolvedValueOnce(broadcastRowFixture({ delivered_by_market: { IN: 2 } }));
+      const old = await call('get', `/broadcasts/${UUID}`);
+      expect(old.body.broadcast.cost).toMatchObject({ category: 'Marketing', subtotalUsd: 0.0236, totalUsd: 0.0278 });
+
+      one.mockResolvedValueOnce(broadcastRowFixture({ status: 'draft', delivered_by_market: {} }));
+      const draft = await call('get', `/broadcasts/${UUID}`);
+      expect(draft.body.broadcast.cost).toBeNull();
+
+      one.mockResolvedValueOnce(broadcastRowFixture({ test_to: '14155550199', delivered_by_market: { IN: 2 } }));
+      const test = await call('get', `/broadcasts/${UUID}`);
+      expect(test.body.broadcast.cost.lines).toEqual([{ market: 'North America', messages: 2, rateUsd: 0.025, amountUsd: 0.05 }]);
+    });
+
     it('a sent broadcast is never deleted: its messages are the stores’ history (409)', async () => {
       one.mockResolvedValueOnce({ id: UUID, name: 'Spring', template_name: 'spring_offer', status: 'completed' });
       exec.mockResolvedValueOnce(0);

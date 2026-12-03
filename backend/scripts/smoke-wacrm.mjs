@@ -413,6 +413,15 @@ async function main() {
   const preview = (await cr('POST', '/broadcasts/audience', { token: owner, body: { audience } })).json;
   ok(preview.count === 2 && preview.matched === 4, `2 of 4 tagged stores can be messaged (${preview.count}/${preview.matched})`);
   ok(preview.excluded?.opted_out === 1 && preview.excluded?.other_country === 1, 'the opted-out and the US store are left out, and counted');
+  // The cost (client, 2026-12-03, docs/wacrm.md §8): Meta's USD rate per DELIVERED message, by the
+  // store's country and the template's category (Marketing to India: $0.0118), plus 18% GST.
+  const est = (await cr('POST', '/broadcasts/audience', { token: owner, body: { audience, template_id: tpl?.id } })).json.cost;
+  ok(
+    est?.basis === 'estimate' && est?.category === 'Marketing' && est?.messages === 2 &&
+      est?.lines?.length === 1 && est.lines[0].market === 'India' && est.lines[0].rateUsd === 0.0118 &&
+      est?.gstPercent === 18 && est?.totalUsd === 0.0278,
+    `the Send step’s estimate: the 2 stores it will reach × $0.0118 + 18% GST = $${est?.totalUsd}`,
+  );
   const variables = { 1: { type: 'field', value: 'company' } };
   const requestId = randomUUID();
   FAIL_TO = B.phone;
@@ -442,11 +451,18 @@ async function main() {
     return b && b.status !== 'sending' ? b : null;
   });
   ok(after?.sent_count === 2 && after?.failed_count === 0 && after?.status === 'sent', `then both are sent (${after?.sent_count}, ${after?.status})`);
+  ok(after?.cost?.basis === 'delivered' && after?.cost?.messages === 0 && after?.cost?.totalUsd === 0, `sent but not yet delivered costs nothing ($${after?.cost?.totalUsd})`);
   const aRec = ((await cr('GET', `/broadcasts/${bid}/recipients`, { token: owner })).json.recipients ?? []).find((r) => r.contact_id === A.id);
   await status(aRec?.whatsapp_message_id, 'delivered', A.phone);
   await status(aRec?.whatsapp_message_id, 'read', A.phone);
   const funnel = (await cr('GET', `/broadcasts/${bid}`, { token: owner })).json.broadcast;
   ok(funnel?.delivered_count === 1 && funnel?.read_count === 1, `the funnel follows the webhook (delivered ${funnel?.delivered_count}, read ${funnel?.read_count})`);
+  ok(
+    funnel?.cost?.messages === 1 && funnel?.cost?.lines?.[0]?.market === 'India' && funnel?.cost?.totalUsd === 0.0139,
+    `history charges only the delivered (and read) message: 1 × $0.0118 + GST = $${funnel?.cost?.totalUsd}`,
+  );
+  const listedCost = ((await cr('GET', '/broadcasts', { token: owner })).json.broadcasts ?? []).find((b) => b.id === bid)?.cost;
+  ok(listedCost?.totalUsd === 0.0139, `and the history list shows the same ($${listedCost?.totalUsd})`);
   ok((await cr('DELETE', `/broadcasts/${bid}`, { token: owner })).json.error?.code === 'BROADCAST_SENT', 'a sent broadcast cannot be deleted');
 
   // Store Details (2026-12-03): the draft fills {{1}} with the store's own page link, read from the
@@ -463,6 +479,7 @@ async function main() {
   const draft = await cr('POST', '/broadcasts', { token: owner, body: { mode: 'draft', name: `Draft ${run}`, template_id: tpl?.id, audience, variables: pageVars } });
   const did = draft.json.broadcast?.id;
   ok(draft.status === 201 && draft.json.broadcast?.status === 'draft', `a draft is saved (${draft.status})`);
+  ok(draft.json.broadcast?.cost === null, 'a draft has no cost');
   ok((await q('select count(*)::int as n from whatsapp_message where batch_id = $1', [did]))[0].n === 0, 'with no messages queued');
   const draft2 = await cr('POST', '/broadcasts', { token: owner, body: { mode: 'draft', name: `Draft2 ${run}`, template_id: tpl?.id, audience, variables } });
   ok((await cr('DELETE', `/broadcasts/${draft2.json.broadcast?.id}`, { token: owner })).status === 200, 'a draft can be deleted');

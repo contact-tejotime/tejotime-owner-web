@@ -43,6 +43,7 @@ import {
   RECIPIENT_STATUSES,
 } from '@wacrm/lib/broadcast-status';
 import { useTranslations } from 'next-intl';
+import { CostBreakdown } from '@wacrm/components/broadcasts/cost-breakdown';
 
 /** Refresh cadence while the background sender is working through the list. */
 const POLL_INTERVAL_MS = 5_000;
@@ -569,6 +570,9 @@ export default function BroadcastDetailPage() {
           )}
         </div>
       )}
+
+      {/* What Meta has charged: the delivered messages, in US dollars with GST (client, 2026-12-03). */}
+      {broadcast.cost && <CostBreakdown cost={broadcast.cost} testMode={broadcast.test_mode} />}
 
       <FunnelChart steps={funnelSteps} />
 

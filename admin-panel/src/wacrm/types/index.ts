@@ -499,8 +499,31 @@ export interface Broadcast {
   test_mode: boolean;
   /** Why a sending broadcast is not moving: sending is off, or another server's test batch. */
   waiting: 'sending_off' | 'other_server' | null;
+  /** What Meta has charged so far (its delivered messages), in US dollars with GST. Null for a draft. */
+  cost: BroadcastCost | null;
   finished_at?: string | null;
   created_at: string;
+}
+
+/**
+ * WACRM: Meta's charge for WhatsApp template messages, in US dollars, plus GST (backend
+ * lib/whatsapp-cost.ts; the rates are in backend config/whatsapp-pricing.ts). Display only.
+ */
+export interface BroadcastCost {
+  currency: 'USD';
+  category: 'Marketing' | 'Utility' | 'Authentication';
+  /** 'estimate': every message to be sent (the Send step). 'delivered': only those delivered so far. */
+  basis: 'estimate' | 'delivered';
+  messages: number;
+  lines: { market: string; messages: number; rateUsd: number; amountUsd: number }[];
+  /** Messages to a country with no rate here: counted, not priced. */
+  unpriced: number;
+  subtotalUsd: number;
+  gstPercent: number;
+  gstUsd: number;
+  totalUsd: number;
+  /** When Meta's rate card took effect, YYYY-MM-DD. */
+  rateCard: string;
 }
 
 export interface BroadcastRecipient {
