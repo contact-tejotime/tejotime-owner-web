@@ -213,12 +213,69 @@ matched by the existing webhook code.
 **The wizard** keeps its four steps (template, audience, personalize, send):
 - **Audience:** All, By tags, or By custom field, with optional excluded tags. The CSV audience is
   gone.
+- **Choosing stores under "All Contacts"** (client, 2026-12-03): the step lists every store of the
+  audience, by name, with its WhatsApp number and city, and a tick box. All are ticked to begin with.
+  - **Select all / Deselect all** act on the stores shown: all of them, or the ones the search box
+    (name, number, city or area) matches.
+  - **A store that can't be messaged** (opted out, invalid number, not in a WhatsApp country,
+    duplicate number) is listed greyed out with its reason, and can't be ticked.
+  - **What is sent:** with every store ticked, nothing extra, so "All" stays all. Otherwise the ticked
+    ids, as `audience.contactIds`. The server narrows the audience to them in SQL, and still applies
+    every exclusion. An empty list is nobody (409 `EMPTY_AUDIENCE`), never everyone; the wizard won't
+    go on with nothing ticked. Review & Send then says "N chosen stores" instead of "All contacts".
+  - **A draft** keeps the list, so when it is sent later it goes to those stores only. A store added
+    since is not in it.
+  - **The list** is `POST /broadcasts/audience` with `withStores: true`. It answers `stores`
+    (`id, name, phone, city, area, exclusion`) for the audience **without** its `contactIds`, so
+    unticked stores are listed too. Each store is judged with all of them, so "duplicate" marks the
+    store a full send would leave out. The step asks for it only when the excluded tags change, not
+    on every tick. The estimate is re-counted on every tick.
+  - **Only under "All Contacts" for now.** The server accepts `contactIds` with any audience type, so
+    the same list could be added under tags or a custom field later.
 - **The estimate** (`POST /broadcasts/audience`) is worked out on the server, after WhatsApp
   Messaging's exclusions: opted out, invalid, outside the WhatsApp countries, duplicate number,
   demo. It says how many were left out and why.
 - **Header media:**
   - a template's own uploaded file (`/api/wacrm/media/…`) or an http(s) link;
   - left blank, the template's stored file is used.
+- **Personalize: where each `{{n}}` comes from** (2026-12-03). A variable takes one of three
+  sources:
+  - **Static value:** the same text for every store.
+  - **Store Details** (`type: 'field'`): read from each store's own record when the broadcast is
+    sent, so it is always current and nothing is typed.
+
+    | Choice | Key | Value |
+    |---|---|---|
+    | Store name | `company` | `business.name` |
+    | WhatsApp number | `phone` | `whatsapp_phone`, else `phone_full` |
+    | City | `city` | `business.city`, else "your city" |
+    | Area | `area` | `business.area`, else the city, else "your area" |
+    | Store page link | `page_url` | `<PUBLIC_WEB_URL>/<phone_full>?src=wa_<template name>` |
+    | Google Review Link | `review_url` | `business.google_review_url`, else the review short link `<PUBLIC_WEB_URL>/<phone_full>/r` |
+
+    - **Never blank:** city and area always have a stand-in, because Meta refuses a message with an
+      empty value.
+    - **Google Review Link without a Google link:** the store gets the short link the customer review
+      message already uses (frontend `app/[phone]/r`). It opens the store's booking page until a
+      Google link is set, and Google from then on, so a message sent today keeps working.
+    - **One list, kept in two places:** `STORE_DETAIL_FIELDS` (`backend/src/lib/wacrm-broadcast.ts`)
+      and `storeDetailFields` (`step3-personalize.tsx`) must agree. An unknown key is a 400, "not a
+      store detail".
+    - **Removed on 2026-12-03, at the client's request:** Owner name (`name`), Owner email (`email`)
+      and Category (`category`).
+      - **Why the owner fields went:** Create store saves the owner login as `"<store name> Owner"`
+        with no email, and nothing edits it later (the Team screen refuses the main owner), so they
+        could only send a placeholder or a blank.
+      - **Old drafts:** the keys are still accepted (`LEGACY_DETAIL_FIELDS`), so a draft saved with
+        one still sends. An empty owner email then sends the store's name instead of a blank.
+  - **Custom field:** the value typed for that store on its contact card. A custom field is only a
+    label made in Settings → Fields & tags. It is **not** read from the database, and it stays empty
+    for a store until someone types it, so use it only for what the store record doesn't hold (lead
+    source, follow-up date…).
+- **The Personalize dropdowns** pass `null`, not `undefined`, while nothing is chosen, and give Base UI
+  each value's label (`items`). A Select that started at `undefined` turned controlled on the first
+  pick and logged a Base UI error (the dev overlay's "1 Issue" on choosing "phone"). Without `items`
+  the trigger showed the raw value ("field", "phone").
 
 **Send** (`POST /broadcasts`, `mode: "send"`) is one transaction:
 1. Resolve the audience and its exclusions.
@@ -364,7 +421,7 @@ stay unchanged. This is a deliberate exception to TejoTime's camelCase DTOs, and
 | Notifications | `GET /notifications`, `POST /notifications/read` | wacrmRead / wacrmWrite |
 | Media | `POST /uploads/sign`, `GET /media/*`, `GET /media/meta/:mediaId` | wacrmUpload (120/h) / wacrmRead |
 | Pipelines | `GET\|POST /pipelines`, `PATCH\|DELETE /pipelines/:id`, `GET\|POST\|PUT /pipelines/:id/stages`, `DELETE /stages/:id` (409 `STAGE_HAS_DEALS`), `GET /deals?pipelineId&contactId`, `POST /deals`, `PATCH\|DELETE /deals/:id` | wacrmRead / wacrmWrite |
-| Broadcasts | `GET /broadcasts`, `POST /broadcasts/audience`, `POST /broadcasts`, `GET /broadcasts/:id`, `GET /broadcasts/:id/recipients?status`, `POST /broadcasts/:id/send\|cancel\|retry-failed`, `DELETE /broadcasts/:id` | Sending, sending a draft and retrying share WhatsApp Messaging's `whatsappBatchCreate` (30/h). The rest use wacrmRead / wacrmWrite. |
+| Broadcasts | `GET /broadcasts`, `POST /broadcasts/audience` (`withStores`: the store list), `POST /broadcasts`, `GET /broadcasts/:id`, `GET /broadcasts/:id/recipients?status`, `POST /broadcasts/:id/send\|cancel\|retry-failed`, `DELETE /broadcasts/:id` | Sending, sending a draft and retrying share WhatsApp Messaging's `whatsappBatchCreate` (30/h). The rest use wacrmRead / wacrmWrite. |
 | Templates | `GET /templates`; `POST /templates/sync`, `POST /templates`, `PATCH\|DELETE /templates/:id` | wacrmRead; wacrmTemplateWrite (30/h) |
 
 Limits: wacrmRead 600/min, wacrmWrite 120/min, wacrmPoll 120/min.
@@ -404,8 +461,8 @@ id are set.
 
 | What | How to run | Proves |
 |---|---|---|
-| Unit (vitest + supertest), 7 files, 131 tests | `cd backend && npm test`: `wacrm-routes`, `wacrm-broadcast`, `wacrm-libs`, `wacrm-template-*` (3), `whatsapp-wacrm-client` | The owner-only matrix over every route; validation; demo stores 404; protected templates; audience rules; the ported pure helpers with their upstream cases; the WhatsApp client additions |
-| `backend/scripts/smoke-wacrm.mjs` (83 checks) | Running API + migrated throwaway DB (header of the script) | The end to end: 401/403, contacts = stores, tags/notes/values, signed inbound (replay, stranger, customer sender), `?contactId`, `/events`, reply + forward-only statuses + plain failure reasons, reactions, owner-only photo, assignment notification, template sync + locks, broadcast exclusions / send / idempotency / failure / retry / funnel / draft → send / no delete, pipeline + dashboard + activity |
+| Unit (vitest + supertest), 7 files, 137 tests | `cd backend && npm test`: `wacrm-routes`, `wacrm-broadcast`, `wacrm-libs`, `wacrm-template-*` (3), `whatsapp-wacrm-client` | The owner-only matrix over every route; validation; demo stores 404; protected templates; audience rules; the ported pure helpers with their upstream cases; the WhatsApp client additions |
+| `backend/scripts/smoke-wacrm.mjs` (98 checks) | Running API + migrated throwaway DB (header of the script) | The end to end: 401/403, contacts = stores, tags/notes/values, signed inbound (replay, stranger, customer sender), `?contactId`, `/events`, reply + forward-only statuses + plain failure reasons, reactions, owner-only photo, assignment notification, template sync + locks, broadcast exclusions / send / idempotency / failure / retry / funnel / draft → send / no delete / the store tick list (`withStores`, `contactIds`, nothing ticked = nobody), pipeline + dashboard + activity |
 | `backend/scripts/smoke-wacrm-webhook-db.ts` (38 checks) | `DATABASE_URL=<throwaway> npx tsx scripts/smoke-wacrm-webhook-db.ts` | The real webhook SQL of all three consumers together: attribution, the buffer, reopening, media kinds, template events, and that WhatsApp Messaging still records the same reply |
 | `npm run test:wacrm-events` (17) | Repo root | The poller's de-duplication |
 | `npm run check:wacrm` | Repo root | No Supabase, no stray `/api/` fetch, no un-prefixed link |

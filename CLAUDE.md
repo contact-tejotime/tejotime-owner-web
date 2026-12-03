@@ -1070,8 +1070,10 @@ Checklist for any owner-facing change:
       - template sync with locks;
       - broadcasts: exclusions, the shared sender, idempotency, retry, draft → send, no delete once
         sent;
+      - the broadcast wizard's store tick list: only the ticked stores are sent to, and nothing ticked
+        is nobody, never everyone;
       - pipelines and the dashboard.
-    - **Cost:** re-runnable; three admin logins and six of the hour's 30 broadcast sends.
+    - **Cost:** re-runnable; three admin logins and eight of the hour's 30 broadcast sends.
   - `backend/scripts/smoke-wacrm-webhook-db.ts` (`npx tsx`; a migrated throwaway DB; refuses
     `backend/.env`'s DB) runs the real webhook SQL of all three consumers together and deletes what
     it made.

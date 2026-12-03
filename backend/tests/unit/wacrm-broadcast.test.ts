@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { broadcastStatus, recipientStatus, resolveVariables, variableKeys } from '../../src/lib/wacrm-broadcast';
+import {
+  LEGACY_DETAIL_FIELDS,
+  STORE_DETAIL_FIELDS,
+  broadcastStatus,
+  recipientStatus,
+  resolveVariables,
+  variableKeys,
+} from '../../src/lib/wacrm-broadcast';
 
 /** WACRM broadcasts' pure pieces (src/lib/wacrm-broadcast.ts, docs/wacrm.md "Broadcasts"). */
 
@@ -22,13 +29,58 @@ describe('resolveVariables', () => {
     ).toEqual(['Asha Owner', 'this week', 'Gold', 'Asha Salon']);
   });
 
-  it('a missing custom value or an empty contact field is an empty string (the CRM’s rule)', () => {
+  it('a missing custom value is an empty string (the CRM’s rule)', () => {
+    expect(resolveVariables({ 1: { type: 'custom_field', value: 'nope' } }, contact)).toEqual(['']);
+  });
+
+  it('the removed choices still resolve for an old draft, and a missing owner email is the store’s name, never blank', () => {
+    expect(STORE_DETAIL_FIELDS).toEqual(['company', 'phone', 'city', 'area', 'page_url', 'review_url']);
+    expect(LEGACY_DETAIL_FIELDS).toEqual(['name', 'email', 'category']);
     expect(
       resolveVariables(
-        { 1: { type: 'custom_field', value: 'nope' }, 2: { type: 'field', value: 'email' } },
-        { ...contact, email: null },
+        { 1: { type: 'field', value: 'email' }, 2: { type: 'field', value: 'name' }, 3: { type: 'field', value: 'category' } },
+        { ...contact, email: null, category: 'Salon & Barber' },
       ),
-    ).toEqual(['', '']);
+    ).toEqual(['Asha Salon', 'Asha Owner', 'Salon & Barber']);
+    expect(resolveVariables({ 1: { type: 'field', value: 'email' } }, contact)).toEqual(['asha@example.com']);
+  });
+
+  it('Store Details: city, area, category (old drafts) and the page link come from the store, never blank', () => {
+    const variables = {
+      1: { type: 'field' as const, value: 'city' },
+      2: { type: 'field' as const, value: 'area' },
+      3: { type: 'field' as const, value: 'category' },
+      4: { type: 'field' as const, value: 'page_url' },
+    };
+    const store = {
+      ...contact,
+      city: 'Surat',
+      area: '  Adajan\n',
+      category: 'Salon & Barber',
+      pageUrl: 'https://www.tejotime.com/919824470182?src=wa_store_intro',
+    };
+    expect(resolveVariables(variables, store)).toEqual([
+      'Surat',
+      'Adajan',
+      'Salon & Barber',
+      'https://www.tejotime.com/919824470182?src=wa_store_intro',
+    ]);
+    // Meta refuses an empty value: a store with no area reads its city, then the stand-ins.
+    expect(resolveVariables(variables, { ...contact, city: 'Surat', area: null, category: '' })).toEqual([
+      'Surat',
+      'Surat',
+      'business',
+      '',
+    ]);
+    expect(resolveVariables(variables, contact).slice(0, 2)).toEqual(['your city', 'your area']);
+  });
+
+  it('Google Review Link: the link the caller resolved (the store’s own, or the short link)', () => {
+    const v = { 1: { type: 'field' as const, value: 'review_url' } };
+    expect(resolveVariables(v, { ...contact, reviewUrl: 'https://g.page/r/asha/review' })).toEqual(['https://g.page/r/asha/review']);
+    expect(resolveVariables(v, { ...contact, reviewUrl: 'https://www.tejotime.com/919800000001/r' })).toEqual([
+      'https://www.tejotime.com/919800000001/r',
+    ]);
   });
 
   it('numbered keys sort numerically, so {{10}} comes after {{2}}', () => {

@@ -24,6 +24,8 @@ const audience = z
       .strict()
       .optional(),
     excludeTagIds: z.array(uuid).max(100).optional(),
+    // The stores ticked in the wizard's list. Bounded like a broadcast (5,000 stores).
+    contactIds: z.array(uuid).max(5000).optional(),
   })
   .strict();
 
@@ -58,9 +60,10 @@ wacrmRouter.get(
 wacrmRouter.post(
   '/broadcasts/audience',
   limiters.wacrmRead,
-  validate({ body: z.object({ audience }).strict() }),
+  // withStores: also list the stores the audience matches, for the wizard's tick list.
+  validate({ body: z.object({ audience, withStores: z.boolean().optional() }).strict() }),
   asyncHandler(async (req: Request, res: Response) => {
-    res.json(await broadcasts.previewAudience(req.body.audience));
+    res.json(await broadcasts.previewAudience(req.body.audience, { withStores: req.body.withStores === true }));
   }),
 );
 

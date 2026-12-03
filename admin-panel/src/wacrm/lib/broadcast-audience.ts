@@ -23,6 +23,25 @@ export interface AudienceConfig {
   tagIds?: string[];
   customField?: CustomFieldFilter;
   excludeTagIds?: string[];
+  /**
+   * Only these stores: the ones ticked in the store list under "All Contacts". Left out while every
+   * store is ticked, so "all" stays all; an empty list sends to nobody (the wizard won't go on).
+   */
+  contactIds?: string[];
+}
+
+/** Why a store can't be messaged (WhatsApp Messaging's exclusions). */
+export type ExclusionReason = 'opted_out' | 'invalid' | 'other_country' | 'duplicate' | 'demo';
+
+/** A store in the audience, for the wizard's tick list. */
+export interface AudienceStore {
+  id: string;
+  name: string;
+  phone: string | null;
+  city: string | null;
+  area: string | null;
+  /** Set: it will not be messaged whatever is ticked, and why. */
+  exclusion: ExclusionReason | null;
 }
 
 /** Why matched stores will not be messaged, by reason (`opted_out`, `invalid`, …). */
@@ -40,6 +59,18 @@ export interface AudiencePreview {
 
 export function previewAudience(config: AudienceConfig): Promise<AudiencePreview> {
   return wacrmFetchOrThrow<AudiencePreview>('/broadcasts/audience', { method: 'POST', body: { audience: config } });
+}
+
+/**
+ * Every store the audience matches, ignoring its `contactIds` (so unticked stores are listed too),
+ * each with the reason it can't be messaged, if any. Sorted by name.
+ */
+export async function listAudienceStores(config: AudienceConfig): Promise<AudienceStore[]> {
+  const res = await wacrmFetchOrThrow<AudiencePreview & { stores?: AudienceStore[] }>('/broadcasts/audience', {
+    method: 'POST',
+    body: { audience: config, withStores: true },
+  });
+  return res.stores ?? [];
 }
 
 /** How many stores the broadcast will reach (the CRM's countAudience, now asked of the server). */

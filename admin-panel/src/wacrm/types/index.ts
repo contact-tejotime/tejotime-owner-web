@@ -146,6 +146,8 @@ export interface ContactStore {
   /** Replied that they are interested, to WhatsApp Messaging. */
   interested: boolean;
   last_whatsapp_at: string | null;
+  /** The store's Google "write a review" link, when one was set. */
+  google_review_url: string | null;
 }
 
 export interface Tag {

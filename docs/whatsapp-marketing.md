@@ -4,6 +4,12 @@
 > platform owner only. It sends whenever the Meta credentials are set (`WHATSAPP_ACCESS_TOKEN` + a
 > phone number ID). It does **not** depend on `WHATSAPP_ENABLED`, which only switches the customer
 > messages (client, 2026-12-01; see [The switch](#the-switch-whatsapp_enabled-is-not-it)).
+>
+> **Hidden from the sidebar since 2026-12-03** (client request). The menu item is commented out in
+> `admin-panel/src/components/Sidebar.tsx`, along with `whatsappActive`. Everything else is kept:
+> the `/whatsapp` pages, the BFF, the API and the background sender. The pages still open if
+> someone types `/whatsapp`, and the layout still fetches the failed-count badge number. To bring
+> it back, uncomment the item and `whatsappActive`.
 
 The platform owner sends **approved Meta WhatsApp templates to stores** (the businesses on
 TejoTime), for example to announce a store's booking page or follow up on sign-ups. They pick a
