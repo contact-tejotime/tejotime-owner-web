@@ -1,6 +1,6 @@
 # Current work
 
-**Last updated:** 2026-10-30 · branch `paypal`.
+**Last updated:** 2026-12-02 · branch `paypal`.
 
 This is the living document. Update it when the state of play changes; the other five docs describe
 the system as designed, this one describes where it actually is.
@@ -8,6 +8,129 @@ the system as designed, this one describes where it actually is.
 ---
 
 ## 1. What is in flight
+
+### WACRM: the WhatsApp CRM inside the admin panel, Phase 1 (2026-12-02)
+
+- **What:** the open-source "CRM Template for WhatsApp" (ArnasDon/wacrm, MIT), which the platform
+  owner ran as a separate Supabase app (`Desktop\Tejotime\wacrm`), now lives at admin panel →
+  **WACRM**. It sits below WhatsApp Messaging and is **platform owner only**. Write-up:
+  [docs/wacrm.md](../../docs/wacrm.md).
+  - **It runs on:** TejoTime's backend, Postgres, stores and the one WhatsApp webhook. There is no
+    Supabase.
+  - **Screens:** full screen, with its own sidebar and dark theme.
+- **Phase 1 (uncommitted on `paypal`):**
+  - **Dashboard, Inbox, Notifications, Pipelines.**
+  - **Contacts:** the stores, read-only. Name = the super owner, Company = the store, Phone = its
+    WhatsApp number. No demo stores.
+  - **Broadcasts:** `whatsapp_batch` with `source='wacrm'`, through WhatsApp Messaging's sender and
+    exclusions.
+  - **Settings:** Overview, Meta-synced Templates (with TejoTime's own templates locked), Quick
+    replies, Inbox, Fields & tags, Deals & currency, and a read-only Team.
+  - **Not started:** Phase 2 (Automations, Flows) and Phase 3 (AI Agents).
+- **Client decisions (2026-12-02):**
+  - no adding, importing or editing contacts;
+  - WhatsApp credentials come from env, with no settings screen;
+  - removed: Your profile, Login & security, Appearance, API keys;
+  - the inbox may message an opted-out store, but broadcasts skip it.
+- **Migration 0048 must run before the new backend image.** It was **applied to the preprod DB on
+  2026-12-02**, at the user's request: `npm run migrate` from a laptop, leaving 0001–0048 applied.
+  - Before that, a local backend on this branch against preprod answered 500 on
+    `/admin/whatsapp/failed/count`, which reads `whatsapp_batch.source`. The admin layout asks for
+    it on every owner page, the same failure 0047 had.
+  - Checked afterwards, read-only: 0048 recorded, 17 `wacrm_*` tables, and that endpoint's query
+    runs.
+- **New env:** `WHATSAPP_WABA_ID` (the template manager; blank = read-only), and `WHATSAPP_APP_ID`
+  (optional; media template headers).
+- **Meta and bucket setup for go-live:**
+  - the token needs `whatsapp_business_management`;
+  - subscribe the webhook fields `message_template_status_update` and
+    `message_template_quality_update`;
+  - the bucket's CORS must allow PUT and GET from the admin origin;
+  - a separate `WHATSAPP_MARKETING_PHONE_NUMBER_ID` is recommended.
+- **Verified (run, 2026-12-02, throwaway DB `tt_wacrm_test` on local Postgres 18, API on :8081):**
+  - **Backend tests:** `npm test` 66 files, 960 pass. 7 of them are new WACRM files, with 131 tests.
+  - **Smokes:**
+    - `smoke-wacrm.mjs` 83/83;
+    - `smoke-wacrm-webhook-db.ts` 38/38;
+    - regression: `smoke-whatsapp-marketing.mjs` 73/73 and `smoke-whatsapp.mjs` 36/36 (old template
+      names set).
+  - **Replay tool:** `wacrm-webhook-replay.mjs` filed a signed text from a store to the marketing
+    sender, and filed nothing for the same text to the customer sender.
+  - **Repo-root guards:** `npm run test:wacrm-events` 17/17; `npm run check:wacrm` 173 files clean.
+  - **admin-panel:** `tsc` clean, `eslint` 0 errors (32 warnings), `next build` OK.
+  - **The production build, fetched as owner / employee / no session (34 checks):**
+    - every WACRM page 200, employee 403, `/wacrm` → 307 `/wacrm/dashboard`;
+    - the admin pages' CSS byte-identical to before WACRM;
+    - BFF CSRF refusals and the CRM error shape.
+
+    Plus 9 checks on History's WACRM badge and links.
+- **NOT verified:**
+  - **No click-through of any WACRM screen in a browser.** There is no browser E2E here: dialogs,
+    drag-and-drop, voice notes and live updates in a real tab are unproven.
+  - **No real Meta call:** template sync/create, sends and media uploads ran against a stand-in only.
+  - **The inbound media copy into S3,** because S3 pointed nowhere in the smokes. The stream from
+    "Meta" was proven.
+  - **No data import** from the old Supabase app: it was not written, so WACRM starts empty apart
+    from the stores.
+- **Found on the way:**
+  - **A latent `retryFailed` defect:** it closed rows of any template not in code as "template
+    removed". It is now confined to `source='messaging'`.
+  - **Shared rate-limit buckets:** admin routes that use the owner limiters (`ownerRead` /
+    `ownerWrite`) were keyed by IP, because an admin has no `principal`. So every admin on one
+    network shared a bucket. `userKey` now falls back to the admin's id.
+  - **A pre-existing problem:** backend `tsc --noEmit` reports 4 TS2493 errors in two test files
+    nobody touched (`message-routing`, `store-drafts`). vitest doesn't type-check, so tests and CI
+    pass.
+
+### WhatsApp Messaging: the platform owner's templates to stores (2026-12-01)
+
+- **What:** admin panel → Platform → **WhatsApp Messaging**, below Team, **platform owner only**:
+  - the API's `requireOwner` gives 403;
+  - the `/whatsapp` pages get a real 403 from `proxy.ts`;
+  - the sidebar item and the store card are hidden from employees.
+
+  Write-up: [docs/whatsapp-marketing.md](../../docs/whatsapp-marketing.md).
+- **Tabs:**
+  - **Send**: template → filtered store table with "select all matching" and automatic exclusions
+    → review with cost, a test to my number and the 7-day warning → a background batch with live
+    progress;
+  - **Templates**;
+  - **History**, with a per-store view;
+  - **Failed**: retry, mark invalid, edit the WhatsApp number, CSV.
+
+  A red badge counts open failures, and each store's Overview gets a WhatsApp card.
+- **How:** templates live in code (`backend/src/config/whatsapp-templates.ts`).
+  - Since 2026-12-01 it holds **the approved CUSTOMER booking confirmation, `booking_cofirm`, for
+    testing only**, at the client's request while no marketing template is approved. It is `en`,
+    has five body values (`store.name`, `store.name`, the new `send.date` / `send.time`,
+    `store.pageUrl`) and no buttons; Meta accepted that shape on preprod from 2026-11-19.
+  - To a store it reads as a fake appointment confirmation: **never send it to real stores**.
+    Replace it once a marketing template is approved. The `tejotime_store_intro` shape (buttons and
+    quick replies) is kept in a comment to copy.
+  - Batches are drained by an in-process sender (`marketing-worker.ts`, ~1/s), which never resends
+    a message that may have gone out.
+  - It reuses the WhatsApp client and webhook. Customer messages are unchanged.
+- **Migration 0047 must run before the new backend image.** **Applied to the preprod DB on
+  2026-12-01**: `npm run migrate` from a laptop, which leaves 0001–0047 applied with nothing pending.
+  Before that, a local backend on the new code against preprod answered 500 on
+  `/admin/whatsapp/failed/count` (no `whatsapp_message` table). The layout asks for that count on
+  every owner page, so Next's dev overlay showed it everywhere.
+- **New env:** `WHATSAPP_MARKETING_PHONE_NUMBER_ID` (optional), `WHATSAPP_MARKETING_SEND_INTERVAL_MS`.
+- **Verified (run, 2026-12-01, a throwaway DB on local Postgres 18):**
+  - `npm test`: 59 files, 824 pass;
+  - `smoke-whatsapp-marketing.mjs`: 70/70, three runs;
+  - `smoke-whatsapp.mjs`: 36/36, with the old template names set;
+  - restart recovery and test-number scoping, against real SQL;
+  - admin-panel `tsc`, eslint and `next build`;
+  - the pages fetched from the production build as owner and as employee (31 checks).
+- **NOT verified:**
+  - no real Meta send, since there is no approved marketing template yet;
+  - the interactive bits of the admin UI were not clicked through in a browser (ticking, dialogs,
+    polling, CSV);
+  - cancel ("Stop sending") has no end-to-end test.
+- **Found on the way:** `smoke-whatsapp.mjs` checks the old template names (`booking_confirmed`,
+  `review_request`) while the env defaults are now the client's (`booking_cofirm`, `review`), so it
+  fails two checks unless `WHATSAPP_TEMPLATE_*` is set. Noted in docs/whatsapp-india.md, not changed.
 
 ### Checkout tips (2026-10-30)
 

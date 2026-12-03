@@ -91,9 +91,54 @@ export async function uploadBuffer(contentType: string, keyPrefix: string, bytes
   return { fileKey, publicUrl: mediaUrl(fileKey) };
 }
 
-/** Sign a short-lived GET for an existing object — used by the /media redirect. */
-export function signDownload(fileKey: string): Promise<string> {
-  return getSignedUrl(s3, new GetObjectCommand({ Bucket: env.S3_BUCKET, Key: fileKey }), {
-    expiresIn: env.S3_DOWNLOAD_URL_TTL,
+/**
+ * Sign a short-lived GET for an existing object — used by the /media redirect. WACRM passes a
+ * filename so a document downloads under its own name rather than the key's uuid.
+ */
+export function signDownload(fileKey: string, opts: { filename?: string; expiresIn?: number } = {}): Promise<string> {
+  return getSignedUrl(
+    s3,
+    new GetObjectCommand({
+      Bucket: env.S3_BUCKET,
+      Key: fileKey,
+      ...(opts.filename
+        ? { ResponseContentDisposition: `inline; filename*=UTF-8''${encodeURIComponent(opts.filename)}` }
+        : {}),
+    }),
+    { expiresIn: opts.expiresIn ?? env.S3_DOWNLOAD_URL_TTL },
+  );
+}
+
+// ---- Private objects of any type (WACRM chat media, docs/wacrm.md) ------------------------------
+// The helpers above only take the three image types the public pages use. WACRM stores voice
+// notes, videos and PDFs too, under `wacrm/…`, a prefix the public /media route never serves
+// (its KEY_PATTERN): those objects are read only through the owner-only /admin/wacrm/media route.
+
+/** A signed PUT for an exact key and content type, for the browser to upload a chat attachment. */
+export function signPutObject(fileKey: string, contentType: string): Promise<string> {
+  return getSignedUrl(s3, new PutObjectCommand({ Bucket: env.S3_BUCKET, Key: fileKey, ContentType: contentType }), {
+    expiresIn: env.S3_UPLOAD_URL_TTL,
   });
+}
+
+/** Writes bytes to an exact key from the server (an inbound WhatsApp file copied from Meta). */
+export async function putObject(fileKey: string, contentType: string, bytes: Buffer): Promise<void> {
+  await s3.send(new PutObjectCommand({ Bucket: env.S3_BUCKET, Key: fileKey, ContentType: contentType, Body: bytes }));
+}
+
+/** Reads an object, refusing anything over `maxBytes`. Null when it does not exist. */
+export async function getObjectBytes(
+  fileKey: string,
+  maxBytes: number,
+): Promise<{ bytes: Buffer; contentType: string } | null> {
+  try {
+    const out = await s3.send(new GetObjectCommand({ Bucket: env.S3_BUCKET, Key: fileKey }));
+    if (out.ContentLength !== undefined && out.ContentLength > maxBytes) throw new Error('File too large');
+    const bytes = Buffer.from(await out.Body!.transformToByteArray());
+    if (bytes.length > maxBytes) throw new Error('File too large');
+    return { bytes, contentType: out.ContentType || 'application/octet-stream' };
+  } catch (err) {
+    if ((err as { name?: string })?.name === 'NoSuchKey') return null;
+    throw err;
+  }
 }

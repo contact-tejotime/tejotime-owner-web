@@ -9,12 +9,15 @@ import request from 'supertest';
  * unsigned call, since a forged STOP would silence a real customer.
  */
 
-const { exec } = vi.hoisted(() => ({ exec: vi.fn(async () => 1) }));
+const { exec, one } = vi.hoisted(() => ({
+  exec: vi.fn(async (_sql: string, _params?: unknown[]) => 1),
+  one: vi.fn(async (_sql: string, _params?: unknown[]): Promise<unknown> => null),
+}));
 
 vi.mock('../../src/db/pool', () => ({
   exec,
   many: vi.fn(async () => []),
-  one: vi.fn(async () => null),
+  one,
   transaction: vi.fn(),
   pool: { on: vi.fn(), query: vi.fn() },
 }));
@@ -51,7 +54,16 @@ function payload(value: Record<string, unknown>) {
 }
 
 /** Every SQL the handler ran, as [sql, params]. */
-const sqlRuns = () => exec.mock.calls.map(([sql, params]) => [String(sql).replace(/\s+/g, ' ').trim(), params]);
+const sqlRuns = () =>
+  exec.mock.calls.map(([sql, params]) => [String(sql).replace(/\s+/g, ' ').trim(), params] as [string, unknown[] | undefined]);
+/**
+ * The customer side's statements. Every status and message is ALSO handed to WhatsApp Messaging
+ * (whatsapp_message / business updates, tested at the bottom), so the customer assertions filter.
+ */
+const customerRuns = () => sqlRuns().filter(([sql]) => sql.startsWith('update customer'));
+const notificationRuns = () => sqlRuns().filter(([sql]) => sql.startsWith('update notification'));
+const marketingRuns = () => sqlRuns().filter(([sql]) => sql.startsWith('update whatsapp_message'));
+const businessRuns = () => sqlRuns().filter(([sql]) => sql.startsWith('update business'));
 
 describe('WhatsApp webhook', { timeout: 30_000 }, () => {
   const originalEnv = { ...process.env };
@@ -72,6 +84,8 @@ describe('WhatsApp webhook', { timeout: 30_000 }, () => {
   beforeEach(() => {
     vi.resetModules();
     exec.mockClear();
+    one.mockReset();
+    one.mockResolvedValue(null);
   });
 
   afterEach(() => {
@@ -150,7 +164,7 @@ describe('WhatsApp webhook', { timeout: 30_000 }, () => {
       const res = await post(body, sign(JSON.stringify(body)));
 
       expect(res.status).toBe(200);
-      const runs = sqlRuns();
+      const runs = customerRuns();
       expect(runs).toHaveLength(1);
       expect(runs[0][0]).toMatch(/^update customer set sms_opt_out_at = now\(\)/);
       // No business_id: the customer messaged TejoTime's one number, not a store's.
@@ -166,7 +180,7 @@ describe('WhatsApp webhook', { timeout: 30_000 }, () => {
         ],
       });
       await post(body, sign(JSON.stringify(body)));
-      expect(sqlRuns().map((r) => r[1])).toEqual([['+919824470182'], ['+919000000001']]);
+      expect(customerRuns().map((r) => r[1])).toEqual([['+919824470182'], ['+919000000001']]);
     });
 
     it('ignores any other message', async () => {
@@ -200,7 +214,7 @@ describe('WhatsApp webhook', { timeout: 30_000 }, () => {
       const res = await post(body, sign(JSON.stringify(body)));
       expect(res.status).toBe(200);
 
-      const runs = sqlRuns();
+      const runs = notificationRuns();
       expect(runs).toHaveLength(4);
       expect(runs[0][0]).toContain("set status = 'sent'");
       expect(runs[0][0]).toContain("status = 'queued'");
@@ -221,7 +235,11 @@ describe('WhatsApp webhook', { timeout: 30_000 }, () => {
       const body = payload({ statuses: [{ id: 'wamid.A', status: 'delivered' }, { id: 'wamid.B', status: 'delivered' }] });
       const res = await post(body, sign(JSON.stringify(body)));
       expect(res.status).toBe(200);
-      expect(exec).toHaveBeenCalledTimes(2);
+      // Both customer updates were still tried after the first threw, and each status was also
+      // offered to WhatsApp Messaging and to WACRM (docs/wacrm.md), each in its own try: 2 + 2 + 2.
+      expect(notificationRuns()).toHaveLength(2);
+      expect(exec).toHaveBeenCalledTimes(6);
+      expect(exec.mock.calls.filter(([sql]) => String(sql).includes('update wacrm_message'))).toHaveLength(2);
     });
 
     it('ignores a payload that is not a WhatsApp Business Account event', async () => {
@@ -229,6 +247,159 @@ describe('WhatsApp webhook', { timeout: 30_000 }, () => {
       const res = await post(body, sign(JSON.stringify(body)));
       expect(res.status).toBe(200);
       expect(exec).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('WhatsApp Messaging to stores (docs/whatsapp-marketing.md)', () => {
+    const TS = '1764600000'; // Meta's unix seconds
+    const AT = new Date(Number(TS) * 1000);
+
+    it("moves the marketing row forward by wamid, stamping Meta's own time", async () => {
+      const body = payload({
+        statuses: [
+          { id: 'wamid.M1', status: 'sent', timestamp: TS },
+          { id: 'wamid.M1', status: 'delivered', timestamp: TS },
+          { id: 'wamid.M1', status: 'read', timestamp: TS },
+        ],
+      });
+      expect((await post(body, sign(JSON.stringify(body)))).status).toBe(200);
+
+      const runs = marketingRuns();
+      expect(runs).toHaveLength(3);
+      for (const [, params] of runs) expect(params).toEqual(['wamid.M1', AT]);
+      // Forward only: each status moves only rows that are behind it, and never a failed one.
+      expect(runs[0][0]).toContain("case when status in ('queued', 'sending') then 'sent' else status end");
+      expect(runs[1][0]).toContain("case when status in ('queued', 'sending', 'sent') then 'delivered' else status end");
+      expect(runs[1][0]).toContain("status <> 'failed'");
+      expect(runs[2][0]).toContain("then 'read' else status end");
+      expect(runs[2][0]).toContain('delivered_at = coalesce(delivered_at, $2)');
+      // The customer rows get their usual update for the same ids, which simply matches nothing.
+      expect(notificationRuns()).toHaveLength(3);
+    });
+
+    it('records a failure with its code and details; "stopped marketing" (131050) also opts the store out', async () => {
+      const body = payload({
+        statuses: [
+          { id: 'wamid.F1', status: 'failed', timestamp: TS, errors: [{ code: 131026, title: 'Message undeliverable' }] },
+          {
+            id: 'wamid.F2',
+            status: 'failed',
+            timestamp: TS,
+            errors: [{ code: 131050, title: 'Unable to deliver', error_data: { details: 'User stopped marketing messages' } }],
+          },
+        ],
+      });
+      await post(body, sign(JSON.stringify(body)));
+
+      const runs = marketingRuns();
+      expect(runs).toHaveLength(2);
+      expect(runs[0][0]).toContain("set status = 'failed'");
+      expect(runs[0][0]).toContain("status <> 'replied'");
+      expect(runs[0][1]).toEqual(['wamid.F1', AT, '131026', 'Message undeliverable']);
+      expect(runs[1][1]).toEqual(['wamid.F2', AT, '131050', 'User stopped marketing messages']);
+
+      const biz = businessRuns();
+      expect(biz).toHaveLength(1);
+      expect(biz[0][0]).toContain('set whatsapp_opted_out = true');
+      expect(biz[0][1]).toEqual(['wamid.F2']);
+    });
+
+    it('a tapped "Interested" quick reply marks the message replied and the store interested', async () => {
+      one.mockResolvedValueOnce({ id: 'msg-1', business_id: 'biz-1' });
+      const body = payload({
+        messages: [
+          {
+            from: '919824470182',
+            timestamp: TS,
+            type: 'button',
+            context: { id: 'wamid.M1' },
+            button: { text: 'Interested', payload: 'WA_INTERESTED' },
+          },
+        ],
+      });
+      await post(body, sign(JSON.stringify(body)));
+
+      // Matched by the message it answers, not by the number.
+      expect(one).toHaveBeenCalledTimes(1);
+      expect(one.mock.calls[0][1]).toEqual(['wamid.M1']);
+      const runs = marketingRuns();
+      expect(runs).toHaveLength(1);
+      expect(runs[0][0]).toContain("set status = 'replied'");
+      expect(runs[0][1]).toEqual(['msg-1', AT, 'Interested']);
+      expect(businessRuns()).toEqual([['update business set whatsapp_interested = true where id = $1', ['biz-1']]]);
+      expect(customerRuns()).toHaveLength(0);
+    });
+
+    it('Stop in Gujarati opts the store out by number, and never touches customers', async () => {
+      const body = payload({ messages: [{ from: '919824470182', timestamp: TS, type: 'text', text: { body: ' બંધ  કરો ' } }] });
+      await post(body, sign(JSON.stringify(body)));
+
+      const biz = businessRuns();
+      expect(biz).toHaveLength(1);
+      expect(biz[0][0]).toContain("coalesce(nullif(whatsapp_phone, ''), phone_full) = $1");
+      expect(biz[0][1]).toEqual(['919824470182']);
+      // The customer STOP list is unchanged: Gujarati is marketing-only.
+      expect(customerRuns()).toHaveLength(0);
+      // No marketing message to match (one → null): nothing else is written.
+      expect(marketingRuns()).toHaveLength(0);
+    });
+
+    it('a tapped Stop button counts by its payload, whatever the label says; the store it went to is opted out too', async () => {
+      one.mockResolvedValueOnce({ id: 'msg-2', business_id: 'biz-2' });
+      const body = payload({
+        messages: [
+          { from: '919000000001', timestamp: TS, type: 'button', context: { id: 'wamid.M2' }, button: { text: 'Nahi', payload: 'WA_STOP' } },
+        ],
+      });
+      await post(body, sign(JSON.stringify(body)));
+
+      const biz = businessRuns();
+      expect(biz.map(([, params]) => params)).toEqual([['919000000001'], ['biz-2']]);
+      expect(marketingRuns()[0][1]).toEqual(['msg-2', AT, 'Nahi']);
+    });
+
+    it('English STOP still opts the customer out, and the store too', async () => {
+      const body = payload({ messages: [{ from: '919824470182', type: 'text', text: { body: 'STOP' } }] });
+      await post(body, sign(JSON.stringify(body)));
+      expect(customerRuns()).toHaveLength(1);
+      expect(businessRuns()).toHaveLength(1);
+    });
+
+    it('typed text with no context is matched to the latest marketing message to that number and kept as the reply', async () => {
+      one.mockResolvedValueOnce({ id: 'msg-3', business_id: 'biz-3' });
+      const body = payload({ messages: [{ from: '919824470182', timestamp: TS, type: 'text', text: { body: 'Please call me after 5' } }] });
+      await post(body, sign(JSON.stringify(body)));
+
+      expect(String(one.mock.calls[0][0])).toContain("interval '30 days'");
+      expect(one.mock.calls[0][1]).toEqual(['919824470182']);
+      expect(marketingRuns()[0][1]).toEqual(['msg-3', AT, 'Please call me after 5']);
+      expect(businessRuns()).toHaveLength(0);
+    });
+
+    it('a reply to some other message of ours (a booking confirmation) is not pinned on a marketing message', async () => {
+      const body = payload({
+        messages: [{ from: '919824470182', type: 'text', context: { id: 'wamid.booking' }, text: { body: 'yes' } }],
+      });
+      await post(body, sign(JSON.stringify(body)));
+      // Looked up by that id only (no fallback by number), found nothing, wrote nothing.
+      expect(one).toHaveBeenCalledTimes(1);
+      expect(one.mock.calls[0][1]).toEqual(['wamid.booking']);
+      expect(exec).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('replyIntent', () => {
+    it('reads payloads first, then the word lists, ignoring case, spacing and a trailing !', async () => {
+      const { replyIntent } = await import('../../src/modules/whatsapp-marketing/marketing-webhook');
+      expect(replyIntent('anything', 'WA_STOP')).toBe('stop');
+      expect(replyIntent('Stop', 'WA_INTERESTED')).toBe('interested');
+      expect(replyIntent('  Yes! ', null)).toBe('interested');
+      expect(replyIntent('રસ છે', null)).toBe('interested');
+      expect(replyIntent('हाँ', null)).toBe('interested');
+      expect(replyIntent('बंद करो', null)).toBe('stop');
+      expect(replyIntent('UNSUBSCRIBE', null)).toBe('stop');
+      expect(replyIntent('stop by later', null)).toBe('other');
+      expect(replyIntent('', null)).toBe('other');
     });
   });
 });

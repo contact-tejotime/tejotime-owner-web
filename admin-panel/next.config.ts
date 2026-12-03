@@ -16,6 +16,9 @@ const nextConfig: NextConfig = {
     // cookie-gated (dynamically rendered) pages. A mutation's router.refresh()
     // still busts this, so edits are never hidden by it.
     staleTimes: { dynamic: 30, static: 180 },
+    // Two root layouts — app/(admin) (the panel) and app/(wacrm) (WACRM, docs/wacrm.md, with its
+    // own Tailwind CSS) — so an unmatched URL has no layout to render in: app/global-not-found.tsx.
+    globalNotFound: true,
   },
 };
 

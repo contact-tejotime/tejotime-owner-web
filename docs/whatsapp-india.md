@@ -146,6 +146,34 @@ Endpoint: `GET|POST /api/v1/webhooks/whatsapp` (`modules/webhooks/whatsapp.servi
 Migration **0044** indexes `notification.provider_message_id` (partial, non-null only), which
 these lookups use. It is numbered 0044 because 0042 and 0043 are taken by the PayPal POS work.
 
+**Shared with WhatsApp Messaging (2026-12-01).** The platform owner's template messages to stores
+([whatsapp-marketing.md](whatsapp-marketing.md)) use this same endpoint and signature check.
+- Every status and message is also handed to `modules/whatsapp-marketing/marketing-webhook.ts`,
+  in its own try, so neither side can skip the other.
+- A status updates the `notification` row **or** the `whatsapp_message` row with that id, never
+  both.
+- The customer rules above are unchanged. The Gujarati / Hindi stop words (બંધ કરો, बंद करो) and
+  "Interested" act on **stores** only. An English STOP from a number still opts its customers out
+  exactly as before, and now also opts out any store whose WhatsApp number it is.
+
+**And with WACRM (2026-12-02).** The admin panel's WhatsApp CRM ([wacrm.md](wacrm.md) §6) is a
+third consumer of this endpoint, `modules/wacrm/wacrm-webhook.ts`, also in its own try.
+- **Messages:** it files only messages sent **to the marketing sender**
+  (`WHATSAPP_MARKETING_PHONE_NUMBER_ID`, else `WHATSAPP_PHONE_NUMBER_ID`), and only from a **store's**
+  WhatsApp number.
+  - A customer's message is not stored in WACRM unless their number is also a store's.
+  - With no separate marketing number, every message reaches the one sender, and the same number
+    check is what keeps customers out.
+- **Statuses:** it moves its own `wacrm_message` rows forward. A status that matches no row anywhere
+  yet is kept for an hour (`wacrm_pending_status`), because Meta can report before the send has
+  stored its id.
+- **Templates:** it reads the `message_template_status_update` and
+  `message_template_quality_update` fields. Subscribe to those next to `messages` once WACRM is
+  live (Going live, below).
+- **Customer messages are unaffected:** the rules above, the customer templates and their
+  statuses. WACRM's template manager shows the customer templates with a lock and refuses to edit
+  or delete them (409 `TEMPLATE_PROTECTED`).
+
 ## Environment
 
 All of these are in `backend/src/config/env.ts`. The four `backend/.env*.example` files list
@@ -155,7 +183,7 @@ The backend reads them at boot, so restart it after a change.
 
 | Variable | Default | |
 |---|---|---|
-| `WHATSAPP_ENABLED` | `false` | the only switch that lets a message reach Meta |
+| `WHATSAPP_ENABLED` | `false` | the only switch that lets a **customer** message reach Meta. The platform owner's WhatsApp Messaging to stores ignores it and needs only the token and phone number ID ([whatsapp-marketing.md](whatsapp-marketing.md), client 2026-12-01). |
 | `WHATSAPP_ACCESS_TOKEN` | — | a **system user** permanent token with `whatsapp_business_messaging` |
 | `WHATSAPP_PHONE_NUMBER_ID` | — | the sender's **Phone number ID** in WhatsApp Manager (not the number) |
 | `WHATSAPP_API_VERSION` | `v23.0` | Graph API version |
@@ -193,6 +221,8 @@ preprod customers with +91 numbers. Keep `WHATSAPP_TEST_TO` set, or the flag off
    - Verify token = `WHATSAPP_WEBHOOK_VERIFY_TOKEN`;
    - subscribe to the **`messages`** field. That one field carries both statuses and incoming
      messages.
+   - For WACRM ([wacrm.md](wacrm.md) §13), also subscribe to `message_template_status_update` and
+     `message_template_quality_update`.
 5. **Test on preprod.** Set `WHATSAPP_ENABLED=true` and `WHATSAPP_TEST_TO=<your +91 number>`, then
    restart. Book on a store page with the box ticked, then check:
    - the backend log shows `WhatsApp message sent`;
@@ -263,6 +293,13 @@ which nobody owns. The script's header has the exact commands.
     does not hide a failure;
   - a STOP (a forged one is refused) blocks the next review request.
 - It spends 5 public writes (1 with `--expect-disabled`) and 1 login.
+- It checks the template names `booking_confirmed` and `review_request`. The env defaults have
+  since become the client's approved names (`booking_cofirm`, `reminder`, `review`, commit
+  `affcb9f`). Start the API with `WHATSAPP_TEMPLATE_BOOKING_CONFIRMED=booking_confirmed
+  WHATSAPP_TEMPLATE_APPOINTMENT_REMINDER=appointment_reminder
+  WHATSAPP_TEMPLATE_REVIEW_REQUEST=review_request`, or two checks fail on the name alone.
+  - Run that way on 2026-12-01, alongside the WhatsApp Messaging work: 36 passed, 0 failed.
+  - The template table above still shows the old ids, and is out of date in the same way.
 
 **Last run: 2026-10-23**, on a throwaway database on local Postgres 18:
 - `--expect-disabled`: 8 passed, 0 failed;

@@ -57,14 +57,19 @@ export function Sidebar({
   demoStores = [],
   drafts,
   role,
+  whatsappFailed = 0,
 }: {
   stores: StoreListItem[];
   demoStores?: StoreListItem[];
   drafts: StoreDraftListItem[];
   role: AdminRole;
+  /** Open WhatsApp Messaging failures: the red badge on its nav item (owners only). */
+  whatsappFailed?: number;
 }) {
   const isOwner = role === "owner";
   const pathname = usePathname();
+  // Used only by the WhatsApp Messaging menu item, which is commented out below.
+  // const whatsappActive = pathname === "/whatsapp" || pathname.startsWith("/whatsapp/");
   // A draft opens on the Create store route itself (`/?draft=<id>`), so which item is "current"
   // is a query-string question, and "Create store" must not light up alongside it.
   const openDraftId = useSearchParams().get("draft");
@@ -161,13 +166,39 @@ export function Sidebar({
         </Link>
 
         {isOwner && (
-          <Link
-            href="/team"
-            className={`nav-link ${pathname === "/team" ? "active" : ""}`}
-            aria-current={pathname === "/team" ? "page" : undefined}
-          >
-            <Icon name="users" size={NAV_ICON} className="nav-ic" /> {t.nav.team}
-          </Link>
+          <>
+            <Link
+              href="/team"
+              className={`nav-link ${pathname === "/team" ? "active" : ""}`}
+              aria-current={pathname === "/team" ? "page" : undefined}
+            >
+              <Icon name="users" size={NAV_ICON} className="nav-ic" /> {t.nav.team}
+            </Link>
+
+            {/* WhatsApp Messaging is hidden from the menu for now (2026-12-03). The page, its
+                code and its API are all kept; uncomment this item (and `whatsappActive` above)
+                to bring it back.
+            Owner-only like Team: every /admin/whatsapp endpoint 403s an employee regardless.
+            <Link
+              href="/whatsapp"
+              className={`nav-link ${whatsappActive ? "active" : ""}`}
+              aria-current={whatsappActive ? "page" : undefined}
+            >
+              <Icon name="whatsapp" size={NAV_ICON} className="nav-ic" /> {t.nav.whatsapp}
+              {whatsappFailed > 0 && (
+                <span className="nav-badge" title={format(t.whatsapp.tabFailedCount, { count: whatsappFailed })}>
+                  {whatsappFailed > 99 ? "99+" : whatsappFailed}
+                </span>
+              )}
+            </Link>
+            */}
+
+            {/* WACRM (docs/wacrm.md), owner-only the same way. A plain <a>, not <Link>: it has its
+                own root layout and stylesheet, so getting there is a full page load either way. */}
+            <a href="/wacrm" className="nav-link">
+              <Icon name="messagesSquare" size={NAV_ICON} className="nav-ic" /> {t.nav.wacrm}
+            </a>
+          </>
         )}
 
         {/* Broadcasts is still parked in (protected)/_broadcasts (a private folder, not

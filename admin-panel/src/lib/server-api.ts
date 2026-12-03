@@ -18,7 +18,12 @@ import type {
   StoreDraftListItem,
   StoreListItem,
   StoreListItemWithMetrics,
+  StoreWhatsApp,
   VisitsResponse,
+  WhatsAppBatch,
+  WhatsAppFailedMessage,
+  WhatsAppMessage,
+  WhatsAppTemplatesResponse,
 } from "./types";
 
 /**
@@ -60,6 +65,7 @@ export const TAGS = {
   appointments: "appointments",
   admins: "admins",
   drafts: "drafts",
+  whatsapp: "whatsapp",
   business: (id: string) => `business:${id}`,
 } as const;
 
@@ -384,4 +390,58 @@ export async function listStoreAppointments(
     [TAGS.appointments, TAGS.business(id)],
     TTL.activity,
   );
+}
+
+// ---- WhatsApp Messaging (owner-only; an employee's 403 degrades to null/empty) ----
+
+/** The configured templates and whether this server can send. No database behind it. */
+export async function getWhatsAppTemplates(): Promise<WhatsAppTemplatesResponse | null> {
+  return getFresh<WhatsAppTemplatesResponse>("/admin/whatsapp/templates");
+}
+
+/**
+ * The sidebar badge. Cached for a minute: failures also arrive on Meta's webhook, which no
+ * mutation route here can revalidate, so a short window is the freshness bound.
+ */
+export async function getWhatsAppFailedCount(): Promise<number> {
+  const json = await get<{ count: number }>("/admin/whatsapp/failed/count", [TAGS.whatsapp], 60);
+  return json?.count ?? 0;
+}
+
+function query(params: Record<string, string | undefined>): string {
+  const qs = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v) qs.set(k, v);
+  const s = qs.toString();
+  return s ? `?${s}` : "";
+}
+
+export async function listWhatsAppBatches(filters: {
+  template?: string;
+  from?: string;
+  to?: string;
+  status?: string;
+}): Promise<WhatsAppBatch[]> {
+  const json = await getFresh<{ data: WhatsAppBatch[] }>(`/admin/whatsapp/batches${query(filters)}`);
+  return json?.data ?? [];
+}
+
+export async function getWhatsAppBatch(id: string): Promise<WhatsAppBatch | null> {
+  return getFresh<WhatsAppBatch>(`/admin/whatsapp/batches/${encodeURIComponent(id)}`);
+}
+
+export async function listWhatsAppBatchMessages(id: string, status?: string): Promise<WhatsAppMessage[]> {
+  const json = await getFresh<{ data: WhatsAppMessage[] }>(
+    `/admin/whatsapp/batches/${encodeURIComponent(id)}/messages${query({ status })}`,
+  );
+  return json?.data ?? [];
+}
+
+export async function listWhatsAppFailed(filters: { template?: string; from?: string; to?: string }): Promise<WhatsAppFailedMessage[]> {
+  const json = await getFresh<{ data: WhatsAppFailedMessage[] }>(`/admin/whatsapp/failed${query(filters)}`);
+  return json?.data ?? [];
+}
+
+/** The WhatsApp card on a store's Overview. */
+export async function getStoreWhatsApp(id: string): Promise<StoreWhatsApp | null> {
+  return getFresh<StoreWhatsApp>(`/admin/whatsapp/businesses/${encodeURIComponent(id)}/messages`);
 }

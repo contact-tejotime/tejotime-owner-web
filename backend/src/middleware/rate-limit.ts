@@ -12,8 +12,15 @@ const json429 = (req: Request, res: any) =>
 
 const base = { standardHeaders: true, legacyHeaders: false, handler: json429 };
 
-/** Per-authenticated-user key, falling back to IP. */
-const userKey = (req: Request) => req.principal?.userId ?? req.ip ?? 'anon';
+/**
+ * Per-authenticated-user key, falling back to IP. An admin request has no `principal` but has
+ * `req.admin`: without the admin id here every admin shared ONE bucket, because every admin call
+ * arrives from the admin panel's server IP (and WACRM's polling would spend it for everyone).
+ */
+const userKey = (req: Request) => req.principal?.userId ?? req.admin?.id ?? req.ip ?? 'anon';
+
+/** Keyed by admin id (admin routes have no `principal`). */
+const adminKey = (req: Request) => req.admin?.id ?? req.ip ?? 'anon';
 
 /**
  * Per-(IP, account) key for login attempts.
@@ -77,5 +84,29 @@ export const limiters = {
     limit: 100,
     keyGenerator: (req: Request) => req.admin?.id ?? req.ip ?? 'anon',
   }),
+  // WhatsApp Messaging (docs/whatsapp-marketing.md). Each "send test" is a billed Meta message to
+  // the admin's own phone, and each batch can message every store on the platform, so both get a
+  // bucket of their own, keyed by admin id like the autofill pair.
+  whatsappTestSend: rateLimit({
+    ...base,
+    windowMs: 60 * 60_000,
+    limit: 20,
+    keyGenerator: (req: Request) => req.admin?.id ?? req.ip ?? 'anon',
+  }),
+  whatsappBatchCreate: rateLimit({
+    ...base,
+    windowMs: 60 * 60_000,
+    limit: 30,
+    keyGenerator: (req: Request) => req.admin?.id ?? req.ip ?? 'anon',
+  }),
+  // WACRM (docs/wacrm.md), all per admin. Reads are roomy because the inbox and dashboard load
+  // several lists at once; the poll has its own bucket so a busy page never starves live updates;
+  // sends are billed Meta messages; template writes go to Meta's review.
+  wacrmRead: rateLimit({ ...base, windowMs: 60_000, limit: 600, keyGenerator: adminKey }),
+  wacrmWrite: rateLimit({ ...base, windowMs: 60_000, limit: 120, keyGenerator: adminKey }),
+  wacrmPoll: rateLimit({ ...base, windowMs: 60_000, limit: 120, keyGenerator: adminKey }),
+  wacrmSend: rateLimit({ ...base, windowMs: 60_000, limit: 60, keyGenerator: adminKey }),
+  wacrmTemplateWrite: rateLimit({ ...base, windowMs: 60 * 60_000, limit: 30, keyGenerator: adminKey }),
+  wacrmUpload: rateLimit({ ...base, windowMs: 60 * 60_000, limit: 120, keyGenerator: adminKey }),
   global: rateLimit({ ...base, windowMs: 60_000, limit: 600 }),
 };

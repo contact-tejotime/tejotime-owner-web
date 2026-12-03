@@ -1,7 +1,9 @@
 # API reference
 
 Express 4, TypeScript. Versioned prefix **`/api/v1`** (`config/constants.ts` `API_PREFIX`).
-107 endpoints across 16 routers.
+107 endpoints across 16 routers, as last counted. Since then WACRM, the admin panel's WhatsApp CRM
+(2026-12-02), adds 72 more under `/admin/wacrm`, listed in
+[docs/wacrm.md](../../docs/wacrm.md) §12.
 
 Unversioned and outside auth: `GET /healthz`, `GET /readyz`, `GET /media/*`.
 
@@ -66,6 +68,11 @@ In-memory, single-instance only (`middleware/rate-limit.ts`):
 | `otp` | 5/hr |
 | `login` | 10 per 5 min keyed on **(IP, phone)** |
 | `loginIp` | 60 per 5 min — layered behind `login` so rotating the phone isn't a bypass |
+| `whatsappTestSend` / `whatsappBatchCreate` | 20/hr / 30/hr per admin — WhatsApp Messaging's test send and batch create; WACRM's broadcast send, draft send and retry share `whatsappBatchCreate` |
+| `wacrmRead` / `wacrmWrite` | 600/min / 120/min per admin — WACRM reads and writes |
+| `wacrmPoll` | 120/min per admin — WACRM's `GET /events` and presence beat, apart so a busy page never starves live updates |
+| `wacrmSend` | 60/min per admin — WACRM inbox sends and reactions (billed Meta messages) |
+| `wacrmTemplateWrite` / `wacrmUpload` | 30/hr / 120/hr per admin — Meta template sync/create/edit/delete; attachment upload signing |
 
 The `(IP, phone)` key exists so colleagues on one shop Wi-Fi cannot lock each other out.
 
@@ -395,6 +402,47 @@ before the body is validated. `GET /businesses` rows and `GET /businesses/:id` c
 `/analytics/overview` and `GET /admins` (`storesCount`) leave those stores out.
 See [docs/demo-stores.md](../../docs/demo-stores.md).
 
+**WhatsApp Messaging** (`/admin/whatsapp/*`, [docs/whatsapp-marketing.md](../../docs/whatsapp-marketing.md)):
+**owner-only**: `requireOwner` is mounted on the whole sub-router, so an employee gets **403**
+everywhere.
+- Templates: `GET /templates` (from `config/whatsapp-templates.ts`, with sample previews and the
+  server's sending state) · `GET /templates/:name/preview?businessId=`.
+- Stores and sends: `GET /stores?<filters>` · `POST /audience` · `POST /test` (to the admin's own
+  mobile, 20/h) · `POST /batches` (201, 30/h, idempotent on `requestId`).
+- History: `GET /batches` · `GET /batches/:id` · `GET /batches/:id/messages` ·
+  `POST /batches/:id/cancel`.
+- Failures: `GET /failed` · `GET /failed/count` · `POST /failed/retry`.
+- One store: `GET /businesses/:id/messages` · `PUT /stores/:id/invalid` ·
+  `PUT /stores/:id/whatsapp-phone`.
+- `selection` is `{ mode: 'all', excludeIds }` (every store matching `filters`, re-run on the
+  server) or `{ mode: 'ids', ids }`.
+- 409 `WHATSAPP_DISABLED` / `EMPTY_AUDIENCE` / `TOO_MANY_STORES`; 422 `WHATSAPP_SEND_FAILED`
+  (a refused test send).
+- **WACRM broadcasts in WhatsApp Messaging** (0048):
+  - `GET /batches` also lists WACRM broadcasts: rows carry `source` (`messaging` | `wacrm`) and
+    `name`, and drafts and scheduled broadcasts are left out.
+  - The Failed endpoints (`/failed`, `/failed/count`, `/failed/retry`) see `source='messaging'` only.
+    A WACRM failure is retried from WACRM, which can render its own templates.
+
+**WACRM** (`/admin/wacrm/*`, 72 routes, [docs/wacrm.md](../../docs/wacrm.md) §12) is the WhatsApp CRM
+in the admin panel.
+- **Access:** **owner-only** (`requireOwner` on the whole sub-router, mounted in `admin.routes.ts`),
+  with every bucket keyed per admin.
+- **Areas:** session (`/me`, `/health`, `/members`, `/settings`), live updates (`/events`,
+  `/presence`), dashboard, contacts (**the stores, read-only**; a demo store is 404), tags / custom
+  fields / notes / quick replies, inbox (`/conversations…`, `/send`, `/react`, `/notifications`),
+  media (`/uploads/sign`, `/media/*`, `/media/meta/:mediaId`), pipelines / stages / deals,
+  broadcasts, and Meta templates.
+- **Responses use the CRM's snake_case row shapes.** This is the one exception to the API's
+  camelCase DTOs, so the ported screens run unchanged.
+- **Errors** are the normal envelope. The admin panel's BFF reshapes them into the CRM's
+  `{ error: "<message>", code }`.
+- **Notable codes:**
+  - 409 `TEMPLATE_PROTECTED` (a template TejoTime itself sends);
+  - 409 `BROADCAST_SENT` (a sent broadcast is never deleted);
+  - 409 `AUDIENCE_TOO_LARGE` (over 5,000 stores);
+  - 409 `STAGE_HAS_DEALS`.
+
 The admin router **re-checks the `admins` row on every request**, so a demotion or deactivation
 bites immediately rather than at token expiry.
 
@@ -419,8 +467,17 @@ stores where `business.created_by_admin_id` matches. **Employee denial on a stor
   answer is always 200.
   - `statuses[]` move the `notification` row (only `channel='whatsapp'`, forward only).
   - A STOP message sets `customer.sms_opt_out_at` for that number at every store.
+  - The same POST feeds WhatsApp Messaging and WACRM, each in its own `try`
+    ([docs/wacrm.md](../../docs/wacrm.md) §6):
+    - **Statuses** also move `whatsapp_message` (both batch sources) and `wacrm_message`. A status
+      no row knows yet is buffered in `wacrm_pending_status`.
+    - **A store's message to the marketing sender** goes into WACRM's inbox. WhatsApp Messaging
+      still records replies and Stop / Interested.
+    - **`message_template_status_update` / `_quality_update`** update `wacrm_template`.
 
-`GET /media/*` — unversioned, unauthenticated, 302-redirects to a freshly signed S3 GET.
+`GET /media/*` — unversioned, unauthenticated, 302-redirects to a freshly signed S3 GET. It serves
+only the `logo|hero|about|gallery|avatar|admin/…` keys (`KEY_PATTERN`). WACRM's private `wacrm/…`
+chat media is reachable only through the owner-only `/admin/wacrm/media/*`.
 
 ---
 
@@ -460,3 +517,10 @@ shipped a bug. **Change both sides in the same commit.**
 BFF error behaviour: `unreachable(e)` returns a uniform **502** when the API is down; cached reads
 in `server-api.ts` return `null` on failure so a page degrades rather than crashes, and rethrow
 `UNAUTHORIZED` on 401 so callers redirect to `/login`.
+
+WACRM is the exception in admin-panel ([docs/wacrm.md](../../docs/wacrm.md) §11):
+- **Its screens are client components.** They call `/api/wacrm/[...path]` through `wacrmFetch()`
+  (`src/wacrm/data/client.ts`), which returns supabase-js's `{ data, error }`.
+- **Its types** (`src/wacrm/types/index.ts`) are hand-kept against the backend services' snake_case
+  rows, with no compiler between them, as above.
+- **The BFF** checks `assertSameOrigin` on writes and passes media 302s through.

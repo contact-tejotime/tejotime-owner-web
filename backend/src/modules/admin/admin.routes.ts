@@ -17,6 +17,8 @@ import * as inquiries from './admin-inquiries.service';
 import { importStoreFromLink } from './store-import.service';
 import { fillStoreFromPlace, searchStoresByName } from './store-autofill.service';
 import * as drafts from './store-draft.service';
+import { marketingRouter } from '../whatsapp-marketing/marketing.routes';
+import { wacrmRouter } from '../wacrm';
 
 /**
  * Provisioning + management API for the admin panel. Every route except the OTP login pair is
@@ -500,6 +502,16 @@ adminRouter.patch(
     res.json(await admin.updateEmployeeAdmin(req.params.id, req.body));
   }),
 );
+
+// ---- WhatsApp Messaging: the platform owner's template messages to stores. Owner-only, 403 for
+// an employee on every route (docs/whatsapp-marketing.md). ----
+
+adminRouter.use('/whatsapp', requireOwner, marketingRouter);
+
+// ---- WACRM: the platform owner's WhatsApp CRM (inbox, contacts = stores, pipelines, broadcasts,
+// templates). Owner-only on every route, like WhatsApp Messaging (docs/wacrm.md). ----
+
+adminRouter.use('/wacrm', requireOwner, wacrmRouter);
 
 // ---- Analytics (read-only, cross-tenant) — see admin-analytics.service.ts ----
 
