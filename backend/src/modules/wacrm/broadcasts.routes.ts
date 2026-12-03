@@ -61,9 +61,15 @@ wacrmRouter.post(
   '/broadcasts/audience',
   limiters.wacrmRead,
   // withStores: also list the stores the audience matches, for the wizard's tick list.
-  validate({ body: z.object({ audience, withStores: z.boolean().optional() }).strict() }),
+  // template_id: also Meta's estimated charge for the template's category (the Send step's cost).
+  validate({ body: z.object({ audience, withStores: z.boolean().optional(), template_id: uuid.optional() }).strict() }),
   asyncHandler(async (req: Request, res: Response) => {
-    res.json(await broadcasts.previewAudience(req.body.audience, { withStores: req.body.withStores === true }));
+    res.json(
+      await broadcasts.previewAudience(req.body.audience, {
+        withStores: req.body.withStores === true,
+        templateId: req.body.template_id,
+      }),
+    );
   }),
 );
 

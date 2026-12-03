@@ -1,8 +1,9 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { countAudience, type AudienceConfig } from '@wacrm/lib/broadcast-audience';
-import { MessageTemplate } from '@wacrm/types';
+import { estimateBroadcast, type AudienceConfig } from '@wacrm/lib/broadcast-audience';
+import { BroadcastCost, MessageTemplate } from '@wacrm/types';
+import { CostBreakdown, formatUsd } from './cost-breakdown';
 import { Button } from '@wacrm/components/ui/button';
 import { Input } from '@wacrm/components/ui/input';
 import {
@@ -40,7 +41,9 @@ export function Step4ScheduleSend({
   isProcessing,
 }: Step4Props) {
   const t = useTranslations('Broadcasts.wizard');
+  const tCost = useTranslations('Broadcasts.cost');
   const [showConfirm, setShowConfirm] = useState(false);
+  const [cost, setCost] = useState<BroadcastCost | null>(null);
   const [estimatedReach, setEstimatedReach] = useState<number>(0);
   const [loadingReach, setLoadingReach] = useState(true);
 
@@ -48,17 +51,21 @@ export function Step4ScheduleSend({
     async function calculateReach() {
       setLoadingReach(true);
       try {
-        // The stores that will get it: the audience minus opted-out, invalid and duplicate numbers.
-        setEstimatedReach(await countAudience(audience));
+        // The stores that will get it: the audience minus opted-out, invalid and duplicate numbers;
+        // and what Meta would charge for them at this template's category (client, 2026-12-03).
+        const estimate = await estimateBroadcast(audience, template.id);
+        setEstimatedReach(estimate.count);
+        setCost(estimate.cost);
       } catch {
         setEstimatedReach(0);
+        setCost(null);
       } finally {
         setLoadingReach(false);
       }
     }
 
     calculateReach();
-  }, [audience]);
+  }, [audience, template.id]);
 
   // Stores ticked one by one in the Audience step's list are a pick, not "All contacts". The
   // wizard has no other audience (client, 2026-12-03: no tags or custom fields).
@@ -116,6 +123,7 @@ export function Step4ScheduleSend({
             <p className="text-foreground">{template.language ?? 'en_US'}</p>
           </div>
         </div>
+        <CostBreakdown cost={cost} loading={loadingReach} embedded />
       </div>
 
       {/* Processing overlay */}
@@ -180,6 +188,9 @@ export function Step4ScheduleSend({
                     <span className="font-medium text-popover-foreground">{chunks}</span>
                   ),
                 })}
+                {cost && cost.lines.length > 0 && (
+                  <span className="mt-2 block">{tCost('confirmLine', { total: formatUsd(cost.totalUsd) })}</span>
+                )}
               </DialogDescription>
             </DialogHeader>
             <DialogFooter>

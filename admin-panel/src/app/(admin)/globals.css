@@ -125,7 +125,8 @@ a {
   top: 0;
   height: 100vh;
   overflow-y: auto;
-  padding: 20px 14px;
+  /* No bottom padding: .side-foot supplies it, so it can stick flush to the bottom edge. */
+  padding: 20px 14px 0;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -206,8 +207,19 @@ a {
   font-size: 13px;
   color: var(--text-muted);
 }
+/* Logout's footer. margin-top:auto pins it to the bottom while the list is short; sticky keeps
+   it on screen once hundreds of stores make the sidebar scroll, with the list passing behind it.
+   The negative side margins let its background cover the rows edge to edge. */
+.side-foot {
+  margin: auto -14px 0;
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  padding: 10px 14px 16px;
+  background: var(--surface-card);
+  border-top: 1px solid var(--border-subtle);
+}
 .logout-btn {
-  margin-top: auto; /* pin to the bottom of the flex-column sidebar */
   display: flex;
   align-items: center;
   gap: 8px;

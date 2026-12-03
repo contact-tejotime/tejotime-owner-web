@@ -1,4 +1,5 @@
 import { wacrmFetchOrThrow } from '@wacrm/data/client';
+import type { BroadcastCost } from '@wacrm/types';
 
 /**
  * A broadcast's audience (docs/wacrm.md "Broadcasts"). The CRM resolved it in the browser from
@@ -60,6 +61,18 @@ export async function listAudienceStores(config: AudienceConfig): Promise<Audien
     body: { audience: config, withStores: true },
   });
   return res.stores ?? [];
+}
+
+/**
+ * The Send step's numbers: how many stores it will reach and what Meta would charge if every
+ * message were delivered, at the template's category, in US dollars with GST. `cost` is null when
+ * the template has gone (the estimate is only a guide).
+ */
+export function estimateBroadcast(
+  config: AudienceConfig,
+  templateId: string,
+): Promise<AudiencePreview & { cost: BroadcastCost | null }> {
+  return wacrmFetchOrThrow('/broadcasts/audience', { method: 'POST', body: { audience: config, template_id: templateId } });
 }
 
 /** How many stores the broadcast will reach (the CRM's countAudience, now asked of the server). */

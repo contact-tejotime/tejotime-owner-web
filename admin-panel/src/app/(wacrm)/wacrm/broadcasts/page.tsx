@@ -17,6 +17,7 @@ import { Radio, Plus, Loader2 } from 'lucide-react';
 import { useCan } from '@wacrm/hooks/use-can';
 import { GatedButton } from '@wacrm/components/ui/gated-button';
 import { getBroadcastStatus } from '@wacrm/lib/broadcast-status';
+import { formatUsd } from '@wacrm/components/broadcasts/cost-breakdown';
 import { useTranslations } from 'next-intl';
 
 /**
@@ -227,6 +228,7 @@ export default function BroadcastsPage() {
                 </TableHead>
                 <TableHead className="hidden text-muted-foreground lg:table-cell">{t('table.delivery')}</TableHead>
                 <TableHead className="hidden text-muted-foreground lg:table-cell">{t('table.read')}</TableHead>
+                <TableHead className="hidden text-right text-muted-foreground md:table-cell">{t('table.cost')}</TableHead>
                 <TableHead className="text-muted-foreground">{t('table.status')}</TableHead>
                 <TableHead className="hidden text-muted-foreground sm:table-cell">{t('table.date')}</TableHead>
               </TableRow>
@@ -262,6 +264,10 @@ export default function BroadcastsPage() {
                         total={broadcast.total_recipients}
                         color="bg-blue-500"
                       />
+                    </TableCell>
+                    {/* Meta's charge so far: delivered messages, in US dollars with GST. A draft has none. */}
+                    <TableCell className="hidden text-right text-muted-foreground tabular-nums md:table-cell">
+                      {broadcast.cost ? formatUsd(broadcast.cost.totalUsd) : '—'}
                     </TableCell>
                     <TableCell>
                       <span

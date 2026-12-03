@@ -349,6 +349,44 @@ The rest of the rules:
   has no WhatsApp token or phone number id. `other_server` means it was created by a server with a
   different `WHATSAPP_TEST_TO`.
 
+**Cost** (client, 2026-12-03): what Meta charges for the messages, in **US dollars, with 18% GST on
+top**. Display only: nothing is billed from it.
+- **Where it shows:**
+  - **Send step (Review & Send):** "Meta charges (estimate)" in the Summary, and the total in the
+    confirm dialog. It prices every store the broadcast will reach, as if every message is delivered.
+  - **Broadcast page:** "Meta charges", priced on its **delivered** messages so far.
+  - **History list:** the same total, in a Cost column. A draft shows "—".
+- **How Meta charges:**
+  - per **delivered** message. A failed message, or one sent but not yet delivered, costs nothing.
+  - by the recipient's country (Meta's "market") and the template's category (Marketing, Utility,
+    Authentication).
+  - In test mode every message goes to `WHATSAPP_TEST_TO`, so that number's country is priced.
+- **The rates live in one place,** `backend/src/config/whatsapp-pricing.ts`:
+
+  | Market (calling code) | Marketing | Utility | Authentication |
+  |---|---|---|---|
+  | India (91) | $0.0118 | $0.0014 | $0.0014 |
+  | North America (1) | $0.025 | $0.0034 | not set |
+
+  - **Where they come from:** Meta's USD rate card effective 2026-10-01, as WhatsApp partners quote it
+    (looked up 2026-12-03). Meta's own card is a download that could not be read from here, so
+    **check these in WhatsApp Manager** and correct that file.
+  - **Due to change:** Meta has announced lower India USD rates from 2027-01-01. From the same date
+    Meta bills Indian businesses in rupees only, so a dollar figure is then a conversion.
+  - **Unpriced messages:** a country with no row, or a rate left `null`, is counted and shown as
+    "not included", never guessed.
+  - **Not the same estimate as WhatsApp Messaging's,** which prices in rupees (₹0.8631, `WHATSAPP_COST`).
+- **The category** is saved with the broadcast when it is sent (`filters_used.category`), because Meta
+  prices a message at its category and a template's category can change later. A broadcast sent
+  before that was kept uses the template's current category, and an unknown one is priced as
+  Marketing, the dearest.
+- **The pieces:**
+  - `lib/whatsapp-cost.ts`: the arithmetic, which is pure and rounds to a hundredth of a cent.
+  - `POST /broadcasts/audience` with `template_id`: answers `cost`.
+  - Every broadcast DTO: has `cost`, worked out when read from `delivered_by_market` in
+    `BROADCAST_SELECT`.
+  - The panel: `components/broadcasts/cost-breakdown.tsx`.
+
 **Inside WhatsApp Messaging:**
 - **History** lists WACRM broadcasts under their broadcast name, with a **WACRM** badge, and they
   open on their WACRM page.
@@ -479,7 +517,7 @@ stay unchanged. This is a deliberate exception to TejoTime's camelCase DTOs, and
 | Notifications | `GET /notifications`, `POST /notifications/read` | wacrmRead / wacrmWrite |
 | Media | `POST /uploads/sign`, `GET /media/*`, `GET /media/meta/:mediaId` | wacrmUpload (120/h) / wacrmRead |
 | Pipelines | `GET\|POST /pipelines`, `PATCH\|DELETE /pipelines/:id`, `GET\|POST\|PUT /pipelines/:id/stages`, `DELETE /stages/:id` (409 `STAGE_HAS_DEALS`), `GET /deals?pipelineId&contactId`, `POST /deals`, `PATCH\|DELETE /deals/:id` | wacrmRead / wacrmWrite |
-| Broadcasts | `GET /broadcasts`, `POST /broadcasts/audience` (`withStores`: the store list), `POST /broadcasts`, `GET /broadcasts/:id`, `GET /broadcasts/:id/recipients?status`, `POST /broadcasts/:id/send\|cancel\|retry-failed`, `DELETE /broadcasts/:id` | Sending, sending a draft and retrying share WhatsApp Messaging's `whatsappBatchCreate` (30/h). The rest use wacrmRead / wacrmWrite. |
+| Broadcasts | `GET /broadcasts`, `POST /broadcasts/audience` (`withStores`: the store list; `template_id`: the cost estimate, §8), `POST /broadcasts`, `GET /broadcasts/:id`, `GET /broadcasts/:id/recipients?status`, `POST /broadcasts/:id/send\|cancel\|retry-failed`, `DELETE /broadcasts/:id` | Sending, sending a draft and retrying share WhatsApp Messaging's `whatsappBatchCreate` (30/h). The rest use wacrmRead / wacrmWrite. |
 | Templates | `GET /templates`; `POST /templates/sync`, `POST /templates`, `PATCH\|DELETE /templates/:id` | wacrmRead; wacrmTemplateWrite (30/h) |
 
 Limits: wacrmRead 600/min, wacrmWrite 120/min, wacrmPoll 120/min.
@@ -519,8 +557,8 @@ id are set.
 
 | What | How to run | Proves |
 |---|---|---|
-| Unit (vitest + supertest), 7 files, 138 tests | `cd backend && npm test`: `wacrm-routes`, `wacrm-broadcast`, `wacrm-libs`, `wacrm-template-*` (3), `whatsapp-wacrm-client` | The owner-only matrix over every route; validation; demo stores 404; protected templates; audience rules; the ported pure helpers with their upstream cases; the WhatsApp client additions |
-| `backend/scripts/smoke-wacrm.mjs` (102 checks) | Running API + migrated throwaway DB (header of the script) | The end to end: 401/403, contacts = stores (named without " Owner" on /contacts, the dashboard, the activity feed and notifications), tags/notes/values, signed inbound (replay, stranger, customer sender), `?contactId`, `/events`, reply + forward-only statuses + plain failure reasons, reactions, owner-only photo, assignment notification, template sync + locks, broadcast exclusions / send / idempotency / failure / retry / funnel / draft → send / no delete / the store tick list (`withStores`, `contactIds`, nothing ticked = nobody), pipeline + dashboard + activity |
+| Unit (vitest + supertest), 8 files, 151 tests | `cd backend && npm test`: `wacrm-routes`, `wacrm-broadcast`, `wacrm-libs`, `wacrm-template-*` (3), `whatsapp-wacrm-client`, `whatsapp-cost` | The owner-only matrix over every route; validation; demo stores 404; protected templates; audience rules; the ported pure helpers with their upstream cases; the WhatsApp client additions; the cost (rates by country and category, GST, unpriced messages, delivered only, test mode, the SQL market case) |
+| `backend/scripts/smoke-wacrm.mjs` (107 checks) | Running API + migrated throwaway DB (header of the script) | The end to end: 401/403, contacts = stores (named without " Owner" on /contacts, the dashboard, the activity feed and notifications), tags/notes/values, signed inbound (replay, stranger, customer sender), `?contactId`, `/events`, reply + forward-only statuses + plain failure reasons, reactions, owner-only photo, assignment notification, template sync + locks, broadcast exclusions / send / idempotency / failure / retry / funnel / cost (the Send step's estimate, nothing until delivered, the delivered message in the page and the list, none for a draft) / draft → send / no delete / the store tick list (`withStores`, `contactIds`, nothing ticked = nobody), pipeline + dashboard + activity |
 | `backend/scripts/smoke-wacrm-webhook-db.ts` (38 checks) | `DATABASE_URL=<throwaway> npx tsx scripts/smoke-wacrm-webhook-db.ts` | The real webhook SQL of all three consumers together: attribution, the buffer, reopening, media kinds, template events, and that WhatsApp Messaging still records the same reply |
 | `npm run test:wacrm-events` (17) | Repo root | The poller's de-duplication |
 | `npm run check:wacrm` | Repo root | No Supabase, no stray `/api/` fetch, no un-prefixed link |

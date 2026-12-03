@@ -851,7 +851,8 @@
         "delivery": "Delivery",
         "read": "Read",
         "status": "Status",
-        "date": "Date"
+        "date": "Date",
+        "cost": "Cost"
       },
       "errorLoad": "Failed to load broadcasts",
       "broadcastInProgress": "Broadcast in progress",
@@ -1053,6 +1054,19 @@
         "confirmTitle": "Confirm Broadcast",
         "confirmDesc": "You are about to send this broadcast to <b>{count, number}</b> {count, plural, =1 {contact} other {contacts}} using the <b>{template}</b> template. This action cannot be undone."
       }
+    },
+    "cost": {
+      "titleEstimate": "Meta charges (estimate)",
+      "title": "Meta charges",
+      "line": "{market} · {count, plural, =1 {# message} other {# messages}} × {rate}",
+      "gst": "GST {percent}%",
+      "total": "Total",
+      "unpriced": "{count, plural, =1 {# message is} other {# messages are}} to a country with no rate here, so not included.",
+      "noteEstimate": "If every message is delivered. Meta charges each delivered {category} message by the store's country. Rates: Meta's USD rate card of {date}.",
+      "noteDelivered": "Meta charges only delivered messages. {category} rates from Meta's USD rate card of {date}.",
+      "nothingDelivered": "Nothing delivered yet, so nothing charged.",
+      "confirmLine": "Estimated cost: {total} with GST.",
+      "testMode": "Test mode: every message goes to the test number, so its country's rate is used."
     }
   },
   "Automations": {
