@@ -9,7 +9,30 @@ the system as designed, this one describes where it actually is.
 
 ## 1. What is in flight
 
-### WACRM: one currency per pipeline, and a calendar for the close date (2026-12-03, uncommitted on `paypal`)
+### WACRM auto-reply waits for a person first (2026-12-03, uncommitted on `paypal`)
+
+- **What (client, 2026-12-03):** the client expected Settings → Inbox's "Reply time target" (5 min) to
+  send the auto-reply when nobody answered in time; it only coloured the dashboard, and the
+  auto-reply went straight away. Now the auto-reply waits that many minutes and goes only if nobody
+  on the team replied. The "Reply time target" card is gone, and its minutes are the "Send it if
+  nobody has replied within" field in the Auto-reply card. The dashboard still calls a chat late after
+  the same minutes. Write-up: docs/wacrm.md §6a.
+- **How:** the webhook no longer sends it. `autoReplySweep` (`auto-reply.service.ts`, scheduler,
+  every 15 s) answers chats whose store's first unanswered message is older than the wait. Its newest
+  message must be less than the wait + 1 h old. The claim re-checks "still waiting".
+- **Changed rule:** a person's reply earlier in the chat no longer blocks it for 24 hours (that is why
+  the client got nothing after five messages). Still once per store per 24 h, and no Stop or
+  opted-out stores. A chat a person **closed** without replying gets none.
+- **No migration:** the wait is 0048's `reply_target_minutes`.
+- **Verified (run, 2026-12-03, throwaway DB `tt_wacrm_autoreply`, API on :8081):**
+  - `smoke-wacrm.mjs` 147/147: the auto-reply section was rewritten, with 23 checks on the real
+    clock. With a 1-minute wait a store got it after 64 s, and nothing before;
+  - backend `vitest` 68 files, 994 tests (`wacrm-auto-reply.test.ts` new, 9);
+  - backend and admin-panel `tsc --noEmit` clean, eslint clean on the changed files, `check:wacrm`
+    clean.
+  - Not clicked through in a browser.
+
+### WACRM: one currency per pipeline, and a calendar for the close date (2026-12-03, committed in a459d53)
 
 - **What (client, 2026-12-03):** the board showed ₹ deals as "US$" totals, because each deal picked
   its currency while every total used the one default currency. Now New Pipeline asks for the
@@ -31,7 +54,7 @@ the system as designed, this one describes where it actually is.
     disable" warnings were already there), `check:wacrm` clean.
   - Not clicked through in a browser.
 
-### WACRM auto-reply (2026-12-03, uncommitted on `paypal`)
+### WACRM auto-reply (2026-12-03, committed in a459d53; made to wait for a person, above)
 
 - **What:** Settings → Inbox → Auto-reply. One fixed text, sent back when a store writes to the WACRM
   number: once per store every 24 hours, never within 24 hours of a person's reply, never for a Stop,

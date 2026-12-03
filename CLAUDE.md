@@ -214,12 +214,16 @@ observability/     health.ts (/healthz liveness, /readyz db-readiness)
     template category, live only in `backend/src/config/whatsapp-pricing.ts`. They are partner-quoted,
     not read from Meta's own card, so check and correct them there ([docs/wacrm.md](docs/wacrm.md) §8).
   - **Auto-reply** (0049, client 2026-12-03, [docs/wacrm.md](docs/wacrm.md) §6a): one fixed text from
-    Settings → Inbox, sent back when a store writes in (`auto-reply.service.ts`, after commit, not
-    awaited by the webhook).
-    - Sent at most once per store every 24 hours, never within 24 hours of a person's reply, never
-      for a Stop or an opted-out store, never for a message delivered over an hour late.
-    - One conditional `UPDATE` of `wacrm_conversation.last_auto_reply_at` is the claim, so a
-      re-delivery or two messages at once send one.
+    Settings → Inbox, sent to a store **nobody has replied to within the wait** (`auto-reply.service.ts`).
+    - The wait is `wacrm_settings.reply_target_minutes` (default 5). It was the "Reply time target"
+      card, which is gone; the dashboard still calls a chat late after the same minutes.
+    - Never sent by the webhook: a scheduler sweep every 15 s (`autoReplySweep`) sends it once the wait
+      has passed since the store's first unanswered message.
+    - Not if a person replied first or closed the chat. At most once per store every 24 hours, never
+      for a Stop or an opted-out store, and never when the store's newest message is over the wait +
+      an hour old.
+    - One conditional `UPDATE` of `wacrm_conversation.last_auto_reply_at` is the claim. It re-checks
+      "still waiting", so a person's reply just before the send stops it, and only one sweep sends.
     - It is a `bot` message and never sets `last_reply_at`, so the store stays unread and in the reply
       queue until a person answers.
   - **Each pipeline has its own currency** (0050, client 2026-12-03, [docs/wacrm.md](docs/wacrm.md) §9a).
@@ -323,7 +327,8 @@ tip parameter (old signatures dropped); `card_payment_complete` splits the charg
 - **No triggers:** every WACRM write sets `updated_at = now()`, because live updates poll on it.
 
 0049 is the WACRM auto-reply: `wacrm_settings.auto_reply_enabled` / `auto_reply_text` (on only with
-words, ≤ 1024 characters) and `wacrm_conversation.last_auto_reply_at`, its once-a-day claim.
+words, ≤ 1024 characters) and `wacrm_conversation.last_auto_reply_at`, its once-a-day claim. Its wait
+is 0048's `reply_target_minutes`, so the switch to a delayed reply needed no migration.
 
 0050 gives each WACRM pipeline its own currency: `wacrm_pipeline.currency` (ISO 4217), backfilled
 from the currency most of its deals used, and `fk_wacrm_deal_pipeline_currency`, a foreign key from
@@ -1111,9 +1116,12 @@ Checklist for any owner-facing change:
       - pipelines and the dashboard;
       - each pipeline's own currency: a deal always in it, a change relabelling its deals with the
         amount kept, the won value per currency, and the database refusing a mismatch;
-      - the auto-reply: once per store a day, one for two messages at once, none after a person's
-        reply, a Stop, a late delivery or while off; the chat stays unread and in the reply queue.
-    - **Cost:** re-runnable; three admin logins and eight of the hour's 30 broadcast sends.
+      - the auto-reply, on the real clock with a 1-minute wait: nothing before the minute, then one;
+        one for two messages at once; none once a person answered or closed the chat, but one when
+        the store writes again unanswered; once per store a day; none for a Stop, a late delivery or
+        while off; the chat stays unread and in the reply queue.
+    - **Cost:** re-runnable; three admin logins and eight of the hour's 30 broadcast sends; a few minutes,
+      because the auto-reply part waits on the real clock.
   - `backend/scripts/smoke-wacrm-webhook-db.ts` (`npx tsx`; a migrated throwaway DB; refuses
     `backend/.env`'s DB) runs the real webhook SQL of all three consumers together and deletes what
     it made.

@@ -7,7 +7,9 @@ import { useTranslations } from "next-intl";
 
 import { wacrmFetch } from "@wacrm/data/client";
 import { useAuth } from "@wacrm/hooks/use-auth";
+import { parseReplyTarget, REPLY_TARGET_MAX, REPLY_TARGET_MIN } from "@wacrm/lib/settings/reply-target";
 import { Button } from "@wacrm/components/ui/button";
+import { Input } from "@wacrm/components/ui/input";
 import { Label } from "@wacrm/components/ui/label";
 import { Switch } from "@wacrm/components/ui/switch";
 import { Textarea } from "@wacrm/components/ui/textarea";
@@ -25,19 +27,24 @@ const MAX_LENGTH = 1024;
 interface AutoReplySettings {
   auto_reply_enabled: boolean;
   auto_reply_text: string;
+  /** The wait before it goes. Also the dashboard's "late" line, so it is saved even while off. */
+  reply_target_minutes: number;
 }
 
 /**
- * WACRM (docs/wacrm.md §6a): the fixed text sent back to a store that messages the WACRM number.
- * The switch and the text are saved together, by Save. The server decides when it is sent (once a
- * day per store, not while a person is talking to it, never after a Stop); this card only says so.
+ * WACRM (docs/wacrm.md §6a): the fixed text sent to a store that messages the WACRM number when
+ * nobody has replied to it within the wait. The switch, the wait and the text are saved together,
+ * by Save. The server decides when it is sent (after the wait, once a day per store, never after a
+ * person's reply or a Stop); this card only says so.
  */
 export function AutoReplyCard({ className }: { className?: string }) {
-  const { accountId, canEditSettings, profileLoading } = useAuth();
+  // `refreshProfile` re-reads /me, whose settings carry the wait too.
+  const { accountId, canEditSettings, profileLoading, refreshProfile } = useAuth();
   const t = useTranslations("Settings.inbox");
   const [saved, setSaved] = useState<AutoReplySettings | null>(null);
   const [enabled, setEnabled] = useState(false);
   const [text, setText] = useState("");
+  const [wait, setWait] = useState("");
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -52,10 +59,12 @@ export function AutoReplyCard({ className }: { className?: string }) {
       const loaded = {
         auto_reply_enabled: Boolean(data.auto_reply_enabled),
         auto_reply_text: data.auto_reply_text ?? "",
+        reply_target_minutes: data.reply_target_minutes,
       };
       setSaved(loaded);
       setEnabled(loaded.auto_reply_enabled);
       setText(loaded.auto_reply_text);
+      setWait(String(loaded.reply_target_minutes));
     });
     return () => {
       cancelled = true;
@@ -64,27 +73,38 @@ export function AutoReplyCard({ className }: { className?: string }) {
 
   const trimmed = text.trim();
   const needsText = enabled && trimmed === "";
+  const minutes = parseReplyTarget(wait);
+  const badWait = minutes === null;
   const dirty =
     saved !== null &&
-    (enabled !== saved.auto_reply_enabled || trimmed !== saved.auto_reply_text);
+    (enabled !== saved.auto_reply_enabled ||
+      trimmed !== saved.auto_reply_text ||
+      minutes !== saved.reply_target_minutes);
 
   async function handleSave() {
-    if (!accountId || !dirty || needsText) return;
+    if (!accountId || !dirty || needsText || minutes === null) return;
     setSaving(true);
     const { data, error } = await wacrmFetch<AutoReplySettings>("/settings", {
       method: "PUT",
-      body: { auto_reply_enabled: enabled, auto_reply_text: trimmed },
+      body: { auto_reply_enabled: enabled, auto_reply_text: trimmed, reply_target_minutes: minutes },
     });
     setSaving(false);
     if (error || !data) {
       toast.error(error?.code === "VALIDATION_ERROR" ? error.message : t("autoReplySaveFailed"));
       return;
     }
-    const next = { auto_reply_enabled: data.auto_reply_enabled, auto_reply_text: data.auto_reply_text };
+    const next = {
+      auto_reply_enabled: data.auto_reply_enabled,
+      auto_reply_text: data.auto_reply_text,
+      reply_target_minutes: data.reply_target_minutes,
+    };
+    const waitChanged = saved?.reply_target_minutes !== next.reply_target_minutes;
     setSaved(next);
     setEnabled(next.auto_reply_enabled);
     setText(next.auto_reply_text);
+    setWait(String(next.reply_target_minutes));
     toast.success(t("autoReplySaved"));
+    if (waitChanged) void refreshProfile();
   }
 
   const disabled = !canEditSettings || profileLoading || saved === null;
@@ -112,6 +132,28 @@ export function AutoReplyCard({ className }: { className?: string }) {
             disabled={disabled}
             aria-label={t("autoReplyToggle")}
           />
+        </div>
+
+        <div className="grid gap-2 sm:max-w-xs">
+          <Label htmlFor="auto-reply-wait" className="text-muted-foreground">
+            {t("waitLabel")}
+          </Label>
+          <Input
+            id="auto-reply-wait"
+            type="number"
+            inputMode="numeric"
+            min={REPLY_TARGET_MIN}
+            max={REPLY_TARGET_MAX}
+            step={1}
+            value={wait}
+            onChange={(e) => setWait(e.target.value)}
+            disabled={disabled}
+            aria-invalid={badWait}
+            aria-describedby="auto-reply-wait-hint"
+          />
+          <p id="auto-reply-wait-hint" className="text-xs text-muted-foreground">
+            {badWait ? t("waitInvalid") : t("waitHint")}
+          </p>
         </div>
 
         <div className="grid gap-2">
@@ -144,7 +186,7 @@ export function AutoReplyCard({ className }: { className?: string }) {
         </div>
 
         {canEditSettings && (
-          <Button onClick={handleSave} disabled={saving || !dirty || needsText}>
+          <Button onClick={handleSave} disabled={saving || !dirty || needsText || badWait}>
             {saving ? (
               <>
                 <Loader2 className="size-4 animate-spin" />
