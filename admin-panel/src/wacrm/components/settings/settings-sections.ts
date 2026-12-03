@@ -3,7 +3,6 @@ import {
   FileText,
   Inbox,
   LayoutGrid,
-  Tags,
   UsersRound,
   Zap,
   type LucideIcon,
@@ -20,13 +19,13 @@ import {
  * WACRM (docs/wacrm.md): Your profile, Login & security and Appearance are gone (the person is an
  * admin-panel login), and so are WhatsApp (the connection is the server's environment) and API keys
  * (there is no public API). Their old links land on the nearest section that remains.
+ * Fields & tags went too (client, 2026-12-03): WACRM has no tags or custom fields.
  */
 export const SETTINGS_SECTIONS = [
   'overview',
   'templates',
   'quick-replies',
   'inbox',
-  'fields',
   'deals',
   'members',
 ] as const;
@@ -48,7 +47,6 @@ export const SECTION_META: Record<SettingsSection, SectionMeta> = {
   templates: { id: 'templates', label: 'Templates', icon: FileText, group: 'workspace' },
   'quick-replies': { id: 'quick-replies', label: 'Quick replies', icon: Zap, group: 'workspace' },
   inbox: { id: 'inbox', label: 'Inbox', icon: Inbox, group: 'workspace' },
-  fields: { id: 'fields', label: 'Fields & tags', icon: Tags, group: 'workspace' },
   deals: { id: 'deals', label: 'Deals & currency', icon: Coins, group: 'workspace' },
   members: { id: 'members', label: 'Team members', icon: UsersRound, group: 'workspace' },
 };
@@ -63,13 +61,10 @@ function isSection(value: string | null): value is SettingsSection {
 }
 
 /**
- * Resolve a raw `?tab=` value to a section. Legacy tabs from the old
- * flat layout collapse onto their new home (Tags + Custom fields → the
- * merged "Fields & tags" section). Anything unknown falls back to the
- * Overview landing.
+ * Resolve a raw `?tab=` value to a section. Anything unknown, including the old Fields & tags links
+ * (`fields`, `tags`, `custom-fields`), falls back to the Overview landing.
  */
 export function resolveSection(raw: string | null): SettingsSection {
-  if (raw === 'tags' || raw === 'custom-fields') return 'fields';
   // WACRM: the browser-notifications switch moved from Your profile to Inbox.
   if (raw === 'profile') return 'inbox';
   if (isSection(raw)) return raw;

@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { wacrmFetch } from '@wacrm/data/client';
-import { Contact, CustomField, MessageTemplate } from '@wacrm/types';
+import { Contact, MessageTemplate } from '@wacrm/types';
 import { Button } from '@wacrm/components/ui/button';
 import { Input } from '@wacrm/components/ui/input';
 import {
@@ -17,7 +17,9 @@ import { useTranslations } from 'next-intl';
 import { extractTemplateVariables } from '@wacrm/lib/whatsapp/template-validators';
 import { frontendUrl } from '@/lib/frontend-url';
 
-type VariableType = 'static' | 'field' | 'custom_field';
+// WACRM: a value is typed in, or read from the store. The CRM's "Custom Field" source is gone
+// (client, 2026-12-03: no custom fields); the server still sends an old draft that used one.
+type VariableType = 'static' | 'field';
 
 interface VariableMapping {
   type: VariableType;
@@ -103,44 +105,18 @@ export function Step3Personalize({
   onBack,
 }: Step3Props) {
   const t = useTranslations('Broadcasts.wizard');
-  const [customFields, setCustomFields] = useState<CustomField[]>([]);
-  const [loadingFields, setLoadingFields] = useState(true);
   const [firstContact, setFirstContact] = useState<Contact | null>(null);
-  const [firstContactCustomValues, setFirstContactCustomValues] = useState<
-    Map<string, string>
-  >(new Map());
   const [loadingPreview, setLoadingPreview] = useState(true);
 
-  // Load user's custom fields + a representative contact for the
-  // live preview. Fall back to sample data if no contacts exist yet.
+  // A representative contact for the live preview. Fall back to sample
+  // data if no contacts exist yet.
   useEffect(() => {
     let cancelled = false;
     (async () => {
       // The newest store stands in for every recipient in the preview.
-      const [fieldsRes, contactRes] = await Promise.all([
-        wacrmFetch<CustomField[]>('/custom-fields'),
-        wacrmFetch<{ contacts: Contact[] }>('/contacts', { query: { pageSize: 1 } }),
-      ]);
+      const contactRes = await wacrmFetch<{ contacts: Contact[] }>('/contacts', { query: { pageSize: 1 } });
       if (cancelled) return;
-
-      setCustomFields(fieldsRes.data ?? []);
-      setLoadingFields(false);
-
-      const contact = contactRes.data?.contacts[0] ?? null;
-      setFirstContact(contact);
-
-      if (contact) {
-        const { data: customVals } = await wacrmFetch<
-          { custom_field_id: string; value?: string }[]
-        >(`/contacts/${contact.id}/custom-values`);
-        if (!cancelled) {
-          const map = new Map<string, string>();
-          for (const row of customVals ?? []) {
-            map.set(row.custom_field_id, row.value ?? '');
-          }
-          setFirstContactCustomValues(map);
-        }
-      }
+      setFirstContact(contactRes.data?.contacts[0] ?? null);
       setLoadingPreview(false);
     })();
     return () => {
@@ -153,7 +129,6 @@ export function Step3Personalize({
     () => ({
       static: t('personalize.typeStatic'),
       field: t('personalize.typeContact'),
-      custom_field: t('personalize.typeCustom'),
     }),
     [t],
   );
@@ -164,11 +139,6 @@ export function Step3Personalize({
       ),
     [t],
   );
-  const customFieldLabels = useMemo(
-    () => Object.fromEntries(customFields.map((f) => [f.id, f.field_name])),
-    [customFields],
-  );
-
   // Positional {{1}} or named {{customer_name}} placeholders.
   const placeholders = useMemo(
     () => extractTemplateVariables(template.body_text).map((k) => `{{${k}}}`),
@@ -204,7 +174,7 @@ export function Step3Personalize({
 
   /**
    * A placeholder is "unmapped" if the user hasn't picked either a
-   * static value or a field/custom-field source. Blocks Next until
+   * static value or a store detail. Blocks Next until
    * every placeholder has something — otherwise the broadcast would
    * ship with empty strings and confuse recipients.
    */
@@ -239,9 +209,6 @@ export function Step3Personalize({
       name: t('personalize.sampleName'),
       company: t('personalize.sampleCompany'),
     };
-    const customValues = firstContact
-      ? firstContactCustomValues
-      : new Map<string, string>();
 
     let text = template.body_text;
     for (const placeholder of placeholders) {
@@ -271,8 +238,6 @@ export function Step3Personalize({
             review_url: store?.google_review_url?.trim() || `${frontendUrl()}/${store?.phone ?? ''}/r`,
           };
           replacement = fieldMap[mapping.value] || placeholder;
-        } else if (mapping.type === 'custom_field' && mapping.value) {
-          replacement = customValues.get(mapping.value) || placeholder;
         }
       }
       text = text.replaceAll(placeholder, replacement);
@@ -284,7 +249,6 @@ export function Step3Personalize({
     variables,
     placeholders,
     firstContact,
-    firstContactCustomValues,
     t,
   ]);
 
@@ -334,7 +298,7 @@ export function Step3Personalize({
               />
             )}
           {headerMediaError && (
-            <p className="mt-1.5 text-xs text-amber-300">
+            <p className="mt-1.5 text-xs text-amber-600">
               {headerMediaError === 'missing'
                 ? t('personalize.mediaUrlRequired')
                 : t('personalize.mediaUrlInvalid')}
@@ -372,7 +336,7 @@ export function Step3Personalize({
                       {t('personalize.type')}
                     </label>
                     {/* `items` gives the trigger each value's label: without it Base UI shows the
-                        raw value ("field", "custom_field"). */}
+                        raw value ("field"). */}
                     <Select
                       value={mapping.type}
                       items={typeLabels}
@@ -386,9 +350,6 @@ export function Step3Personalize({
                       <SelectContent className="border-border bg-popover">
                         <SelectItem value="static">{t('personalize.typeStatic')}</SelectItem>
                         <SelectItem value="field">{t('personalize.typeContact')}</SelectItem>
-                        <SelectItem value="custom_field">
-                          {t('personalize.typeCustom')}
-                        </SelectItem>
                       </SelectContent>
                     </Select>
                   </div>
@@ -397,9 +358,7 @@ export function Step3Personalize({
                     <label className="mb-1.5 block text-xs font-medium text-muted-foreground">
                       {mapping.type === 'static'
                         ? t('personalize.staticValue')
-                        : mapping.type === 'field'
-                          ? t('personalize.contactField')
-                          : t('personalize.customField')}
+                        : t('personalize.contactField')}
                     </label>
                     {mapping.type === 'static' ? (
                       <Input
@@ -410,7 +369,7 @@ export function Step3Personalize({
                         placeholder={t('personalize.enterValue')}
                         className="border-border bg-muted text-foreground placeholder:text-muted-foreground"
                       />
-                    ) : mapping.type === 'field' ? (
+                    ) : (
                       // null, not undefined, while nothing is chosen: a Select that starts at
                       // undefined is uncontrolled, and turning controlled on the first pick made
                       // Base UI log an error (the dev overlay's "1 Issue" on choosing "phone").
@@ -428,33 +387,6 @@ export function Step3Personalize({
                           {storeDetailFields.map((field) => (
                             <SelectItem key={field.value} value={field.value}>
                               {t(`personalize.fieldMap.${field.labelKey}`)}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    ) : (
-                      <Select
-                        value={mapping.value || null}
-                        items={customFieldLabels}
-                        onValueChange={(val) =>
-                          updateVariable(key, { value: val || '' })
-                        }
-                      >
-                        <SelectTrigger className="w-full border-border bg-muted text-foreground">
-                          <SelectValue
-                            placeholder={
-                              loadingFields
-                                ? t('personalize.loadingFields')
-                                : customFields.length === 0
-                                  ? t('personalize.noCustomFields')
-                                  : t('personalize.selectCustomField')
-                            }
-                          />
-                        </SelectTrigger>
-                        <SelectContent className="border-border bg-popover">
-                          {customFields.map((f) => (
-                            <SelectItem key={f.id} value={f.id}>
-                              {f.field_name}
                             </SelectItem>
                           ))}
                         </SelectContent>
@@ -489,7 +421,7 @@ export function Step3Personalize({
       </div>
 
       {unmappedKeys.length > 0 && (
-        <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
+        <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-600">
           {t.rich('personalize.unmappedWarning', {
             keys: unmappedKeys.join(', '),
             mono: (chunks) => <span className="font-mono font-semibold">{chunks}</span>,

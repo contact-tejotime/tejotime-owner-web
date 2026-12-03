@@ -200,7 +200,12 @@ observability/     health.ts (/healthz liveness, /readyz db-readiness)
   - **Owner-only**, like WhatsApp Messaging: `requireOwner` on the whole router, and a 403 from
     `proxy.ts` for the pages.
   - **Its contacts are the stores**, read-only: the super owner's name, the store's name, its WhatsApp
-    number. Demo stores never appear. Tags, notes and custom values about a store are WACRM's own.
+    number. Demo stores never appear. Notes about a store are WACRM's own.
+  - **No tags or custom fields on any screen** (client, 2026-12-03). The API and tables keep them so
+    drafts saved earlier still send ([docs/wacrm.md](docs/wacrm.md) §4a).
+  - **A contact's name never ends in " Owner"** (2026-12-03). Create store names the owner login
+    "<store> Owner", so `storeContactName` (`contacts.service.ts`) drops that word, and the dashboard's
+    SQL `CONTACT_NAME` applies the same rule. Change the two together.
   - **Broadcasts** are `whatsapp_batch` rows with `source='wacrm'`, sent by WhatsApp Messaging's
     background sender with the same exclusions. WhatsApp Messaging's Failed list and retry cover
     `source='messaging'` only.

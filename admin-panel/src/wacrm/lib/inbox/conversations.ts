@@ -25,7 +25,7 @@ export function normalizeConversation(raw: RawConversation): Conversation {
 
   const { contact_tags, ...contact } = rawContact;
   // Already flat (WACRM's API): keep the contact's own tags. Overwriting
-  // them with an empty list would silently break the Inbox tag filter.
+  // them with an empty list would lose data the API sent.
   if (contact_tags === undefined) return { ...raw, contact } as Conversation;
   return {
     ...raw,
@@ -45,26 +45,19 @@ export function normalizeConversations(
 }
 
 export interface ContactFilters {
-  /** Tag ids; a conversation matches if its contact has ANY of them (OR). */
-  tagIds: string[];
   /** Exact company match, or null for no company filter. */
   company: string | null;
 }
 
 /**
  * Whether a conversation passes the contact-based Inbox filters (issue #272).
- * Empty `tagIds` and null `company` are no-ops, so the default (no filters)
- * always matches. Tags use OR logic, consistent with Broadcast audiences.
+ * A null `company` is a no-op, so the default (no filters) always matches.
+ * WACRM: the CRM's tag filter is gone (client, 2026-12-03: no tags).
  */
 export function matchesContactFilters(
   conversation: Conversation,
-  { tagIds, company }: ContactFilters,
+  { company }: ContactFilters,
 ): boolean {
-  if (tagIds.length > 0) {
-    const contactTagIds = conversation.contact?.tags ?? [];
-    if (!contactTagIds.some((t) => tagIds.includes(t.id))) return false;
-  }
-
   if (company !== null && conversation.contact?.company?.trim() !== company) {
     return false;
   }
