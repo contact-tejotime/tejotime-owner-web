@@ -209,6 +209,10 @@ observability/     health.ts (/healthz liveness, /readyz db-readiness)
   - **Broadcasts** are `whatsapp_batch` rows with `source='wacrm'`, sent by WhatsApp Messaging's
     background sender with the same exclusions. WhatsApp Messaging's Failed list and retry cover
     `source='messaging'` only.
+  - **A broadcast's cost** is Meta's charge in **US dollars plus 18% GST** (2026-12-03): an estimate
+    on the Send step, and on **delivered** messages only in the history. The rates, by country and
+    template category, live only in `backend/src/config/whatsapp-pricing.ts`. They are partner-quoted,
+    not read from Meta's own card, so check and correct them there ([docs/wacrm.md](docs/wacrm.md) §8).
   - **Responses** keep the CRM's snake_case row shapes (§16's one exception). Live updates are polled
     (`GET /events`), not Socket.IO.
 - Webhooks: `/webhooks/payments`, `/webhooks/sms` (both inert), and `/webhooks/whatsapp`.

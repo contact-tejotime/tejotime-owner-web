@@ -244,10 +244,14 @@ export function Sidebar({
         )}
       </nav>
 
-      <button type="button" className="logout-btn" onClick={logout} disabled={loggingOut} aria-busy={loggingOut || undefined}>
-        {loggingOut ? <Spinner /> : <Icon name="logOut" size={NAV_ICON} className="nav-ic" />}
-        {loggingOut ? t.nav.loggingOut : t.nav.logout}
-      </button>
+      {/* Sticky so Logout is always on screen: with hundreds of stores it used to sit after the
+          last one, and logging out meant scrolling the whole list (client, 2026-12-03). */}
+      <div className="side-foot">
+        <button type="button" className="logout-btn" onClick={logout} disabled={loggingOut} aria-busy={loggingOut || undefined}>
+          {loggingOut ? <Spinner /> : <Icon name="logOut" size={NAV_ICON} className="nav-ic" />}
+          {loggingOut ? t.nav.loggingOut : t.nav.logout}
+        </button>
+      </div>
     </aside>
   );
 }

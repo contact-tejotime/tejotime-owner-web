@@ -4,6 +4,7 @@ import { exec, many, one, transaction } from '../../db/pool';
 import { AppError, Errors } from '../../domain/errors';
 import { marketingSendingReady, uploadWhatsAppMedia } from '../../integrations/whatsapp';
 import { plainErrorReason } from '../../lib/whatsapp-errors';
+import { costCategory, costOfCounts, costOfPhones, marketCaseSql, marketFor } from '../../lib/whatsapp-cost';
 import { storePageUrl } from '../../lib/whatsapp-marketing-render';
 import { buildSendComponents, extractTemplateVariables, isMediaHeaderKind } from '../../lib/wacrm-templates';
 import {
@@ -132,15 +133,32 @@ export interface AudienceStore {
  * also every store the audience matches WITHOUT its `contactIds`, so the list can show the
  * stores left unticked. Each is judged with all of them, so a "duplicate" is the same store the
  * send would leave out when everything is ticked.
+ *
+ * With `templateId`, also what Meta would charge if every message were delivered (the Send step's
+ * cost, docs/wacrm.md §8): by each store's country and the template's category, plus GST. In test
+ * mode every message goes to WHATSAPP_TEST_TO, so that number's country is the one priced. A
+ * template that is gone is no cost, not an error: the estimate is only a guide.
  */
-export async function previewAudience(cfg: AudienceConfig, opts: { withStores?: boolean } = {}) {
+export async function previewAudience(cfg: AudienceConfig, opts: { withStores?: boolean; templateId?: string } = {}) {
   const { rows, truncated } = await audienceRows(cfg);
   const items = judge(rows);
+  const recipients = items.filter((i) => !i.exclusion);
+  const template = opts.templateId
+    ? await one<{ category: string }>('select category from wacrm_template where id = $1', [opts.templateId])
+    : null;
+  const testTo = serverTestTo();
   const preview = {
-    count: items.filter((i) => !i.exclusion).length,
+    count: recipients.length,
     matched: rows.length,
     excluded: countExclusions(items),
     truncated,
+    ...(opts.templateId
+      ? {
+          cost: template
+            ? costOfPhones(costCategory(template.category), recipients.map((r) => testTo ?? r.phone ?? ''), 'estimate')
+            : null,
+        }
+      : {}),
   };
   if (!opts.withStores) return preview;
   const listed = cfg.contactIds ? judge((await audienceRows({ ...cfg, contactIds: undefined })).rows) : items;
@@ -330,7 +348,14 @@ interface BroadcastRow {
   template_name: string;
   template_language: string | null;
   template_variables: Record<string, VariableMapping> | null;
-  filters_used: { audience?: AudienceConfig; headerMediaUrl?: string; excluded?: Record<string, number>; matched?: number } | null;
+  filters_used: {
+    audience?: AudienceConfig;
+    headerMediaUrl?: string;
+    excluded?: Record<string, number>;
+    matched?: number;
+    /** The template's category when it was sent (what Meta priced it as); older sends lack it. */
+    category?: string;
+  } | null;
   header_media_key: string | null;
   scheduled_at: Date | null;
   status: BatchStatus;
@@ -345,6 +370,10 @@ interface BroadcastRow {
   replied: string;
   failed: string;
   skipped: string;
+  /** The template's category now, for a broadcast sent before `filters_used.category` was kept. */
+  template_category: string | null;
+  /** Delivered messages by Meta market id ('' = a country with no rate). */
+  delivered_by_market: Record<string, number> | null;
 }
 
 /** Counts are a funnel, like the CRM's: a read message was also delivered and sent. */
@@ -358,12 +387,36 @@ const BROADCAST_SELECT = `
          count(m.id) filter (where m.status in ('read', 'replied')) as read,
          count(m.id) filter (where m.status = 'replied') as replied,
          count(m.id) filter (where m.status = 'failed') as failed,
-         count(m.id) filter (where m.status in ('skipped', 'cancelled')) as skipped
+         count(m.id) filter (where m.status in ('skipped', 'cancelled')) as skipped,
+         t.category as template_category,
+         -- Meta charges per delivered message, by the number's country: the history's cost.
+         (select coalesce(jsonb_object_agg(x.market, x.n), '{}'::jsonb)
+            from (select ${marketCaseSql('d')} as market, count(*)::int as n
+                    from whatsapp_message d
+                   where d.batch_id = b.id and d.status in ('delivered', 'read', 'replied')
+                   group by 1) x) as delivered_by_market
     from whatsapp_batch b
     left join admins a on a.id = b.created_by
+    left join wacrm_template t on t.id = b.template_id
     left join whatsapp_message m on m.batch_id = b.id`;
 
-/** The CRM's Broadcast, plus what WACRM adds (pending/skipped counts, exclusions, test mode). */
+/**
+ * What Meta has charged for a broadcast so far: its DELIVERED messages, by country, at the
+ * category it was sent as, plus GST. None for a draft. A test-mode broadcast went to the test
+ * number, so all of it is priced at that number's country.
+ */
+function broadcastCost(r: BroadcastRow) {
+  if (r.status === 'draft' || r.status === 'scheduled') return null;
+  const category = costCategory(r.filters_used?.category ?? r.template_category);
+  const byMarket = r.delivered_by_market ?? {};
+  if (r.test_to) {
+    const delivered = Object.values(byMarket).reduce((sum, v) => sum + (Number(v) || 0), 0);
+    return costOfCounts(category, { [marketFor(r.test_to)?.id ?? '']: delivered }, 'delivered');
+  }
+  return costOfCounts(category, byMarket, 'delivered');
+}
+
+/** The CRM's Broadcast, plus what WACRM adds (pending/skipped counts, exclusions, test mode, cost). */
 function broadcastDto(r: BroadcastRow) {
   const n = (v: string) => Number(v) || 0;
   const failed = n(r.failed);
@@ -391,6 +444,8 @@ function broadcastDto(r: BroadcastRow) {
     /** Stores the audience matched but the send left out, by reason (set when it was sent). */
     excluded: r.filters_used?.excluded ?? null,
     test_mode: Boolean(r.test_to),
+    /** Meta's charge for the messages delivered so far, in US dollars with GST (null for a draft). */
+    cost: broadcastCost(r),
     /** Why a sending broadcast is not moving, as in WhatsApp Messaging's History. */
     waiting:
       r.status !== 'sending'
@@ -408,7 +463,7 @@ function broadcastDto(r: BroadcastRow) {
 export type BroadcastDto = ReturnType<typeof broadcastDto>;
 
 async function broadcastRow(id: string): Promise<BroadcastRow> {
-  const row = await one<BroadcastRow>(`${BROADCAST_SELECT} where b.id = $1 and b.source = 'wacrm' group by b.id, a.name`, [id]);
+  const row = await one<BroadcastRow>(`${BROADCAST_SELECT} where b.id = $1 and b.source = 'wacrm' group by b.id, a.name, t.category`, [id]);
   if (!row) throw Errors.notFound('Broadcast not found');
   return row;
 }
@@ -419,7 +474,7 @@ export async function getBroadcast(id: string) {
 
 export async function listBroadcasts() {
   const rows = await many<BroadcastRow>(
-    `${BROADCAST_SELECT} where b.source = 'wacrm' group by b.id, a.name order by b.created_at desc limit 500`,
+    `${BROADCAST_SELECT} where b.source = 'wacrm' group by b.id, a.name, t.category order by b.created_at desc limit 500`,
   );
   return { broadcasts: rows.map(broadcastDto) };
 }
@@ -513,7 +568,8 @@ async function prepareSend(template: TemplateRow, input: Pick<BroadcastInput, 'a
   return {
     messages,
     headerKey: header.key,
-    filtersUsed: { audience: input.audience, matched, excluded: countExclusions(items) },
+    // The category is kept because Meta prices a message by it, and a template's can change later.
+    filtersUsed: { audience: input.audience, matched, excluded: countExclusions(items), category: template.category },
   };
 }
 
