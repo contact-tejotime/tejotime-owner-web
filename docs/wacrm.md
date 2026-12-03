@@ -21,10 +21,11 @@ app are not involved, so the three-surface rule (CLAUDE.md §11.1) does not appl
 | Topic | Decision |
 |---|---|
 | Phases | **Phase 1:** Dashboard, Inbox, Notifications, Contacts, Pipelines, Broadcasts, Settings. **Phase 2:** Automations + Flows. **Phase 3:** AI Agents. Each phase ships and is tested on its own. |
-| UI | The CRM's screens and behaviour stay as they were. The UI is called **WACRM** and opens full screen, with its own sidebar and dark theme plus "Back to admin". The admin sidebar shows **WACRM** right under WhatsApp Messaging, for owners only. |
-| Contacts | **The stores, read-only.** No adding, importing, editing or deleting. Tags, notes and custom-field values *about* a store are still allowed. |
+| UI | The CRM's screens and behaviour stay as they were. The UI is called **WACRM** and opens full screen, with its own sidebar and "Back to admin". It opens in **light mode** (client, 2026-12-03, §11.1); the CRM opened in dark, and the header's moon/sun button still switches. The admin sidebar shows **WACRM** right under WhatsApp Messaging, for owners only. |
+| Contacts | **The stores, read-only.** No adding, importing, editing or deleting. Notes *about* a store are still allowed. |
+| Tags and custom fields | **Gone from every screen** (client, 2026-12-03, §4a). The API keeps them, so drafts saved earlier still send. |
 | Templates | The CRM's **Meta-synced** template manager stays: sync, create, edit, delete. It needs `WHATSAPP_WABA_ID`. WhatsApp Messaging keeps its own templates in code. |
-| Settings | **Removed:** WhatsApp credentials (they are env), Your profile, Login & security, Appearance, API keys. **Kept:** Overview, Templates, Quick replies, Inbox, Fields & tags, Deals & currency, and Team members (a read-only list of the owner admins). |
+| Settings | **Removed:** WhatsApp credentials (they are env), Your profile, Login & security, Appearance, API keys. **Kept:** Overview, Templates, Quick replies, Inbox, Deals & currency, and Team members (a read-only list of the owner admins). Fields & tags was removed on 2026-12-03. |
 | Dashboard | Until the first conversation, it shows a **"Get set up" checklist with two steps**: WhatsApp sending is set up, and a template is approved. The CRM's "Connect WhatsApp" became that read-only check, "Add contacts" is gone (contacts are the stores), and "Add another owner" was removed on 2026-12-02. |
 | Opted-out stores | **The Inbox may message them.** Broadcasts still skip them, using WhatsApp Messaging's exclusion rules. |
 | Access | Owner admins only. The API refuses everyone else (`requireOwner`), the proxy answers 403, and the sidebar hides the link. |
@@ -100,21 +101,64 @@ is read:
 
 | CRM field | From |
 |---|---|
-| name | the super owner's `app_user.name` (the store's name when it has none) |
+| name | the super owner's `app_user.name` **without a trailing " Owner"**; the store's name when that leaves nothing |
 | company | `business.name` |
 | phone | `'+' + coalesce(nullif(whatsapp_phone,''), phone_full)` |
 | email | the super owner's `app_user.email` |
 | `store` (WACRM only) | slug, city, area, category, active, the WhatsApp number, and the opted-out / invalid / interested flags |
 
+- **The name has no " Owner"** (client, 2026-12-03). Create store saves the main owner's login as
+  "<store> Owner", and nothing edits it, so every screen read "Sharp Cut Owner".
+  - **The rule:** only a trailing word "Owner" goes, in any case. "Ravi Owner Kumar" and "Shopowner"
+    stay as they are, and a name that is only "Owner" becomes the store's name.
+  - **Where it lives:** `storeContactName` in `contacts.service.ts` names every contact the API
+    returns: the inbox list and chat header, the contact sidebar and detail sheet, broadcast
+    recipients and `{{name}}` values, deals, and new assignment notifications. The dashboard and its
+    activity feed name stores in SQL, with the same rule as `CONTACT_NAME` in `dashboard.service.ts`.
+    Change the two together.
+  - **The store's name underneath** (`company`) is shown only when it differs from the name, in the
+    contact sidebar, the detail sheet and the broadcast recipients table. Otherwise it would repeat
+    the name.
+  - **Not rewritten:** an assignment notification stores its text when it is made, so one from
+    before the change still says "… Owner".
 - **Demo stores** (`domain/demo-stores.ts`) are never contacts: every route that takes a contact
   id answers 404 for one.
 - **Search** matches the owner's name, the store's name, the email, and the number's digits.
 - **No contact routes write.** `POST /contacts` does not exist.
 - **Screens:**
-  - The Contacts list shows the stores, with no Add, Import, Edit or Delete.
+  - The Contacts list shows the stores, with no Add, Import, Edit or Delete. Its columns are
+    **Name, Phone, Visit store, Created** (client, 2026-12-03):
+    - **Name** is the store's name (`company`). The contact's `name` stands in only for a store with
+      no name.
+    - **Visit store** is an icon that opens the store's public page, `<NEXT_PUBLIC_FRONTEND_URL>/<phone_full>`,
+      in a new tab. A production build without that variable shows no link.
+    - **Email, Company and Tags** are gone from the list.
+    - **Search** is the only filter. The tag filter and the Custom fields button went on 2026-12-03 (§4a).
   - The detail sheet's Details tab is read-only, with an "Open the store" link to
     `/stores/<id>`.
-  - Tags, Notes, Custom and Deals still work.
+  - The detail sheet's other tabs are **Notes and Deals**. Tags and Custom went on 2026-12-03 (§4a).
+
+## 4a. No tags or custom fields (client, 2026-12-03)
+
+The client removed tags and custom fields from every WACRM screen:
+
+| Where | What went |
+|---|---|
+| Settings | the **Fields & tags** section, and its Overview tile. An old `?tab=fields`, `tags` or `custom-fields` link opens the Overview. |
+| Contacts | the **Filter by tags** button and the **Custom fields** button |
+| Contact detail sheet | the **Tags** and **Custom** tabs |
+| Inbox | the **Tags** section of the contact sidebar, and the **Tags** filter above the conversation list (the Company filter stays) |
+| Broadcast wizard, Audience | the **audience types** (All Contacts / Filter by Tags / Custom Field), the step's "Select Audience" heading, and **Exclude Tags**. The step is now the store tick list and the estimate. It always sends `type: 'all'`, with `contactIds` when some stores are unticked. |
+| Broadcast wizard, Personalize | the **Custom Field** source. A variable is a Static Value or a Store Detail. |
+
+- **Deleted files:** `fields-and-tags-panel.tsx`, `tag-manager.tsx`, `custom-fields-settings.tsx`,
+  `custom-fields-manager.tsx`, `lib/contacts/tag-api.ts`, `lib/contacts/custom-value-writes.ts`, and
+  the tag loader in `account-catalog.ts`. Their strings left `messages/en.json`.
+- **The API is unchanged.** Tags, custom fields and custom values still have their routes and
+  tables, and the broadcast API still accepts the `tags` and `custom_field` audiences, excluded tags
+  and the `custom_field` variable source. So a draft saved before the change still sends as it was
+  saved. Nothing in the panel calls those routes any more, and
+  `backend/scripts/smoke-wacrm.mjs` still checks them.
 
 ## 5. Inbox
 
@@ -211,10 +255,10 @@ second), with all of its rules: the test number, opt-outs, and forward-only stat
 matched by the existing webhook code.
 
 **The wizard** keeps its four steps (template, audience, personalize, send):
-- **Audience:** All, By tags, or By custom field, with optional excluded tags. The CSV audience is
-  gone.
-- **Choosing stores under "All Contacts"** (client, 2026-12-03): the step lists every store of the
-  audience, by name, with its WhatsApp number and city, and a tick box. All are ticked to begin with.
+- **Audience:** every store, or the ones ticked. The CSV audience is gone, and so are the CRM's tag
+  and custom-field audiences and Exclude Tags (client, 2026-12-03, §4a).
+- **Choosing stores** (client, 2026-12-03): the step lists every store, by name, with its WhatsApp
+  number and city, and a tick box. All are ticked to begin with.
   - **Select all / Deselect all** act on the stores shown: all of them, or the ones the search box
     (name, number, city or area) matches.
   - **A store that can't be messaged** (opted out, invalid number, not in a WhatsApp country,
@@ -228,17 +272,17 @@ matched by the existing webhook code.
   - **The list** is `POST /broadcasts/audience` with `withStores: true`. It answers `stores`
     (`id, name, phone, city, area, exclusion`) for the audience **without** its `contactIds`, so
     unticked stores are listed too. Each store is judged with all of them, so "duplicate" marks the
-    store a full send would leave out. The step asks for it only when the excluded tags change, not
-    on every tick. The estimate is re-counted on every tick.
-  - **Only under "All Contacts" for now.** The server accepts `contactIds` with any audience type, so
-    the same list could be added under tags or a custom field later.
+    store a full send would leave out. The step asks for it once, not on every tick. The estimate is
+    re-counted on every tick.
+  - **The server accepts `contactIds` with any audience type**, including the old tag and
+    custom-field ones a draft may still hold.
 - **The estimate** (`POST /broadcasts/audience`) is worked out on the server, after WhatsApp
   Messaging's exclusions: opted out, invalid, outside the WhatsApp countries, duplicate number,
   demo. It says how many were left out and why.
 - **Header media:**
   - a template's own uploaded file (`/api/wacrm/media/…`) or an http(s) link;
   - left blank, the template's stored file is used.
-- **Personalize: where each `{{n}}` comes from** (2026-12-03). A variable takes one of three
+- **Personalize: where each `{{n}}` comes from** (2026-12-03). A variable takes one of two
   sources:
   - **Static value:** the same text for every store.
   - **Store Details** (`type: 'field'`): read from each store's own record when the broadcast is
@@ -267,11 +311,11 @@ matched by the existing webhook code.
         with no email, and nothing edits it later (the Team screen refuses the main owner), so they
         could only send a placeholder or a blank.
       - **Old drafts:** the keys are still accepted (`LEGACY_DETAIL_FIELDS`), so a draft saved with
-        one still sends. An empty owner email then sends the store's name instead of a blank.
-  - **Custom field:** the value typed for that store on its contact card. A custom field is only a
-    label made in Settings → Fields & tags. It is **not** read from the database, and it stays empty
-    for a store until someone types it, so use it only for what the store record doesn't hold (lead
-    source, follow-up date…).
+        one still sends. An empty owner email then sends the store's name instead of a blank, and
+        Owner name sends the contact's name, which no longer ends in " Owner" (§4).
+  - **Custom field** was the third source until 2026-12-03 (§4a). The server still fills one in for a
+    draft saved with it: the value typed for that store on its contact card, which the panel can no
+    longer show or edit.
 - **The Personalize dropdowns** pass `null`, not `undefined`, while nothing is chosen, and give Base UI
   each value's label (`items`). A Select that started at `undefined` turned controlled on the first
   pick and logged a Base UI error (the dev overlay's "1 Issue" on choosing "phone"). Without `items`
@@ -357,6 +401,20 @@ The CRM used Supabase Realtime. WACRM **polls**:
     no single root layout.
 - **Messages:** the CRM's `next-intl` messages live in `src/wacrm/messages/en.json`. The admin panel's
   own strings stay in `src/i18n/en.json`.
+- **Light by default** (client, 2026-12-03):
+  - `DEFAULT_MODE` in `src/wacrm/lib/themes.ts` is `"light"`. The layout renders it, and the boot
+    script replaces it with a saved choice before first paint.
+  - The saved choice moved to a new key, `wacrm.mode.v2`, so every browser starts in light once,
+    even one that clicked the toggle while dark was the default. A choice made from then on is kept.
+  - The browser bar colour (`viewport.themeColor`) is the light background.
+  - The CRM's coloured text was tuned for dark: `-200`/`-300`/`-400` shades that vanish on white.
+    Badges, warnings, errors and status chips now use `-500`/`-600`, which read on both. The read
+    ticks inside an outgoing bubble keep theirs, because the bubble is the accent colour in both modes.
+  - **Trap:** Tailwind's `dark:` variant in `wacrm.css` is the shadcn default,
+    `&:is(.dark *)`, and nothing ever sets a `.dark` class. So every `dark:` utility in WACRM
+    (the UI kit's inputs and buttons, the settings chips) has never applied, in either mode. Light
+    mode is what those classes were written for, so it is right as it is. Keying the variant on
+    `[data-mode="dark"]` would change how dark mode looks, so test that before doing it.
 
 ### 11.2 Access, routing and the proxy
 
@@ -414,8 +472,8 @@ stay unchanged. This is a deliberate exception to TejoTime's camelCase DTOs, and
 | Live updates | `GET /events?since`, `POST /presence`; `GET /presence` | wacrmPoll; wacrmRead |
 | Dashboard | `GET /dashboard?days&tz` (days 1, 7, 30, 90), `GET /dashboard/activity` | wacrmRead |
 | Contacts | `GET /contacts?search&tagIds&page&pageSize`, `GET /contacts/:id` | wacrmRead |
-| About a store | `GET\|POST\|DELETE /contacts/:id/tags`, `GET\|PUT /contacts/:id/custom-values`, `GET\|POST /contacts/:id/notes`, `DELETE /notes/:id` | wacrmRead / wacrmWrite |
-| Catalogues | `GET\|POST /tags`, `PUT\|DELETE /tags/:id`; the same for `/custom-fields`; `GET\|POST /quick-replies`, `PATCH\|DELETE /quick-replies/:id` | wacrmRead / wacrmWrite |
+| About a store | `GET\|POST\|DELETE /contacts/:id/tags`, `GET\|PUT /contacts/:id/custom-values` (no screen since 2026-12-03, §4a), `GET\|POST /contacts/:id/notes`, `DELETE /notes/:id` | wacrmRead / wacrmWrite |
+| Catalogues | `GET\|POST /tags`, `PUT\|DELETE /tags/:id`; the same for `/custom-fields` (both with no screen since 2026-12-03, §4a); `GET\|POST /quick-replies`, `PATCH\|DELETE /quick-replies/:id` | wacrmRead / wacrmWrite |
 | Inbox | `GET /conversations?contactId`, `POST /conversations` (find or create for a store), `GET\|PATCH /conversations/:id`, `POST /conversations/:id/read`, `GET /conversations/:id/messages?before`, `GET /conversations/:id/reactions` | wacrmRead / wacrmWrite |
 | Sending | `POST /send` (text, media, template, interactive), `POST /react` | wacrmSend (60/min) |
 | Notifications | `GET /notifications`, `POST /notifications/read` | wacrmRead / wacrmWrite |
@@ -461,8 +519,8 @@ id are set.
 
 | What | How to run | Proves |
 |---|---|---|
-| Unit (vitest + supertest), 7 files, 137 tests | `cd backend && npm test`: `wacrm-routes`, `wacrm-broadcast`, `wacrm-libs`, `wacrm-template-*` (3), `whatsapp-wacrm-client` | The owner-only matrix over every route; validation; demo stores 404; protected templates; audience rules; the ported pure helpers with their upstream cases; the WhatsApp client additions |
-| `backend/scripts/smoke-wacrm.mjs` (98 checks) | Running API + migrated throwaway DB (header of the script) | The end to end: 401/403, contacts = stores, tags/notes/values, signed inbound (replay, stranger, customer sender), `?contactId`, `/events`, reply + forward-only statuses + plain failure reasons, reactions, owner-only photo, assignment notification, template sync + locks, broadcast exclusions / send / idempotency / failure / retry / funnel / draft → send / no delete / the store tick list (`withStores`, `contactIds`, nothing ticked = nobody), pipeline + dashboard + activity |
+| Unit (vitest + supertest), 7 files, 138 tests | `cd backend && npm test`: `wacrm-routes`, `wacrm-broadcast`, `wacrm-libs`, `wacrm-template-*` (3), `whatsapp-wacrm-client` | The owner-only matrix over every route; validation; demo stores 404; protected templates; audience rules; the ported pure helpers with their upstream cases; the WhatsApp client additions |
+| `backend/scripts/smoke-wacrm.mjs` (102 checks) | Running API + migrated throwaway DB (header of the script) | The end to end: 401/403, contacts = stores (named without " Owner" on /contacts, the dashboard, the activity feed and notifications), tags/notes/values, signed inbound (replay, stranger, customer sender), `?contactId`, `/events`, reply + forward-only statuses + plain failure reasons, reactions, owner-only photo, assignment notification, template sync + locks, broadcast exclusions / send / idempotency / failure / retry / funnel / draft → send / no delete / the store tick list (`withStores`, `contactIds`, nothing ticked = nobody), pipeline + dashboard + activity |
 | `backend/scripts/smoke-wacrm-webhook-db.ts` (38 checks) | `DATABASE_URL=<throwaway> npx tsx scripts/smoke-wacrm-webhook-db.ts` | The real webhook SQL of all three consumers together: attribution, the buffer, reopening, media kinds, template events, and that WhatsApp Messaging still records the same reply |
 | `npm run test:wacrm-events` (17) | Repo root | The poller's de-duplication |
 | `npm run check:wacrm` | Repo root | No Supabase, no stray `/api/` fetch, no un-prefixed link |
@@ -490,7 +548,7 @@ refusals, the error shape, and CSS isolation. Clicking through every screen is s
 What to check:
 - the inbox (filters, reply, attachments, voice note, quick reply, template, reaction, assign);
 - notifications;
-- contacts (read-only), tags, notes and custom values;
+- contacts (read-only) and notes;
 - pipelines (drag a deal);
 - broadcasts (draft, send, stop, retry);
 - templates (sync, lock);

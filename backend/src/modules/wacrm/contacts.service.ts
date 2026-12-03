@@ -8,7 +8,8 @@ import { WACRM_ACCOUNT_ID } from './session.service';
  * WACRM contacts ARE TejoTime's stores (docs/wacrm.md, client 2026-12-02). Nothing here writes: a
  * contact is built when read from the store and its main owner's login.
  *
- *   name      the super owner's app_user.name (the store's name when it has none)
+ *   name      the super owner's app_user.name without its " Owner" ending (see storeContactName),
+ *             the store's name when that leaves nothing
  *   company   business.name
  *   phone     the store's WhatsApp number: whatsapp_phone, else phone_full
  *   email     the super owner's app_user.email
@@ -55,6 +56,19 @@ export interface ContactRow {
   owner_email: string | null;
 }
 
+/**
+ * The name a store goes by everywhere in WACRM (inbox, chat header, broadcasts, dashboard,
+ * notifications). Create store saves the main owner's login as "<store> Owner" and nothing edits it,
+ * so the raw name read "Sharp Cut Owner" on every screen (client 2026-12-03: drop the "Owner").
+ * Only a trailing " Owner" word goes: "Owner Studio" and "Ravi Owner Kumar" stay as they are, and a
+ * name that is nothing but "Owner" falls back to the store's name. dashboard.service.ts CONTACT_NAME
+ * is the same rule in SQL; change the two together.
+ */
+export function storeContactName(ownerName: string | null | undefined, storeName: string | null | undefined): string {
+  const name = (ownerName ?? '').replace(/\s*\bowner\s*$/i, '').trim();
+  return name || storeName?.trim() || '';
+}
+
 /** The CRM's Contact, plus `store` (what WACRM shows about the store, read-only). */
 export function contactDto(r: ContactRow, tags?: ReturnType<typeof tagDto>[]) {
   const digits = (r.wa_number ?? '').replace(/\D/g, '');
@@ -67,7 +81,7 @@ export function contactDto(r: ContactRow, tags?: ReturnType<typeof tagDto>[]) {
     wa_user_id: null,
     wa_parent_user_id: null,
     wa_username: null,
-    name: r.owner_name?.trim() || r.company || '',
+    name: storeContactName(r.owner_name, r.company),
     email: r.owner_email ?? undefined,
     company: r.company ?? undefined,
     avatar_url: r.logo_url ?? undefined,

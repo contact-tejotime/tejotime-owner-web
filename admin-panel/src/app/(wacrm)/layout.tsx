@@ -29,9 +29,11 @@ export const metadata: Metadata = {
   formatDetection: { email: false, address: false, telephone: false },
 };
 
+// WACRM opens in light mode (lib/themes.ts DEFAULT_MODE), so the browser's bar matches the light
+// background (wacrm.css, html[data-mode="light"] --background).
 export const viewport: Viewport = {
-  themeColor: "#020617",
-  colorScheme: "dark light",
+  themeColor: "#fbfcfd",
+  colorScheme: "light dark",
 };
 
 // The CRM's boot script, unchanged: puts the saved accent and light/dark mode on <html> before

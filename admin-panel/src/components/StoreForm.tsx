@@ -815,6 +815,13 @@ export default function StoreForm({
         // Land the admin straight on the new store's settings rather than leaving them on the
         // blank create form — they almost always have more to configure (hours, photos, etc.).
         router.push(`/stores/${(json as StoreMutationResult).id}/settings`);
+        // The push alone left the sidebar on the old list (no new store, the draft still there):
+        // a navigation re-renders only the segments that change, and the sidebar lives in the
+        // shared (protected) layout, which the client keeps as it was. The route already
+        // revalidated TAGS.businesses / TAGS.drafts on the server; this re-renders from the root.
+        // It must come AFTER the push: Next's router queues it behind the navigation, so it runs
+        // on the new page, whereas a navigation dispatched while a refresh is pending discards it.
+        router.refresh();
         return;
       }
       setResult(json as StoreMutationResult);

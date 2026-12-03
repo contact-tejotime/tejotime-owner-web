@@ -33,7 +33,9 @@
 //
 // What it proves:
 //   - /admin/wacrm is 401 without a token and 403 for an EMPLOYEE admin, on every area;
-//   - contacts ARE the stores: owner name, store name, the store's WhatsApp number, read-only;
+//   - contacts ARE the stores: named by the store, without the " Owner" Create store gives the owner's
+//     login (on /contacts, the dashboard, the activity feed and the assignment notification), the
+//     store's WhatsApp number, read-only;
 //   - tags, custom values and notes about a store;
 //   - a signed inbound message to the WACRM sender opens the store's conversation (unread 1); a replay,
 //     a stranger's number and a message to the CUSTOMER sender each add nothing;
@@ -214,6 +216,11 @@ async function main() {
   await db.connect();
 
   console.log('SETUP');
+  // Every run leaves its store A's conversation waiting for a reply, and the dashboard's reply queue
+  // shows only the 6 longest waits, so from the 7th run on this run's store fell off it. Close the
+  // earlier runs' conversations (this run's stores don't exist yet; the database is a throwaway).
+  await q(`update wacrm_conversation c set status = 'closed', updated_at = now()
+             from business b where b.id = c.business_id and b.name like 'WACRM %' and c.status <> 'closed'`);
   const login = await call('POST', '/admin/auth/login', { body: { mobile: ADMIN_MOBILE, password: ADMIN_PASSWORD } });
   ok(login.status === 200 && login.json.token, `the platform owner logs in (${login.status})`);
   const owner = login.json.token;
@@ -286,6 +293,8 @@ async function main() {
   const ca = found.json.contacts?.[0];
   ok(found.status === 200 && found.json.total === 1 && ca?.id === A.id, `search finds the store (${found.json.total})`);
   ok(ca?.company === A.name && ca?.phone === `+${A.phone}` && !!ca?.name, `company = store name, phone = its number, name = "${ca?.name}"`);
+  // Create store names the owner's login "<store> Owner"; WACRM shows the store's name without it.
+  ok(ca?.name === A.name, `the name has no " Owner" ending ("${ca?.name}")`);
   const byDigits = await cr('GET', `/contacts?search=${A.phone.slice(-6)}`, { token: owner });
   ok(byDigits.json.contacts?.some((c) => c.id === A.id), 'and by the last digits of its number');
   ok((await cr('POST', '/contacts', { token: owner, body: { name: 'x', phone: '+15550000000' } })).status === 404, 'contacts cannot be added (no such route)');
@@ -336,7 +345,10 @@ async function main() {
   ok(ev.json.totals?.unreadConversations >= 1, 'and the unread total');
 
   const dashBefore = (await cr('GET', '/dashboard?days=7&tz=Asia/Kolkata', { token: owner })).json;
-  ok(dashBefore.attention?.queue?.some((x) => x.conversationId === conv?.id), 'the dashboard’s reply queue holds the store');
+  const queued = dashBefore.attention?.queue?.find((x) => x.conversationId === conv?.id);
+  ok(!!queued, 'the dashboard’s reply queue holds the store');
+  // The dashboard names stores in SQL (dashboard.service CONTACT_NAME): the same name as /contacts.
+  ok(queued?.contactName === A.name, `under the store's name, no " Owner" ("${queued?.contactName}")`);
   ok(dashBefore.volume?.series?.length === 7 && dashBefore.volume?.hourly?.length === 24, 'a 7-day series and 24 hours');
 
   console.log('INBOX: REPLY, STATUSES, REACTIONS');
@@ -383,6 +395,7 @@ async function main() {
   ok(assign.status === 200, `assigned to the other owner admin (${assign.status})`);
   const n2 = (await cr('GET', '/notifications', { token: owner2 })).json;
   ok(n2.unread === before2 + 1 && n2.notifications?.[0]?.type === 'conversation_assigned', 'who is notified');
+  ok(String(n2.notifications?.[0]?.body).endsWith(`a conversation with ${A.name}`), `naming the store, no " Owner" ("${n2.notifications?.[0]?.body}")`);
   ok((await cr('PATCH', `/conversations/${conv?.id}`, { token: owner, body: { assigned_agent_id: emp.id } })).status !== 200, 'an employee cannot be assigned');
 
   console.log('TEMPLATES');
@@ -555,7 +568,9 @@ async function main() {
   ok(dash1.setup?.whatsappConnected === true && dash1.setup?.hasApprovedTemplate === true, 'setup: sending ready, a template approved');
   ok((await cr('GET', '/dashboard?days=5', { token: owner })).status === 400, 'only 1, 7, 30 or 90 days');
   const activity = (await cr('GET', '/dashboard/activity', { token: owner })).json;
-  ok(activity.messages?.some((m) => m.conversation_id === conv?.id), 'the activity feed lists the store’s message');
+  const fed = activity.messages?.find((m) => m.conversation_id === conv?.id);
+  ok(!!fed, 'the activity feed lists the store’s message');
+  ok(fed?.contact?.name === A.name, `under the store's name ("${fed?.contact?.name}")`);
 }
 
 main()

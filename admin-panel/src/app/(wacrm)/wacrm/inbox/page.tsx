@@ -70,7 +70,7 @@ function InboxPageInner() {
   const [resyncToken, setResyncToken] = useState(0);
 
   /**
-   * Whether the desktop contact sidebar (tags / deals / notes) is shown.
+   * Whether the desktop contact sidebar (deals / notes) is shown.
    * Defaults to `true` (the historical behaviour) and is restored from
    * localStorage after mount. We deliberately do NOT read localStorage in
    * the initializer: the server renders with `true`, so reading a stored
@@ -90,7 +90,7 @@ function InboxPageInner() {
   /**
    * Whether the viewport is wide enough to show the panel at all. The
    * wrapper's `hidden lg:block` only hides it: below `lg` the sidebar still
-   * mounted and ran its deals / notes / tags fetches on every phone, for a
+   * mounted and ran its deals / notes fetches on every phone, for a
    * panel nobody can see. Starts `true` to match the server render and
    * reconciles after mount, for the same hydration reason as the flag above.
    */
@@ -546,8 +546,8 @@ function InboxPageInner() {
           so it pushes the panels down instead of overlapping them. */}
       {whatsappConnected === false && (
         <div className="flex shrink-0 items-center justify-center gap-2 border-b border-amber-500/20 bg-amber-500/10 px-4 py-2">
-          <WifiOff className="h-4 w-4 text-amber-400" />
-          <p className="text-xs text-amber-400">
+          <WifiOff className="h-4 w-4 text-amber-600" />
+          <p className="text-xs text-amber-600">
             {t("whatsappNotConnected")}
           </p>
         </div>

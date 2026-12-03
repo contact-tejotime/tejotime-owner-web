@@ -5,24 +5,13 @@ import { wacrmFetchOrThrow } from '@wacrm/data/client';
  * Supabase; WACRM's backend does it (`POST /broadcasts/audience` to count, `POST /broadcasts` to
  * send), over the stores, applying WhatsApp Messaging's own exclusions: opted out, invalid number,
  * a number outside WhatsApp's countries, a duplicate number. The CSV audience is gone: contacts are
- * stores, so there is no list to upload.
+ * stores, so there is no list to upload. So are the tag and custom-field audiences and Exclude Tags
+ * (client, 2026-12-03: no tags or custom fields): the wizard sends every store, or the ones ticked.
+ * The server still accepts the old shapes, so a draft saved with one still sends.
  */
 
-export type CustomFieldOperator = 'is' | 'is_not' | 'contains';
-
-export interface CustomFieldFilter {
-  fieldId: string;
-  operator: CustomFieldOperator;
-  value: string;
-}
-
-export type AudienceType = 'all' | 'tags' | 'custom_field';
-
 export interface AudienceConfig {
-  type: AudienceType;
-  tagIds?: string[];
-  customField?: CustomFieldFilter;
-  excludeTagIds?: string[];
+  type: 'all';
   /**
    * Only these stores: the ones ticked in the store list under "All Contacts". Left out while every
    * store is ticked, so "all" stays all; an empty list sends to nobody (the wizard won't go on).

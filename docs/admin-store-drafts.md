@@ -15,6 +15,7 @@ Scope: **admin panel + backend only.** owner-web and the mobile app have no Crea
 | Open a draft from the sidebar | The same Create store page, pre-filled. A banner says it is a draft, shows the autosave state and offers **Discard draft**. |
 | Edit an open draft | **Autosaves** ~1.5 s after the last keystroke. It also flushes immediately when the tab is hidden, the page is closed, or the admin navigates away. |
 | **Save & create store** from a draft | The store is created, then the draft is deleted. If the create fails, the draft is kept and autosave carries on. |
+| **Save & create store**, draft or not | The panel opens the new store's Settings, and the sidebar updates at once: the store is under **Stores (N+1)** and its draft is gone. (Fixed 2026-12-03: the sidebar used to keep the old list until a reload, see below.) |
 | **Discard draft** | Confirms, deletes it, returns to a blank form. |
 
 - **Private per admin.** An owner does not see their employees' drafts and vice versa. Another
@@ -57,6 +58,14 @@ Scope: **admin panel + backend only.** owner-web and the mobile app have no Crea
 - **Saves are serialised** through one promise chain, and a queued save reads the latest form when its
   turn comes, so a burst of edits during a slow request becomes one follow-up write.
 - **Opening a draft never writes.** The "last saved" baseline is seeded from the form as opened.
+- **Creating a store calls `router.refresh()` after `router.push()`.**
+  - The create route already invalidates the cached store and draft lists on the server
+    (`TAGS.businesses`, `TAGS.drafts`).
+  - But the sidebar lives in the shared `(protected)` layout, and a client navigation re-renders
+    only the segments that change. So the push alone left the old list on screen, and the new store
+    appeared only after a reload (client report, 2026-12-03).
+  - The order matters. Next's router queues a refresh behind a navigation, so it re-renders the new
+    page from the root. A navigation started while a refresh is pending discards that refresh.
 
 ## Tests
 
@@ -67,8 +76,10 @@ Scope: **admin panel + backend only.** owner-web and the mobile app have no Crea
   the cross-admin privacy cases with two logins. Cleans up after itself.
 - `npm run test:draft` (root): `draftData` / `draftToForm` — password exclusion, round trip, old-shape
   and wrong-type blobs.
-- **No browser test.** The debounce, the tab-hide flush, the sidebar refresh and the remount after the
-  first save are verified by hand only (there is no browser runner, §12.2).
+- **No browser test.** The debounce, the tab-hide flush, the sidebar refresh (including the one after
+  Save & create store) and the remount after the first save are verified by hand only (there is no
+  browser runner, §12.2). The API half of creating a store is covered. The stale sidebar was purely
+  the client router's, so only a browser test could catch it coming back.
 
 ## Deploying
 

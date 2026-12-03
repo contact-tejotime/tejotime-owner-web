@@ -2,38 +2,25 @@
 
 import { useState, useEffect, useCallback } from "react";
 import { wacrmFetch } from "@wacrm/data/client";
-import { fetchAccountTags } from "@wacrm/lib/settings/account-catalog";
 import { useAuth } from "@wacrm/hooks/use-auth";
-import { canSendMessages } from "@wacrm/lib/auth/roles";
-import type { Contact, Deal, ContactNote, Tag } from "@wacrm/types";
+import type { Contact, Deal, ContactNote } from "@wacrm/types";
 import {
   Phone,
   Mail,
   Copy,
   Check,
-  Tag as TagIcon,
   DollarSign,
   StickyNote,
   Plus,
-  X,
 } from "lucide-react";
-import { toast } from "sonner";
 import { Button } from "@wacrm/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuCheckboxItem,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuTrigger,
-} from "@wacrm/components/ui/dropdown-menu";
 import { ScrollArea } from "@wacrm/components/ui/scroll-area";
 import { format } from "date-fns";
 import { useLocale, useTranslations } from "next-intl";
 import { getDateLocale } from "@wacrm/i18n/date-locale";
 import { contactHandle } from "@wacrm/lib/whatsapp/wa-identity";
-import { addContactTag, deleteContactTag } from "@wacrm/lib/contacts/tag-api";
+
+// WACRM: no Tags section (client, 2026-12-03: WACRM has no tags or custom fields).
 
 interface ContactSidebarProps {
   contact: Contact | null;
@@ -45,66 +32,32 @@ export function ContactSidebar({ contact }: ContactSidebarProps) {
   const dateLocale = getDateLocale(useLocale());
   const tThread = useTranslations("Inbox.messageThread");
 
-  const { accountId, accountRole } = useAuth();
-  const canManageContactTags = accountRole ? canSendMessages(accountRole) : false;
+  const { accountId } = useAuth();
   const [copied, setCopied] = useState(false);
   const [deals, setDeals] = useState<Deal[]>([]);
   const [notes, setNotes] = useState<ContactNote[]>([]);
-  const [tags, setTags] = useState<(Tag & { contact_tag_id: string })[]>([]);
-  const [allTags, setAllTags] = useState<Tag[]>([]);
-  const [savingTags, setSavingTags] = useState(false);
   const [newNote, setNewNote] = useState("");
   const [addingNote, setAddingNote] = useState(false);
 
   const fetchContactData = useCallback(async () => {
     if (!contact) return;
 
-    // Fetch deals, notes, and tags in parallel (each newest first, as the CRM ordered them)
-    const [dealsRes, notesRes, tagsRes, allTagsRes] = await Promise.all([
+    // Fetch deals and notes in parallel (each newest first, as the CRM ordered them)
+    const [dealsRes, notesRes] = await Promise.all([
       wacrmFetch<{ deals: Deal[] }>("/deals", { query: { contactId: contact.id } }),
       wacrmFetch<ContactNote[]>(`/contacts/${contact.id}/notes`),
-      wacrmFetch<{ id: string; tag_id: string; tags: Tag | null }[]>(`/contacts/${contact.id}/tags`),
-      fetchAccountTags().catch(() => null),
     ]);
 
     if (dealsRes.data) setDeals(dealsRes.data.deals);
     if (notesRes.data) setNotes(notesRes.data);
-    if (allTagsRes) setAllTags(allTagsRes);
-    if (tagsRes.data) {
-      const mapped = tagsRes.data
-        .filter((ct) => ct.tags)
-        .map((ct) => ({
-          ...(ct.tags as Tag),
-          contact_tag_id: ct.id,
-        }));
-      setTags(mapped);
-    }
   }, [contact]);
 
-  // Load on contact change. setContactData/setTags run inside async
-  // Supabase callbacks, not synchronously in the effect body.
+  // Load on contact change. The setters run inside async callbacks, not
+  // synchronously in the effect body.
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     fetchContactData();
   }, [fetchContactData]);
-
-  const handleToggleTag = useCallback(async (tagId: string) => {
-    if (!contact || savingTags) return;
-    const assignedTag = tags.find((tag) => tag.id === tagId);
-    setSavingTags(true);
-    try {
-      if (assignedTag) await deleteContactTag(contact.id, tagId);
-      else await addContactTag(contact.id, tagId);
-      await fetchContactData();
-    } catch (error) {
-      console.error("Failed to update contact tags from inbox:", error);
-      toast.error(
-        error instanceof Error ? error.message : tSidebar("tagUpdateFailed"),
-      );
-    } finally {
-      setSavingTags(false);
-    }
-  }, [contact, fetchContactData, savingTags, tags, tSidebar]);
 
   const handleCopyPhone = useCallback(async () => {
     // Copies whatever the row displays — a BSUID-only contact has no
@@ -168,7 +121,9 @@ export function ContactSidebar({ contact }: ContactSidebarProps) {
             <h3 className="mt-3 text-sm font-semibold text-foreground">
               {displayName}
             </h3>
-            {contact.company && (
+            {/* The name is usually the store's name now that " Owner" is dropped (contacts.service
+                storeContactName), so the store's name underneath would just repeat it. */}
+            {contact.company && contact.company.trim() !== displayName.trim() && (
               <p className="text-xs text-muted-foreground">{contact.company}</p>
             )}
             {/* WACRM: the store's WhatsApp standing. An opted-out store can still be written to
@@ -177,19 +132,19 @@ export function ContactSidebar({ contact }: ContactSidebarProps) {
               <div className="mt-2 flex flex-wrap justify-center gap-1.5">
                 {contact.store.opted_out && (
                   <span
-                    className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-300"
+                    className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-600"
                     title={tStore("optedOutTitle")}
                   >
                     {tStore("optedOut")}
                   </span>
                 )}
                 {contact.store.invalid && (
-                  <span className="rounded-full border border-red-500/30 bg-red-500/10 px-2 py-0.5 text-[10px] font-medium text-red-300">
+                  <span className="rounded-full border border-red-500/30 bg-red-500/10 px-2 py-0.5 text-[10px] font-medium text-red-500">
                     {tStore("invalid")}
                   </span>
                 )}
                 {contact.store.interested && (
-                  <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
+                  <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-600">
                     {tStore("interested")}
                   </span>
                 )}
@@ -221,91 +176,6 @@ export function ContactSidebar({ contact }: ContactSidebarProps) {
                 <span className="truncate">{contact.email}</span>
               </div>
             )}
-          </div>
-
-          {/* Divider */}
-          <div className="my-4 border-t border-border" />
-
-          {/* Tags */}
-          <div>
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 px-1 text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                <TagIcon className="h-3 w-3" />
-                {tSidebar("tags")}
-              </div>
-              {canManageContactTags && (
-                <DropdownMenu>
-                  <DropdownMenuTrigger
-                    disabled={savingTags}
-                    style={{ cursor: savingTags ? "not-allowed" : "pointer" }}
-                    className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-primary transition-colors hover:bg-primary/10 disabled:opacity-50"
-                  >
-                    <Plus className="h-3 w-3" />
-                    {tSidebar("addTags")}
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" className="w-56 border-border bg-popover">
-                    <DropdownMenuGroup>
-                      <DropdownMenuLabel className="text-xs text-muted-foreground">
-                        {tSidebar("availableTags")}
-                      </DropdownMenuLabel>
-                      {allTags.length === 0 ? (
-                        <DropdownMenuItem disabled className="text-xs text-muted-foreground">
-                          {tSidebar("noAvailableTags")}
-                        </DropdownMenuItem>
-                      ) : (
-                        allTags.map((tag) => (
-                          <DropdownMenuCheckboxItem
-                            key={tag.id}
-                            checked={tags.some((assigned) => assigned.id === tag.id)}
-                            onCheckedChange={() => void handleToggleTag(tag.id)}
-                            disabled={savingTags}
-                            style={{ cursor: savingTags ? "default" : "pointer" }}
-                            className="text-sm text-popover-foreground"
-                          >
-                            <span
-                              className="h-2 w-2 shrink-0 rounded-full"
-                              style={{ backgroundColor: tag.color }}
-                            />
-                            <span className="truncate">{tag.name}</span>
-                          </DropdownMenuCheckboxItem>
-                        ))
-                      )}
-                    </DropdownMenuGroup>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              )}
-            </div>
-            <div className="mt-2 flex flex-wrap gap-1">
-              {tags.length === 0 ? (
-                <p className="px-1 text-xs text-muted-foreground">{tSidebar("noTags")}</p>
-              ) : (
-                tags.map((tag) => (
-                  <span
-                    key={tag.contact_tag_id}
-                    className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium"
-                    style={{
-                      backgroundColor: `${tag.color}20`,
-                      color: tag.color,
-                    }}
-                  >
-                    <span>{tag.name}</span>
-                    {canManageContactTags && (
-                      <button
-                        type="button"
-                        aria-label={tSidebar("removeTag", { tag: tag.name })}
-                        title={tSidebar("removeTag", { tag: tag.name })}
-                        onClick={() => void handleToggleTag(tag.id)}
-                        disabled={savingTags}
-                        style={{ cursor: savingTags ? "default" : "pointer" }}
-                        className="rounded-full opacity-70 transition-opacity hover:opacity-100 disabled:opacity-40"
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
-                    )}
-                  </span>
-                ))
-              )}
-            </div>
           </div>
 
           {/* Divider */}

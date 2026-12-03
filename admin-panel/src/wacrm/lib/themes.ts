@@ -30,11 +30,13 @@ export const STORAGE_KEY = "wacrm.theme";
 /**
  * MODE — the light/dark dimension, orthogonal to the accent theme.
  *
- * The CSS variables live in `src/app/globals.css` under
+ * The CSS variables live in `src/app/(wacrm)/wacrm.css` under
  * `html[data-mode="..."]` blocks (neutral surfaces only). Applied
- * at runtime via `document.documentElement.dataset.mode`. Dark is
- * the historical default and stays the app's identity; light is the
- * opt-in eye-strain-friendly alternative.
+ * at runtime via `document.documentElement.dataset.mode`.
+ *
+ * WACRM opens in LIGHT mode (client, 2026-12-03); the CRM opened in
+ * dark. The header's moon/sun button still switches, and the choice
+ * is kept per device.
  *
  * Persisted under its own localStorage key so it composes freely
  * with the accent choice (you can run Violet-light or Violet-dark).
@@ -43,9 +45,14 @@ export const MODES = ["light", "dark"] as const;
 
 export type Mode = (typeof MODES)[number];
 
-export const DEFAULT_MODE: Mode = "dark";
+export const DEFAULT_MODE: Mode = "light";
 
-export const MODE_STORAGE_KEY = "wacrm.mode";
+/**
+ * Was "wacrm.mode" while dark was the default. Renamed with the switch to light so a choice saved
+ * then (often just a click on the toggle while trying it out) doesn't keep a browser in dark: every
+ * browser starts in light once, and a choice made from now on is kept as before.
+ */
+export const MODE_STORAGE_KEY = "wacrm.mode.v2";
 
 export function isMode(value: unknown): value is Mode {
   return (

@@ -2,12 +2,10 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { wacrmFetch } from '@wacrm/data/client';
-import { fetchAccountTags } from '@wacrm/lib/settings/account-catalog';
-import { addContactTag, deleteContactTag } from '@wacrm/lib/contacts/tag-api';
 import { useAuth } from '@wacrm/hooks/use-auth';
 import { formatCurrency } from '@wacrm/lib/currency';
 import { toast } from 'sonner';
-import type { Contact, Tag, ContactNote, CustomField, ContactCustomValue, Deal, MessageTemplate } from '@wacrm/types';
+import type { Contact, ContactNote, Deal, MessageTemplate } from '@wacrm/types';
 import {
   TemplatePicker,
   type TemplateSendValues,
@@ -35,28 +33,27 @@ import {
   Loader2,
   Plus,
   Trash2,
-  Save,
   ExternalLink,
   Store,
   DollarSign,
   LayoutTemplate,
 } from 'lucide-react';
 import { useLocale, useTranslations } from 'next-intl';
-import { planCustomValueWrites } from '@wacrm/lib/contacts/custom-value-writes';
 import { contactHandle } from '@wacrm/lib/whatsapp/wa-identity';
+
+// WACRM: the Tags and Custom tabs are gone (client, 2026-12-03: WACRM has no tags or custom
+// fields). Details, Notes and Deals remain.
 
 interface ContactDetailViewProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   contactId: string | null;
-  onUpdated: () => void;
 }
 
 export function ContactDetailView({
   open,
   onOpenChange,
   contactId,
-  onUpdated,
 }: ContactDetailViewProps) {
   const t = useTranslations('Contacts.detailView');
   const locale = useLocale();
@@ -72,22 +69,11 @@ export function ContactDetailView({
   const [templatePickerOpen, setTemplatePickerOpen] = useState(false);
   const [sendingTemplate, setSendingTemplate] = useState(false);
 
-  // Tags tab
-  const [allTags, setAllTags] = useState<Tag[]>([]);
-  const [contactTagIds, setContactTagIds] = useState<string[]>([]);
-  const [savingTags, setSavingTags] = useState(false);
-
   // Notes tab
   const [notes, setNotes] = useState<ContactNote[]>([]);
   const [newNote, setNewNote] = useState('');
   const [savingNote, setSavingNote] = useState(false);
   const [loadingNotes, setLoadingNotes] = useState(false);
-
-  // Custom fields tab
-  const [customFields, setCustomFields] = useState<CustomField[]>([]);
-  const [customValues, setCustomValues] = useState<Record<string, string>>({});
-  const [savingCustom, setSavingCustom] = useState(false);
-  const [loadingCustom, setLoadingCustom] = useState(false);
 
   // Deals tab
   const [deals, setDeals] = useState<Deal[]>([]);
@@ -102,20 +88,6 @@ export function ContactDetailView({
     setLoading(false);
   }, [contactId]);
 
-  const fetchTags = useCallback(async () => {
-    if (!contactId) return;
-
-    const [tagsRes, contactTagsRes] = await Promise.all([
-      fetchAccountTags().catch(() => null),
-      wacrmFetch<{ tag_id: string }[]>(`/contacts/${contactId}/tags`),
-    ]);
-
-    if (tagsRes) setAllTags(tagsRes);
-    if (contactTagsRes.data) {
-      setContactTagIds(contactTagsRes.data.map((ct) => ct.tag_id));
-    }
-  }, [contactId]);
-
   const fetchNotes = useCallback(async () => {
     if (!contactId) return;
     setLoadingNotes(true);
@@ -125,26 +97,6 @@ export function ContactDetailView({
 
     if (data) setNotes(data);
     setLoadingNotes(false);
-  }, [contactId]);
-
-  const fetchCustomFields = useCallback(async () => {
-    if (!contactId) return;
-    setLoadingCustom(true);
-
-    const [fieldsRes, valuesRes] = await Promise.all([
-      wacrmFetch<CustomField[]>('/custom-fields'),
-      wacrmFetch<ContactCustomValue[]>(`/contacts/${contactId}/custom-values`),
-    ]);
-
-    if (fieldsRes.data) setCustomFields(fieldsRes.data);
-    if (valuesRes.data) {
-      const map: Record<string, string> = {};
-      valuesRes.data.forEach((v) => {
-        map[v.custom_field_id] = v.value ?? '';
-      });
-      setCustomValues(map);
-    }
-    setLoadingCustom(false);
   }, [contactId]);
 
   const fetchDeals = useCallback(async () => {
@@ -158,39 +110,16 @@ export function ContactDetailView({
   useEffect(() => {
     if (open && contactId) {
       fetchContact();
-      fetchTags();
       fetchNotes();
-      fetchCustomFields();
       fetchDeals();
     }
-  }, [open, contactId, fetchContact, fetchTags, fetchNotes, fetchCustomFields, fetchDeals]);
+  }, [open, contactId, fetchContact, fetchNotes, fetchDeals]);
 
   async function copyPhone() {
     if (!contact) return;
     await navigator.clipboard.writeText(contactHandle(contact));
     setCopiedPhone(true);
     setTimeout(() => setCopiedPhone(false), 2000);
-  }
-
-  async function toggleTag(tagId: string) {
-    if (!contactId) return;
-    setSavingTags(true);
-
-    const isSelected = contactTagIds.includes(tagId);
-
-    try {
-      if (isSelected) {
-        await deleteContactTag(contactId, tagId);
-        setContactTagIds((prev) => prev.filter((id) => id !== tagId));
-      } else {
-        await addContactTag(contactId, tagId);
-        setContactTagIds((prev) => [...prev, tagId]);
-      }
-      onUpdated();
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : t('toastUpdateFailed'));
-    }
-    setSavingTags(false);
   }
 
   async function addNote() {
@@ -222,35 +151,6 @@ export function ContactDetailView({
       setNotes((prev) => prev.filter((n) => n.id !== noteId));
       toast.success(t('toastNoteDeleted'));
     }
-  }
-
-  async function saveCustomFields() {
-    if (!contactId) return;
-    setSavingCustom(true);
-
-    try {
-      // The CRM's write plan (blank = clear) in one request: the server
-      // upserts the values and deletes the cleared ones together.
-      const { upserts, clearedFieldIds } = planCustomValueWrites(
-        contactId,
-        customValues
-      );
-      const { error } = await wacrmFetch(`/contacts/${contactId}/custom-values`, {
-        method: 'PUT',
-        body: {
-          values: [
-            ...upserts.map((u) => ({ custom_field_id: u.custom_field_id, value: u.value })),
-            ...clearedFieldIds.map((id) => ({ custom_field_id: id, value: null })),
-          ],
-        },
-      });
-      if (error) throw new Error(error.message);
-
-      toast.success(t('toastCustomFieldsSaved'));
-    } catch {
-      toast.error(t('toastCustomFieldsFailed'));
-    }
-    setSavingCustom(false);
   }
 
   async function handleSendTemplate(
@@ -352,7 +252,9 @@ export function ContactDetailView({
                         {contact.email}
                       </span>
                     )}
-                    {contact.company && (
+                    {/* Hidden when it only repeats the title (the name is the store's name once
+                        " Owner" is dropped, contacts.service storeContactName). */}
+                    {contact.company && contact.company.trim() !== (contact.name ?? '').trim() && (
                       <span className="flex items-center gap-1">
                         <Building2 className="size-3" />
                         {contact.company}
@@ -362,17 +264,17 @@ export function ContactDetailView({
                   {contact.store && (contact.store.opted_out || contact.store.invalid || contact.store.interested) && (
                     <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
                       {contact.store.opted_out && (
-                        <Badge className="border border-amber-500/30 bg-amber-500/10 text-amber-300 text-[10px]" title={t('store.optedOutTitle')}>
+                        <Badge className="border border-amber-500/30 bg-amber-500/10 text-amber-600 text-[10px]" title={t('store.optedOutTitle')}>
                           {t('store.optedOut')}
                         </Badge>
                       )}
                       {contact.store.invalid && (
-                        <Badge className="border border-red-500/30 bg-red-500/10 text-red-300 text-[10px]">
+                        <Badge className="border border-red-500/30 bg-red-500/10 text-red-500 text-[10px]">
                           {t('store.invalid')}
                         </Badge>
                       )}
                       {contact.store.interested && (
-                        <Badge className="border border-emerald-500/30 bg-emerald-500/10 text-emerald-300 text-[10px]">
+                        <Badge className="border border-emerald-500/30 bg-emerald-500/10 text-emerald-600 text-[10px]">
                           {t('store.interested')}
                         </Badge>
                       )}
@@ -407,22 +309,10 @@ export function ContactDetailView({
                   {t('tabs.details')}
                 </TabsTrigger>
                 <TabsTrigger
-                  value="tags"
-                  className="data-active:bg-muted data-active:text-primary text-muted-foreground"
-                >
-                  {t('tabs.tags')}
-                </TabsTrigger>
-                <TabsTrigger
                   value="notes"
                   className="data-active:bg-muted data-active:text-primary text-muted-foreground"
                 >
                   {t('tabs.notes')}
-                </TabsTrigger>
-                <TabsTrigger
-                  value="custom"
-                  className="data-active:bg-muted data-active:text-primary text-muted-foreground"
-                >
-                  {t('tabs.custom')}
                 </TabsTrigger>
                 <TabsTrigger
                   value="deals"
@@ -495,45 +385,6 @@ export function ContactDetailView({
                 </div>
               </TabsContent>
 
-              {/* Tags Tab */}
-              <TabsContent value="tags" className="flex-1 overflow-y-auto px-4 py-3">
-                <div className="space-y-3">
-                  <p className="text-xs text-muted-foreground">
-                    {t('tagsTab.clickTagDesc')}
-                  </p>
-                  {allTags.length === 0 ? (
-                    <p className="text-sm text-muted-foreground">
-                      {t('tagsTab.noTagsAvailable')}
-                    </p>
-                  ) : (
-                    <div className="flex flex-wrap gap-2">
-                      {allTags.map((tag) => {
-                        const selected = contactTagIds.includes(tag.id);
-                        return (
-                          <button
-                            key={tag.id}
-                            onClick={() => toggleTag(tag.id)}
-                            disabled={savingTags}
-                            className={`inline-flex items-center rounded-full px-3 py-1 text-xs font-medium transition-all cursor-pointer ${
-                              selected
-                                ? 'ring-2 ring-primary ring-offset-1 ring-offset-border'
-                                : 'opacity-50 hover:opacity-80'
-                            }`}
-                            style={{
-                              backgroundColor: tag.color + '20',
-                              color: tag.color,
-                            }}
-                          >
-                            {selected && <Check className="size-3 mr-1" />}
-                            {tag.name}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              </TabsContent>
-
               {/* Notes Tab */}
               <TabsContent value="notes" className="flex-1 flex flex-col min-h-0 px-4 py-3">
                 <div className="space-y-2 mb-3">
@@ -579,7 +430,7 @@ export function ContactDetailView({
                           </p>
                           <button
                             onClick={() => deleteNote(note.id)}
-                            className="opacity-0 group-hover:opacity-100 text-muted-foreground hover:text-red-400 transition-all cursor-pointer shrink-0"
+                            className="opacity-0 group-hover:opacity-100 text-muted-foreground hover:text-red-500 transition-all cursor-pointer shrink-0"
                           >
                             <Trash2 className="size-3.5" />
                           </button>
@@ -597,53 +448,6 @@ export function ContactDetailView({
                     ))
                   )}
                 </div>
-              </TabsContent>
-
-              {/* Custom Fields Tab */}
-              <TabsContent value="custom" className="flex-1 overflow-y-auto px-4 py-3">
-                {loadingCustom ? (
-                  <div className="flex items-center justify-center py-8">
-                    <Loader2 className="size-5 animate-spin text-muted-foreground" />
-                  </div>
-                ) : customFields.length === 0 ? (
-                  <p className="text-sm text-muted-foreground text-center py-8">
-                    {t('noCustomFields')}
-                  </p>
-                ) : (
-                  <div className="space-y-3">
-                    {customFields.map((field) => (
-                      <div key={field.id} className="space-y-1.5">
-                        <Label className="text-muted-foreground text-xs capitalize">
-                          {field.field_name}
-                        </Label>
-                        <Input
-                          value={customValues[field.id] ?? ''}
-                          onChange={(e) =>
-                            setCustomValues((prev) => ({
-                              ...prev,
-                              [field.id]: e.target.value,
-                            }))
-                          }
-                          placeholder={t('enterCustomField', { name: field.field_name })}
-                          className="bg-muted border-border text-foreground h-8 text-sm placeholder:text-muted-foreground"
-                        />
-                      </div>
-                    ))}
-                    <Button
-                      onClick={saveCustomFields}
-                      disabled={savingCustom}
-                      className="bg-primary hover:bg-primary/90 text-primary-foreground w-full"
-                      size="sm"
-                    >
-                      {savingCustom ? (
-                        <Loader2 className="size-3.5 animate-spin" />
-                      ) : (
-                        <Save className="size-3.5" />
-                      )}
-                      {t('saveCustomFieldsBtn')}
-                    </Button>
-                  </div>
-                )}
               </TabsContent>
 
               {/* Deals Tab */}
@@ -690,7 +494,7 @@ export function ContactDetailView({
                               className={
                                 deal.status === 'won'
                                   ? 'text-primary'
-                                  : 'text-red-400'
+                                  : 'text-red-600'
                               }
                             >
                               {deal.status}

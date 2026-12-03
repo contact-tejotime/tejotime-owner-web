@@ -11,6 +11,8 @@
 @source "../../wacrm";
 @source "./";
 
+/* Never matches: nothing sets a `.dark` class (the mode is html[data-mode]), so `dark:` utilities
+   have never applied in either mode. Left as is on purpose: see docs/wacrm.md §11.1. */
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
@@ -74,7 +76,8 @@
  * THEMING — two orthogonal dimensions
  *
  *   1. MODE   (light / dark)  → neutral surfaces. Selected with
- *      `document.documentElement.dataset.mode`. Defaults to dark.
+ *      `document.documentElement.dataset.mode`. Defaults to light
+ *      (client, 2026-12-03; it was dark).
  *   2. ACCENT (violet / …)    → the primary color only. Selected
  *      with `document.documentElement.dataset.theme`.
  *
@@ -85,9 +88,12 @@
  * --sidebar-ring) live in the ACCENT blocks. They set disjoint
  * variables, so cascade order between them doesn't matter.
  *
- * `:root` carries the dark-mode + violet defaults so a visitor
- * renders correctly before JS runs; the boot script in
- * layout.tsx replays the saved mode + accent before first paint.
+ * `:root` carries the dark-mode + violet values as a base: the light
+ * block overrides the surfaces, and anything it doesn't set falls
+ * through. Which mode shows is decided by `data-mode` on <html>: the
+ * server renders the default (light, lib/themes.ts DEFAULT_MODE) and
+ * the boot script in layout.tsx replays a saved choice before first
+ * paint.
  *
  * The three `--primary-*` extras (hover / soft / soft-2) feed
  * hovered primary buttons and tinted-primary surfaces (sidebar
