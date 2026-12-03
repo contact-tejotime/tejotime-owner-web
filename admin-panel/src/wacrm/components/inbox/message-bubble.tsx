@@ -16,6 +16,7 @@ import {
   LayoutTemplate,
   CornerDownLeft,
   Sparkles,
+  Zap,
   Reply,
   ExternalLink,
   Phone,
@@ -434,6 +435,17 @@ export function MessageBubble({
             >
               <Sparkles className="h-2.5 w-2.5" />
               {t("aiBadge")}
+            </span>
+          )}
+          {/* WACRM: the fixed auto-reply (Settings → Inbox) is a `bot` message that no AI wrote.
+              Without this it would look like something an admin typed. */}
+          {message.sender_type === "bot" && !message.ai_generated && (
+            <span
+              className="inline-flex items-center gap-0.5 rounded-full bg-primary-foreground/20 px-1.5 py-px text-[9px] font-semibold uppercase leading-none tracking-wide text-primary-foreground"
+              title={t("autoReplyBadgeTitle")}
+            >
+              <Zap className="h-2.5 w-2.5" />
+              {t("autoReplyBadge")}
             </span>
           )}
           <span

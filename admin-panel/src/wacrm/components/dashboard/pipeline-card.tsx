@@ -40,6 +40,8 @@ export function PipelineCard({
   const stats = data?.pipeline.stats.find((s) => s.pipelineId === pipelineId) ?? null
   const winRate = stats ? ratio(stats.won, stats.won + stats.lost) : null
   const pipelineName = pipelines.find((p) => p.id === pipelineId)?.name
+  // The chosen pipeline's own currency (0050); the default only for an API from before it.
+  const pipelineCurrency = pipelines.find((p) => p.id === pipelineId)?.currency ?? currency
 
   return (
     <Card className="h-full">
@@ -87,7 +89,7 @@ export function PipelineCard({
                   />
                 </div>
                 <span className="text-right font-medium text-foreground tabular-nums">
-                  {formatCurrency(s.totalValue, currency)}
+                  {formatCurrency(s.totalValue, pipelineCurrency)}
                 </span>
               </li>
             ))}
@@ -98,7 +100,7 @@ export function PipelineCard({
             <div className="flex flex-wrap justify-between gap-x-4 gap-y-1">
               <span>
                 {t('open')}{' '}
-                <b className="font-semibold text-foreground tabular-nums">{formatCurrency(openValue, currency)}</b>
+                <b className="font-semibold text-foreground tabular-nums">{formatCurrency(openValue, pipelineCurrency)}</b>
               </span>
               <span>
                 {t('winRate')}{' '}

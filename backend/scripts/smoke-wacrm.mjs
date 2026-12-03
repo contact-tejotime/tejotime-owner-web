@@ -28,8 +28,8 @@
 // database (919399385943 / admin456): SMOKE_ADMIN_MOBILE, SMOKE_ADMIN_PASSWORD.
 //
 // It spends 3 admin logins and 8 of the admin's 30 broadcast sends an hour (whatsappBatchCreate),
-// creates 2 admins and 4 stores of its own (in a city unique to the run, so it is re-runnable) and
-// leaves them behind. It makes no public writes.
+// creates 2 admins and 7 stores of its own (in a city unique to the run, so it is re-runnable) and
+// leaves them behind. It makes no public writes. It leaves the auto-reply switched off.
 //
 // What it proves:
 //   - /admin/wacrm is 401 without a token and 403 for an EMPLOYEE admin, on every area;
@@ -52,7 +52,18 @@
 //     funnel from webhook statuses; draft → send, and a sent broadcast refusing delete;
 //   - the wizard's store tick list: every store of the audience with why it can't be messaged; only the
 //     ticked stores counted and sent to; nothing ticked is nobody (EMPTY_AUDIENCE), never everyone;
-//   - a deal won shows on the dashboard; the activity feed lists the store's message.
+//   - a deal won shows on the dashboard; the activity feed lists the store's message;
+//   - each pipeline has its own currency (0050): made in yen, a code that is no currency refused; a
+//     deal is in its pipeline's currency whatever an older form sends; the dashboard's won value is
+//     one figure per currency, the default first, and the pipeline card is in the pipeline's own;
+//     changing the currency relabels its deals with the written amount kept (re-scaled for the
+//     yen's missing decimals); a deal moved to a dollar pipeline is in dollars; the database itself
+//     refuses a deal in another currency than its pipeline;
+//   - the auto-reply (Settings → Inbox): no switching on without a message; a store that writes in
+//     gets it once from the WACRM sender, stored as a `bot` message, with the chat still unread and in
+//     the reply queue; two messages at once and a re-delivery send ONE; none within 24 hours of the
+//     last one or of a person's reply, one again after; none for a Stop, an opted-out store, a
+//     message Meta delivered two hours late, or while it is switched off.
 import { createHmac, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -221,6 +232,8 @@ async function main() {
   // earlier runs' conversations (this run's stores don't exist yet; the database is a throwaway).
   await q(`update wacrm_conversation c set status = 'closed', updated_at = now()
              from business b where b.id = c.business_id and b.name like 'WACRM %' and c.status <> 'closed'`);
+  // The auto-reply would answer every inbound message below; its own section switches it on.
+  await q('update wacrm_settings set auto_reply_enabled = false');
   const login = await call('POST', '/admin/auth/login', { body: { mobile: ADMIN_MOBILE, password: ADMIN_PASSWORD } });
   ok(login.status === 200 && login.json.token, `the platform owner logs in (${login.status})`);
   const owner = login.json.token;
@@ -570,11 +583,14 @@ async function main() {
   const pipe = await cr('POST', '/pipelines', { token: owner, body: { name: `Sales ${run}`, stages: [{ name: 'Lead' }, { name: 'Trial' }] } });
   const stage = pipe.json.stages?.[0];
   ok(pipe.status === 201 && pipe.json.pipeline?.id && stage?.id, `a pipeline with two stages (${pipe.status})`);
+  ok(pipe.json.pipeline?.currency === dash0.currency, `no currency chosen: the default one (${pipe.json.pipeline?.currency})`);
+  // The deal form sends no currency any more (0050): the deal is in its pipeline's.
   const deal = await cr('POST', '/deals', {
     token: owner,
-    body: { title: `Premium ${run}`, value: 1500, currency: dash0.currency ?? 'INR', contact_id: A.id, pipeline_id: pipe.json.pipeline?.id, stage_id: stage?.id },
+    body: { title: `Premium ${run}`, value: 1500, contact_id: A.id, pipeline_id: pipe.json.pipeline?.id, stage_id: stage?.id },
   });
   ok(deal.status === 201 && deal.json.deal?.value === 1500 && deal.json.deal?.conversation_id === conv?.id, 'a deal for the store, linked to its conversation');
+  ok(deal.json.deal?.currency === dash0.currency, `in the pipeline's currency (${deal.json.deal?.currency})`);
   ok((await cr('PATCH', `/deals/${deal.json.deal?.id}`, { token: owner, body: { status: 'won' } })).status === 200, 'won');
   const dash1 = (await cr('GET', '/dashboard?days=7&tz=Asia/Kolkata', { token: owner })).json;
   ok(dash1.kpis?.dealsWon === dash0.kpis?.dealsWon + 1 && dash1.kpis?.dealsWonValue === dash0.kpis?.dealsWonValue + 1500, `the dashboard counts it (${dash1.kpis?.dealsWonValue})`);
@@ -588,6 +604,140 @@ async function main() {
   const fed = activity.messages?.find((m) => m.conversation_id === conv?.id);
   ok(!!fed, 'the activity feed lists the store’s message');
   ok(fed?.contact?.name === A.name, `under the store's name ("${fed?.contact?.name}")`);
+
+  console.log('PIPELINE CURRENCY');
+  // Each pipeline has its own currency (0050, client 2026-12-03), and every deal in it is in that
+  // currency, so the board and the dashboard never add rupees to dollars. The yen has no decimals,
+  // which is what shows the written amount kept through a change (₹50.00 is 5000 minor, ¥50 is 50).
+  const yen = await cr('POST', '/pipelines', { token: owner, body: { name: `Yen ${run}`, currency: 'jpy', stages: [{ name: 'Open' }] } });
+  const yenId = yen.json.pipeline?.id;
+  const yenStage = yen.json.stages?.[0]?.id;
+  ok(yen.status === 201 && yen.json.pipeline?.currency === 'JPY', `a pipeline made in yen (${yen.status} ${yen.json.pipeline?.currency})`);
+  const notMoney = await cr('POST', '/pipelines', { token: owner, body: { name: `Bad ${run}`, currency: 'XYZ' } });
+  ok(notMoney.status === 400, `a code that is no currency is refused (${notMoney.status})`);
+  const oldForm = await cr('POST', '/deals', {
+    token: owner,
+    body: { title: `Yen won ${run}`, value: 1200, currency: 'USD', contact_id: A.id, pipeline_id: yenId, stage_id: yenStage },
+  });
+  ok(
+    oldForm.status === 201 && oldForm.json.deal?.currency === 'JPY' && oldForm.json.deal?.value === 1200 && oldForm.json.deal?.value_minor === 1200,
+    `an older form's currency is ignored: the deal is in yen (${oldForm.json.deal?.currency} ${oldForm.json.deal?.value_minor})`,
+  );
+  const yenOpen = await cr('POST', '/deals', {
+    token: owner,
+    body: { title: `Yen open ${run}`, value: 50, contact_id: B.id, pipeline_id: yenId, stage_id: yenStage },
+  });
+  ok(yenOpen.status === 201 && yenOpen.json.deal?.currency === 'JPY', `a deal with no currency sent (${yenOpen.status})`);
+  const wonBefore = (await cr('GET', '/dashboard?days=7&tz=Asia/Kolkata', { token: owner })).json;
+  await cr('PATCH', `/deals/${oldForm.json.deal?.id}`, { token: owner, body: { status: 'won' } });
+  const wonAfter = (await cr('GET', '/dashboard?days=7&tz=Asia/Kolkata', { token: owner })).json;
+  const yenWon = (d) => d.kpis?.dealsWonValues?.find((w) => w.currency === 'JPY')?.value ?? 0;
+  ok(yenWon(wonAfter) === yenWon(wonBefore) + 1200, `the dashboard's won value has a yen figure (+${yenWon(wonAfter) - yenWon(wonBefore)})`);
+  ok(wonAfter.kpis?.dealsWonValue === wonBefore.kpis?.dealsWonValue, 'and the yen is not added to the default currency');
+  ok(wonAfter.kpis?.dealsWonValues?.[0]?.currency === wonAfter.currency, 'the default currency comes first');
+  const yenCard = wonAfter.pipeline?.pipelines?.find((p) => p.id === yenId);
+  const yenStageCard = wonAfter.pipeline?.stages?.find((s) => s.id === yenStage);
+  ok(yenCard?.currency === 'JPY' && yenStageCard?.totalValue === 50, `the pipeline card: in yen, the open deal's 50 (${yenCard?.currency} ${yenStageCard?.totalValue})`);
+
+  const toRupees = await cr('PATCH', `/pipelines/${yenId}`, { token: owner, body: { currency: 'INR' } });
+  ok(toRupees.status === 200 && toRupees.json.pipeline?.currency === 'INR' && toRupees.json.deals_relabelled === 2, `the pipeline changed to rupees, its 2 deals with it (${toRupees.json.deals_relabelled})`);
+  const relabelled = (await cr('GET', `/deals?pipelineId=${yenId}`, { token: owner })).json.deals ?? [];
+  const open2 = relabelled.find((d) => d.id === yenOpen.json.deal?.id);
+  ok(open2?.currency === 'INR' && open2?.value === 50 && open2?.value_minor === 5000, `the amount written is kept: ₹50, 5000 paise (${open2?.value} / ${open2?.value_minor})`);
+  const renamed = await cr('PATCH', `/pipelines/${yenId}`, { token: owner, body: { name: `Rupee ${run}` } });
+  ok(renamed.status === 200 && renamed.json.pipeline?.currency === 'INR' && renamed.json.deals_relabelled === 0, 'a rename alone keeps the currency');
+  ok((await cr('PATCH', `/pipelines/${yenId}`, { token: owner, body: {} })).status === 400, 'a change with nothing in it is refused');
+
+  const usd = await cr('POST', '/pipelines', { token: owner, body: { name: `Dollar ${run}`, currency: 'USD', stages: [{ name: 'Lead' }] } });
+  const moved = await cr('PATCH', `/deals/${yenOpen.json.deal?.id}`, {
+    token: owner,
+    body: { pipeline_id: usd.json.pipeline?.id, stage_id: usd.json.stages?.[0]?.id },
+  });
+  ok(moved.status === 200 && moved.json.deal?.currency === 'USD' && moved.json.deal?.value === 50, `a deal moved to a dollar pipeline is in dollars, $50 (${moved.json.deal?.currency} ${moved.json.deal?.value})`);
+  const eur = await cr('PATCH', `/deals/${yenOpen.json.deal?.id}`, { token: owner, body: { currency: 'EUR', value: 75 } });
+  ok(eur.status === 200 && eur.json.deal?.currency === 'USD' && eur.json.deal?.value === 75, `a currency sent with an edit is ignored (${eur.json.deal?.currency} ${eur.json.deal?.value})`);
+  const mismatch = await db
+    .query(`update wacrm_deal set currency = 'EUR' where id = $1`, [yenOpen.json.deal?.id])
+    .then(() => 'saved', (e) => e.code);
+  ok(mismatch === '23503', `the database itself refuses a deal in another currency than its pipeline (${mismatch})`);
+
+  console.log('AUTO-REPLY');
+  // Last on purpose: while it is on, every store that writes in gets a message, which would add to
+  // the "sent" counts above. SETUP switches it off and the end of the run switches it off again.
+  const AUTO = 'Hello, welcome to TejoTime! We will reply shortly.';
+  const autoTo = (s) => sent.filter((x) => x.body?.to === s.phone && x.body?.type === 'text' && x.body?.text?.body === AUTO);
+  const sentTo = (s) => sent.filter((x) => x.body?.to === s.phone);
+  // The reply goes out after the webhook has answered Meta, so "nothing was sent" needs a moment.
+  const quiet = () => sleep(1500);
+  ok((await cr('PUT', '/settings', { token: owner, body: { auto_reply_enabled: true, auto_reply_text: '   ' } })).status === 400, 'switching it on with no message is a 400');
+  const on = await cr('PUT', '/settings', { token: owner, body: { auto_reply_enabled: true, auto_reply_text: `  ${AUTO}  ` } });
+  ok(on.status === 200 && on.json.auto_reply_enabled === true && on.json.auto_reply_text === AUTO, `switched on, its message trimmed (${on.status})`);
+  ok((await cr('GET', '/settings', { token: owner })).json.auto_reply_text === AUTO, 'and kept');
+  const E = await store('E', { national: inNational(5) });
+  const F = await store('F', { national: inNational(6) });
+  const G = await store('G', { national: inNational(7) });
+  ok([E, F, G].every((s) => s.status === 201 && s.id), 'three more stores');
+
+  // A store writes twice at once, and Meta re-delivers the first: ONE auto-reply (the claim).
+  const e1 = `wamid.auto-${run}-e1`;
+  await Promise.all([
+    inbound(E.phone, { id: e1, type: 'text', text: { body: 'Hi, is anyone there?' } }),
+    inbound(E.phone, { id: `wamid.auto-${run}-e2`, type: 'text', text: { body: 'Hello?' } }),
+  ]);
+  const firstAuto = await waitFor(() => autoTo(E)[0], 10_000);
+  ok(!!firstAuto && firstAuto.url.includes(`/${WACRM_SENDER}/messages`), 'the auto-reply reaches the store, from the WACRM sender');
+  await inbound(E.phone, { id: e1, type: 'text', text: { body: 'Hi, is anyone there?' } });
+  await quiet();
+  ok(autoTo(E).length === 1, `two messages at once and a re-delivery: one auto-reply (${autoTo(E).length})`);
+  const botRow = await waitFor(async () => (await q('select sender_type, content_text, status from wacrm_message where wamid = $1', [firstAuto?.id]))[0], 5_000);
+  ok(botRow?.sender_type === 'bot' && botRow?.content_text === AUTO && botRow?.status === 'sent', 'it is stored in the chat as the auto-reply (sender bot)');
+  const eConv = (await cr('GET', `/conversations?contactId=${E.id}`, { token: owner })).json.conversations?.[0];
+  const eMsgs = (await cr('GET', `/conversations/${eConv?.id}/messages`, { token: owner })).json.messages ?? [];
+  ok(eMsgs.some((m) => m.message_id === firstAuto?.id && m.sender_type === 'bot' && m.ai_generated === false), 'the inbox lists it, not as an AI reply');
+  ok(
+    eConv?.unread_count === 2 && ['Hi, is anyone there?', 'Hello?'].includes(eConv?.last_message_text) && eConv?.last_reply_at === null,
+    `the chat stays unread (${eConv?.unread_count}), shows the store's message, and has no reply from a person`,
+  );
+  const dashE = (await cr('GET', '/dashboard?days=7&tz=Asia/Kolkata', { token: owner })).json;
+  ok(dashE.attention?.queue?.some((x) => x.conversationId === eConv?.id), 'so the store stays in the reply queue, waiting for a person');
+
+  // A person replies; the auto-reply's own 24 hours are over (backdated), and the store writes again:
+  // still nothing, because a person is talking to it.
+  const human = await cr('POST', '/send', { token: owner, body: { conversation_id: eConv?.id, message_type: 'text', content_text: 'Hi, how can we help?' } });
+  ok(human.status === 200, 'a person replies');
+  await q(`update wacrm_conversation set last_auto_reply_at = now() - interval '25 hours' where id = $1`, [eConv?.id]);
+  await inbound(E.phone, { id: `wamid.auto-${run}-e3`, type: 'text', text: { body: 'Thanks' } });
+  await quiet();
+  ok(autoTo(E).length === 1, 'none within 24 hours of a person’s reply');
+  // 24 quiet hours on both counts: the next message gets one again.
+  await q(
+    `update wacrm_conversation set last_auto_reply_at = now() - interval '25 hours', last_reply_at = now() - interval '25 hours' where id = $1`,
+    [eConv?.id],
+  );
+  await inbound(E.phone, { id: `wamid.auto-${run}-e4`, type: 'text', text: { body: 'Back again' } });
+  ok(!!(await waitFor(() => autoTo(E)[1], 10_000)), 'after 24 quiet hours the next message gets one again');
+
+  // Stop is honoured (marketing-webhook.ts opts the store out), never answered with a greeting.
+  await inbound(F.phone, { id: `wamid.auto-${run}-f1`, type: 'text', text: { body: 'STOP' } });
+  await quiet();
+  const [fRow] = await q('select whatsapp_opted_out from business where id = $1', [F.id]);
+  ok(fRow?.whatsapp_opted_out === true && sentTo(F).length === 0, 'a Stop opts the store out and gets no auto-reply');
+  await inbound(F.phone, { id: `wamid.auto-${run}-f2`, type: 'text', text: { body: 'Hello' } });
+  await quiet();
+  ok(sentTo(F).length === 0, 'nor does anything an opted-out store writes later');
+
+  // A delivery Meta re-sends after an outage of ours: stored, but no "we'll reply shortly" hours late.
+  const lateId = `wamid.auto-${run}-g1`;
+  await inbound(G.phone, { id: lateId, type: 'text', text: { body: 'From this morning' }, timestamp: String(Math.floor(Date.now() / 1000) - 2 * 3600) });
+  await quiet();
+  const [late] = await q('select count(*)::int as n from wacrm_message where wamid = $1', [lateId]);
+  ok(late.n === 1 && sentTo(G).length === 0, 'a message delivered two hours late is stored but gets no auto-reply');
+
+  const off = await cr('PUT', '/settings', { token: owner, body: { auto_reply_enabled: false } });
+  ok(off.status === 200 && off.json.auto_reply_enabled === false && off.json.auto_reply_text === AUTO, 'switched off, its message kept');
+  await inbound(G.phone, { id: `wamid.auto-${run}-g2`, type: 'text', text: { body: 'Hello now' } });
+  await quiet();
+  ok(sentTo(G).length === 0, 'switched off: no auto-reply');
 }
 
 main()
@@ -597,6 +747,8 @@ main()
   })
   .finally(async () => {
     console.log(`\n${pass} passed, ${fail} failed`);
+    // A run that threw inside AUTO-REPLY must not leave it answering the next run's messages.
+    await db.query('update wacrm_settings set auto_reply_enabled = false').catch(() => undefined);
     await db.end().catch(() => undefined);
     stub.close();
     process.exit(fail ? 1 : 0);

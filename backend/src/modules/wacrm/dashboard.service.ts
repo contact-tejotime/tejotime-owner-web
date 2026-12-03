@@ -14,8 +14,9 @@ import { fromMinor } from './pipelines.service';
  *     its phone the store's WhatsApp number, its avatar the store's logo.
  *   - Broadcasts are WhatsApp Messaging batches with source 'wacrm', counted from their messages.
  *   - Team = the active platform-owner admins (WACRM's only users).
- *   - Money: the CRM added deal values across currencies; here only deals in the default currency
- *     (Settings → Deals & currency) are summed, because a total of rupees and dollars means nothing.
+ *   - Money: the CRM added deal values across currencies. Here a total of rupees and dollars is never
+ *     made: each pipeline has one currency (0050), so its stage totals are in that, and the won value
+ *     is one figure per currency, the default currency (Settings → Deals & currency) first.
  *   - Automations, flows and AI arrive in later phases; until then their figures are zero.
  *   - "WhatsApp connected" is whether this server can send (env credentials), not a saved config.
  */
@@ -251,7 +252,7 @@ async function kpis(p: Period, currency: string) {
     resolved_previous: number;
     deals_won: number;
     deals_won_previous: number;
-    deals_won_minor: string;
+    deals_won_by_currency: { currency: string; minor: string }[];
     broadcast_delivered: number;
     broadcast_read: number;
     broadcast_delivered_previous: number;
@@ -270,8 +271,10 @@ async function kpis(p: Period, currency: string) {
          where status = 'closed' and closed_at >= $2::timestamptz and closed_at < $3::timestamptz) as resolved_previous,
        (select count(*)::int from wacrm_deal where status = 'won' and closed_at >= $1::timestamptz) as deals_won,
        (select count(*)::int from wacrm_deal where status = 'won' and closed_at >= $2::timestamptz and closed_at < $3::timestamptz) as deals_won_previous,
-       (select coalesce(sum(value_minor), 0)::text from wacrm_deal
-         where status = 'won' and closed_at >= $1::timestamptz and currency = $4) as deals_won_minor,
+       (select coalesce(json_agg(json_build_object('currency', w.currency, 'minor', w.minor::text)
+                                 order by w.currency <> $4, w.minor desc, w.currency), '[]'::json)
+          from (select currency, sum(value_minor) as minor from wacrm_deal
+                 where status = 'won' and closed_at >= $1::timestamptz group by currency) w) as deals_won_by_currency,
        (select coalesce(sum(delivered), 0)::int from bc where coalesce(scheduled_at, created_at) >= $1::timestamptz) as broadcast_delivered,
        (select coalesce(sum(read), 0)::int from bc where coalesce(scheduled_at, created_at) >= $1::timestamptz) as broadcast_read,
        (select coalesce(sum(delivered), 0)::int from bc
@@ -288,7 +291,9 @@ async function kpis(p: Period, currency: string) {
     resolvedPrevious: r.resolved_previous,
     dealsWon: r.deals_won,
     dealsWonPrevious: r.deals_won_previous,
-    dealsWonValue: fromMinor(r.deals_won_minor, currency),
+    // The default currency's alone, as before (older dashboards read it), and every currency's.
+    dealsWonValue: fromMinor(r.deals_won_by_currency.find((w) => w.currency === currency)?.minor ?? 0, currency),
+    dealsWonValues: r.deals_won_by_currency.map((w) => ({ currency: w.currency, value: fromMinor(w.minor, w.currency) })),
     broadcastDelivered: r.broadcast_delivered,
     broadcastRead: r.broadcast_read,
     broadcastDeliveredPrevious: r.broadcast_delivered_previous,
@@ -296,17 +301,19 @@ async function kpis(p: Period, currency: string) {
   };
 }
 
-async function pipeline(p: Period, currency: string) {
+async function pipeline(p: Period) {
   const [pipelines, stages, stats] = await Promise.all([
-    many<{ id: string; name: string }>('select id, name from wacrm_pipeline order by created_at, id'),
-    many<{ id: string; pipeline_id: string; name: string; color: string; deal_count: number; open_minor: string }>(
-      `select s.id, s.pipeline_id, s.name, s.color,
+    many<{ id: string; name: string; currency: string }>('select id, name, currency from wacrm_pipeline order by created_at, id'),
+    // Every deal in a pipeline is in the pipeline's currency (0050's foreign key), so a stage's
+    // open deals add up in it with no filter.
+    many<{ id: string; pipeline_id: string; name: string; color: string; currency: string; deal_count: number; open_minor: string }>(
+      `select s.id, s.pipeline_id, s.name, s.color, pl.currency,
               (select count(*)::int from wacrm_deal d where d.stage_id = s.id and d.status = 'open') as deal_count,
               (select coalesce(sum(d.value_minor), 0)::text from wacrm_deal d
-                where d.stage_id = s.id and d.status = 'open' and d.currency = $1) as open_minor
+                where d.stage_id = s.id and d.status = 'open') as open_minor
          from wacrm_stage s
+         join wacrm_pipeline pl on pl.id = s.pipeline_id
         order by s.position, s.created_at`,
-      [currency],
     ),
     many<{ pipeline_id: string; won: number; lost: number; avg_days_to_win: number | null; idle_deals: number }>(
       `select pl.id as pipeline_id,
@@ -328,7 +335,7 @@ async function pipeline(p: Period, currency: string) {
       name: s.name,
       color: s.color,
       dealCount: s.deal_count,
-      totalValue: fromMinor(s.open_minor, currency),
+      totalValue: fromMinor(s.open_minor, s.currency),
     })),
     stats: stats.map((s) => ({
       pipelineId: s.pipeline_id,
@@ -422,7 +429,7 @@ export async function overview(days: OverviewRange, timeZone: string | undefined
     replies(p),
     volume(p, tz, unit),
     kpis(p, currency),
-    pipeline(p, currency),
+    pipeline(p),
     campaigns(),
     setup(),
   ]);
@@ -435,7 +442,7 @@ export async function overview(days: OverviewRange, timeZone: string | undefined
     previousStart: p.prevStart,
     previousEnd: p.prevEnd,
     replyTargetMinutes: target,
-    /** The currency deal values are summed in (WACRM addition; see the header comment). */
+    /** The default currency: the won value's first figure (WACRM addition; see the header comment). */
     currency,
     attention: att,
     replies: rep,

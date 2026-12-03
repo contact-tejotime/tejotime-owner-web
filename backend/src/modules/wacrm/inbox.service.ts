@@ -363,7 +363,7 @@ function ownMediaKey(url: string): string {
 }
 
 /** The store's WhatsApp number, refused in plain words when nothing can be sent to it. */
-async function recipientFor(businessId: string): Promise<string> {
+export async function recipientFor(businessId: string): Promise<string> {
   const store = await one<{ phone_full: string | null; whatsapp_phone: string | null }>(
     'select phone_full, whatsapp_phone from business where id = $1',
     [businessId],

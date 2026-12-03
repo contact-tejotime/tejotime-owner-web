@@ -213,6 +213,23 @@ observability/     health.ts (/healthz liveness, /readyz db-readiness)
     on the Send step, and on **delivered** messages only in the history. The rates, by country and
     template category, live only in `backend/src/config/whatsapp-pricing.ts`. They are partner-quoted,
     not read from Meta's own card, so check and correct them there ([docs/wacrm.md](docs/wacrm.md) §8).
+  - **Auto-reply** (0049, client 2026-12-03, [docs/wacrm.md](docs/wacrm.md) §6a): one fixed text from
+    Settings → Inbox, sent back when a store writes in (`auto-reply.service.ts`, after commit, not
+    awaited by the webhook).
+    - Sent at most once per store every 24 hours, never within 24 hours of a person's reply, never
+      for a Stop or an opted-out store, never for a message delivered over an hour late.
+    - One conditional `UPDATE` of `wacrm_conversation.last_auto_reply_at` is the claim, so a
+      re-delivery or two messages at once send one.
+    - It is a `bot` message and never sets `last_reply_at`, so the store stays unread and in the reply
+      queue until a person answers.
+  - **Each pipeline has its own currency** (0050, client 2026-12-03, [docs/wacrm.md](docs/wacrm.md) §9a).
+    - It is chosen in New Pipeline and changeable in Manage Pipelines. A deal is always in its
+      pipeline's currency: the deal form has no currency field, and the API ignores a sent one.
+    - A `(pipeline_id, currency)` foreign key with `ON UPDATE CASCADE` holds the two equal.
+    - A currency change relabels the deals and keeps the amount as written (no exchange rates).
+      `value_minor` is re-scaled only where the decimals differ (`minorShift`).
+    - Settings' default currency is only what a new pipeline starts on. The dashboard's "Deals won"
+      is one figure per currency (`kpis.dealsWonValues`).
   - **Responses** keep the CRM's snake_case row shapes (§16's one exception). Live updates are polled
     (`GET /events`), not Socket.IO.
 - Webhooks: `/webhooks/payments`, `/webhooks/sms` (both inert), and `/webhooks/whatsapp`.
@@ -304,6 +321,14 @@ tip parameter (old signatures dropped); `card_payment_complete` splits the charg
   `scheduled` statuses. **A draft has no `whatsapp_message` rows.**
 - **An expression index** on `coalesce(nullif(whatsapp_phone,''), phone_full)`, for inbound lookup.
 - **No triggers:** every WACRM write sets `updated_at = now()`, because live updates poll on it.
+
+0049 is the WACRM auto-reply: `wacrm_settings.auto_reply_enabled` / `auto_reply_text` (on only with
+words, ≤ 1024 characters) and `wacrm_conversation.last_auto_reply_at`, its once-a-day claim.
+
+0050 gives each WACRM pipeline its own currency: `wacrm_pipeline.currency` (ISO 4217), backfilled
+from the currency most of its deals used, and `fk_wacrm_deal_pipeline_currency`, a foreign key from
+`wacrm_deal (pipeline_id, currency)` to `wacrm_pipeline (id, currency)` with `ON UPDATE CASCADE`. A
+deal in another currency than its pipeline was relabelled, its written amount kept.
 
 Notable constraints and conventions:
 - UUID PKs (`gen_random_uuid()`); `pgcrypto` + `pg_trgm` extensions.
@@ -875,7 +900,9 @@ code was ported from a Supabase app, and the guard fails on any of:
 - a link to a CRM screen without the `/wacrm` prefix.
 
 `npm run test:wacrm-events` checks the de-duplication in its poller
-(`admin-panel/src/wacrm/realtime/dedupe.ts`, import-free). `admin-panel/src/wacrm` is a one-time
+(`admin-panel/src/wacrm/realtime/dedupe.ts`, import-free). `npm run test:wacrm-dates` checks the
+deal date helpers (`admin-panel/src/wacrm/lib/date-only.ts`, import-free) in New York time, where a
+UTC parse of "YYYY-MM-DD" gives the day before. `admin-panel/src/wacrm` is a one-time
 port, not a mirror: no generator keeps it in step with the CRM's upstream.
 
 > These checks are **not wired into CI**. Run them manually after touching the theme engine, the
@@ -1081,7 +1108,11 @@ Checklist for any owner-facing change:
         sent;
       - the broadcast wizard's store tick list: only the ticked stores are sent to, and nothing ticked
         is nobody, never everyone;
-      - pipelines and the dashboard.
+      - pipelines and the dashboard;
+      - each pipeline's own currency: a deal always in it, a change relabelling its deals with the
+        amount kept, the won value per currency, and the database refusing a mismatch;
+      - the auto-reply: once per store a day, one for two messages at once, none after a person's
+        reply, a Stop, a late delivery or while off; the chat stays unread and in the reply queue.
     - **Cost:** re-runnable; three admin logins and eight of the hour's 30 broadcast sends.
   - `backend/scripts/smoke-wacrm-webhook-db.ts` (`npx tsx`; a migrated throwaway DB; refuses
     `backend/.env`'s DB) runs the real webhook SQL of all three consumers together and deletes what

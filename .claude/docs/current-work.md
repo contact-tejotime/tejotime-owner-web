@@ -1,6 +1,6 @@
 # Current work
 
-**Last updated:** 2026-12-02 · branch `paypal`.
+**Last updated:** 2026-12-03 · branch `paypal`.
 
 This is the living document. Update it when the state of play changes; the other five docs describe
 the system as designed, this one describes where it actually is.
@@ -8,6 +8,41 @@ the system as designed, this one describes where it actually is.
 ---
 
 ## 1. What is in flight
+
+### WACRM: one currency per pipeline, and a calendar for the close date (2026-12-03, uncommitted on `paypal`)
+
+- **What (client, 2026-12-03):** the board showed ₹ deals as "US$" totals, because each deal picked
+  its currency while every total used the one default currency. Now New Pipeline asks for the
+  currency, Manage Pipelines can change it, and the deal form has no currency field: a deal is
+  always in its pipeline's currency. The Expected Close Date opens a month calendar. Write-up:
+  docs/wacrm.md §9a.
+- **Migrations 0049 and 0050 were applied to preprod on 2026-12-03** (the user's go-ahead). A
+  read-only check after it found one pipeline ("Sales Pipeline", INR, 2 deals), no deal in another
+  currency than its pipeline, and all five new constraints. Preprod's default currency is INR. The
+  "US$" in the client's screenshot was the panel's USD fallback while `/me` failed for want of 0049.
+  Production still needs both.
+- **Verified (run, 2026-12-03, throwaway DB `tt_wacrm_autoreply`, API on :8081):**
+  - the backfill on planted pipelines: the majority currency, a tie to the newest deal, the default
+    for an empty one, and ¥300 → $300.00; a re-run of the file changes nothing;
+  - `smoke-wacrm.mjs` 142/142 (17 new);
+  - `wacrm-routes.test.ts` 38/38 (3 new);
+  - `npm run test:wacrm-dates` 22/22 (new);
+  - backend and admin-panel `tsc --noEmit` clean, eslint clean on the changed files (two "unused
+    disable" warnings were already there), `check:wacrm` clean.
+  - Not clicked through in a browser.
+
+### WACRM auto-reply (2026-12-03, uncommitted on `paypal`)
+
+- **What:** Settings → Inbox → Auto-reply. One fixed text, sent back when a store writes to the WACRM
+  number: once per store every 24 hours, never within 24 hours of a person's reply, never for a Stop,
+  an opted-out store or a message delivered over an hour late. Write-up: docs/wacrm.md §6a.
+- **Migration 0049 (`0049_wacrm_auto_reply.sql`) was applied to preprod on 2026-12-03.** A backend
+  with this code answers 500 on WACRM's `/me` and `/settings` against a database without it (both
+  read the new columns), so apply it before deploying this code anywhere else.
+- **Verified (run, 2026-12-03, throwaway DB `tt_wacrm_autoreply` on local Postgres 18, API on :8081):**
+  `smoke-wacrm.mjs` 125/125 (18 new); `smoke-wacrm-webhook-db.ts` 38/38; backend `vitest` 67 files,
+  982 tests; admin-panel `tsc --noEmit` clean, eslint clean on the changed files, `check:wacrm` clean.
+  Not clicked through in a browser.
 
 ### WACRM: the WhatsApp CRM inside the admin panel, Phase 1 (2026-12-02)
 

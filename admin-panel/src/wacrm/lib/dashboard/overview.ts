@@ -78,7 +78,10 @@ export interface OverviewKpis {
   resolvedPrevious: number
   dealsWon: number
   dealsWonPrevious: number
+  /** Won value in the default currency only (kept for older screens). */
   dealsWonValue: number
+  /** Won value per currency, the default currency first: rupees and dollars are never added (0050). */
+  dealsWonValues?: { currency: string; value: number }[]
   broadcastDelivered: number
   broadcastRead: number
   broadcastDeliveredPrevious: number
@@ -103,7 +106,8 @@ export interface PipelineStats {
 }
 
 export interface OverviewPipeline {
-  pipelines: { id: string; name: string }[]
+  /** Each with its own currency (0050), which its stages' totals are in. */
+  pipelines: { id: string; name: string; currency?: string }[]
   stages: PipelineStageStat[]
   stats: PipelineStats[]
 }
