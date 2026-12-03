@@ -17,6 +17,7 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { wacrmFetch } from "@wacrm/data/client";
+import { CURRENCIES } from "@wacrm/lib/currency";
 import type { Pipeline, PipelineStage } from "@wacrm/types";
 import {
   buildStageUpdateRows,
@@ -60,8 +61,11 @@ interface PipelineSettingsProps {
   onOpenChange: (open: boolean) => void;
   pipeline: Pipeline;
   stages: PipelineStage[];
+  /** How many deals the pipeline holds: a currency change relabels them all. */
+  dealCount: number;
   onPipelinesChanged: () => void;
   onStagesChanged: () => void;
+  onDealsChanged: () => void;
   onCreateNewPipeline: () => void;
 }
 
@@ -70,13 +74,16 @@ export function PipelineSettings({
   onOpenChange,
   pipeline,
   stages,
+  dealCount,
   onPipelinesChanged,
   onStagesChanged,
+  onDealsChanged,
   onCreateNewPipeline,
 }: PipelineSettingsProps) {
   const t = useTranslations("Pipelines.settings");
 
   const [name, setName] = useState(pipeline.name);
+  const [currency, setCurrency] = useState(pipeline.currency);
   const [localStages, setLocalStages] = useState<PipelineStage[]>(stages);
   const [newStageName, setNewStageName] = useState("");
   const [newStageColor, setNewStageColor] = useState(STAGE_COLORS[0]);
@@ -99,6 +106,7 @@ export function PipelineSettings({
     }
     wasOpen.current = true;
     setName(pipeline.name);
+    setCurrency(pipeline.currency);
     setLocalStages(sortByPosition(stages));
     setShowDeleteConfirm(false);
   }, [open, pipeline, stages]);
@@ -134,8 +142,13 @@ export function PipelineSettings({
     // deleted in another tab meanwhile is left out rather than recreated.
     const stageRows = buildStageUpdateRows(localStages, existingIds);
 
+    // A new currency relabels every deal in the pipeline on the server, amounts as written.
+    const currencyChanged = currency !== pipeline.currency;
     const [renameRes, stagesRes] = await Promise.all([
-      wacrmFetch(`/pipelines/${pipeline.id}`, { method: "PATCH", body: { name: name.trim() } }),
+      wacrmFetch(`/pipelines/${pipeline.id}`, {
+        method: "PATCH",
+        body: { name: name.trim(), ...(currencyChanged ? { currency } : {}) },
+      }),
       wacrmFetch(`/pipelines/${pipeline.id}/stages`, {
         method: "PUT",
         body: {
@@ -159,6 +172,7 @@ export function PipelineSettings({
     onOpenChange(false);
     onPipelinesChanged();
     onStagesChanged();
+    if (currencyChanged) onDealsChanged();
     toast.success(t("toastSaved"));
   }
 
@@ -251,6 +265,36 @@ export function PipelineSettings({
                   onChange={(e) => setName(e.target.value)}
                   className="border-border bg-muted text-foreground"
                 />
+              </div>
+
+              <div className="grid gap-2">
+                <Label htmlFor="pipeline-currency" className="text-muted-foreground">
+                  {t("currency")}
+                </Label>
+                <select
+                  id="pipeline-currency"
+                  value={currency}
+                  onChange={(e) => setCurrency(e.target.value)}
+                  className="h-9 w-full rounded-lg border border-border bg-muted px-2.5 text-sm text-foreground outline-none focus:border-primary focus:ring-1 focus:ring-primary"
+                >
+                  {/* A code not in the picker (set through the API) still shows as itself. */}
+                  {!CURRENCIES.some((c) => c.code === pipeline.currency) && (
+                    <option value={pipeline.currency}>{pipeline.currency}</option>
+                  )}
+                  {CURRENCIES.map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.code} — {c.label} ({c.symbol})
+                    </option>
+                  ))}
+                </select>
+                {currency !== pipeline.currency && dealCount > 0 ? (
+                  <p className="flex items-start gap-1.5 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-xs text-amber-700 dark:text-amber-400">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    {t("currencyChangeWarning", { count: dealCount, from: pipeline.currency, to: currency })}
+                  </p>
+                ) : (
+                  <p className="text-xs text-muted-foreground">{t("currencyDesc")}</p>
+                )}
               </div>
 
               <div className="grid gap-2">

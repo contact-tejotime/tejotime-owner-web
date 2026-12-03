@@ -24,26 +24,42 @@ const WACRM_ACCOUNT_NAME = 'TejoTime';
 export interface WacrmSettings {
   default_currency: string;
   reply_target_minutes: number;
+  /** The auto-reply (auto-reply.service.ts): sent to a store that writes in, when switched on. */
+  auto_reply_enabled: boolean;
+  auto_reply_text: string;
 }
 
+const SETTINGS_COLUMNS = 'default_currency, reply_target_minutes, auto_reply_enabled, auto_reply_text';
+
 export async function getSettings(): Promise<WacrmSettings> {
-  const row = await one<WacrmSettings>('select default_currency, reply_target_minutes from wacrm_settings where id');
+  const row = await one<WacrmSettings>(`select ${SETTINGS_COLUMNS} from wacrm_settings where id`);
   // The migration seeds the row; this only guards a database migrated by hand.
-  return row ?? { default_currency: 'INR', reply_target_minutes: 5 };
+  return row ?? { default_currency: 'INR', reply_target_minutes: 5, auto_reply_enabled: false, auto_reply_text: '' };
 }
 
 export async function updateSettings(patch: Partial<WacrmSettings>): Promise<WacrmSettings> {
-  const row = await one<WacrmSettings>(
-    `insert into wacrm_settings (id, default_currency, reply_target_minutes, updated_at)
-     values (true, coalesce($1, 'INR'), coalesce($2, 5), now())
-     on conflict (id) do update set
-       default_currency = coalesce($1, wacrm_settings.default_currency),
-       reply_target_minutes = coalesce($2, wacrm_settings.reply_target_minutes),
-       updated_at = now()
-     returning default_currency, reply_target_minutes`,
-    [patch.default_currency ?? null, patch.reply_target_minutes ?? null],
-  );
-  return row!;
+  try {
+    const row = await one<WacrmSettings>(
+      `insert into wacrm_settings (id, default_currency, reply_target_minutes, auto_reply_enabled, auto_reply_text, updated_at)
+       values (true, coalesce($1, 'INR'), coalesce($2, 5), coalesce($3, false), coalesce($4, ''), now())
+       on conflict (id) do update set
+         default_currency = coalesce($1, wacrm_settings.default_currency),
+         reply_target_minutes = coalesce($2, wacrm_settings.reply_target_minutes),
+         auto_reply_enabled = coalesce($3, wacrm_settings.auto_reply_enabled),
+         auto_reply_text = coalesce($4, wacrm_settings.auto_reply_text),
+         updated_at = now()
+       returning ${SETTINGS_COLUMNS}`,
+      [patch.default_currency ?? null, patch.reply_target_minutes ?? null, patch.auto_reply_enabled ?? null, patch.auto_reply_text ?? null],
+    );
+    return row!;
+  } catch (err) {
+    // Switching on with no text (or clearing the text while on): a partial PUT can only be judged
+    // against the stored row, so the database's check is the rule and this is its plain words.
+    if ((err as { code?: string; constraint?: string }).constraint === 'ck_wacrm_settings_auto_reply_on') {
+      throw Errors.validation('Write the auto-reply message before switching it on');
+    }
+    throw err;
+  }
 }
 
 /** What the sender can do right now, from env alone (there is no connect screen any more). */

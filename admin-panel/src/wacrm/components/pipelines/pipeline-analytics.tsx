@@ -17,11 +17,12 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@wacrm/components/ui/tooltip";
-import { useAuth } from "@wacrm/hooks/use-auth";
 import { formatCurrency } from "@wacrm/lib/currency";
 import { useTranslations } from "next-intl";
 
 interface PipelineAnalyticsProps {
+  /** The pipeline's currency (0050): every deal in it is in this one. */
+  currency: string;
   stages: PipelineStage[];
   deals: Deal[];
 }
@@ -46,9 +47,8 @@ function computeStageProbability(
   return 0.1 + t * (0.9 - 0.1);
 }
 
-export function PipelineAnalytics({ stages, deals }: PipelineAnalyticsProps) {
+export function PipelineAnalytics({ stages, deals, currency }: PipelineAnalyticsProps) {
   const t = useTranslations("Pipelines.analytics");
-  const { defaultCurrency } = useAuth();
   const sortedStages = useMemo(
     () => [...stages].sort((a, b) => a.position - b.position),
     [stages],
@@ -106,21 +106,21 @@ export function PipelineAnalytics({ stages, deals }: PipelineAnalyticsProps) {
         <Metric
           icon={<DollarSign className="h-4 w-4 text-primary" />}
           label={t("pipelineValue")}
-          value={formatCurrency(stats.totalValue, defaultCurrency)}
+          value={formatCurrency(stats.totalValue, currency)}
           tooltip={t("pipelineValueTooltip")}
           t={t}
         />
         <Metric
           icon={<Target className="h-4 w-4 text-blue-600" />}
           label={t("avgDealSize")}
-          value={formatCurrency(stats.avgValue, defaultCurrency)}
+          value={formatCurrency(stats.avgValue, currency)}
           tooltip={t("avgDealSizeTooltip")}
           t={t}
         />
         <Metric
           icon={<TrendingUp className="h-4 w-4 text-purple-600" />}
           label={t("weightedValue")}
-          value={formatCurrency(stats.weightedValue, defaultCurrency)}
+          value={formatCurrency(stats.weightedValue, currency)}
           tooltip={t("weightedValueTooltip")}
           t={t}
         />

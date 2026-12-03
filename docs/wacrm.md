@@ -25,8 +25,10 @@ app are not involved, so the three-surface rule (CLAUDE.md §11.1) does not appl
 | Contacts | **The stores, read-only.** No adding, importing, editing or deleting. Notes *about* a store are still allowed. |
 | Tags and custom fields | **Gone from every screen** (client, 2026-12-03, §4a). The API keeps them, so drafts saved earlier still send. |
 | Templates | The CRM's **Meta-synced** template manager stays: sync, create, edit, delete. It needs `WHATSAPP_WABA_ID`. WhatsApp Messaging keeps its own templates in code. |
-| Settings | **Removed:** WhatsApp credentials (they are env), Your profile, Login & security, Appearance, API keys. **Kept:** Overview, Templates, Quick replies, Inbox, Deals & currency, and Team members (a read-only list of the owner admins). Fields & tags was removed on 2026-12-03. |
+| Settings | **Removed:** WhatsApp credentials (they are env), Your profile, Login & security, Appearance, API keys. **Kept:** Overview, Templates, Quick replies, Inbox, Deals & currency, and Team members (a read-only list of the owner admins). Fields & tags was removed on 2026-12-03. Inbox gained the **auto-reply** on 2026-12-03 (§6a). |
+| Auto-reply | **One fixed text, text only** (client, 2026-12-03, §6a): sent back when a store writes in, once a day per store, never while a person is talking to it. Keyword rules, menus and AI replies stay in Phases 2 and 3. |
 | Dashboard | Until the first conversation, it shows a **"Get set up" checklist with two steps**: WhatsApp sending is set up, and a template is approved. The CRM's "Connect WhatsApp" became that read-only check, "Add contacts" is gone (contacts are the stores), and "Add another owner" was removed on 2026-12-02. |
+| Pipeline currency | **Each pipeline has its own currency** (client, 2026-12-03, §9a), chosen when it is made and changeable in Manage Pipelines. Every deal in it is in that currency, so the deal form no longer asks. Settings' default currency is only what a new pipeline starts on. |
 | Opted-out stores | **The Inbox may message them.** Broadcasts still skip them, using WhatsApp Messaging's exclusion rules. |
 | Access | Owner admins only. The API refuses everyone else (`requireOwner`), the proxy answers 403, and the sidebar hides the link. |
 | Database | Only the changes that are needed: reuse what exists and add the rest, prefixed `wacrm_`. |
@@ -42,7 +44,7 @@ Never ported:
 
 | Part | Path |
 |---|---|
-| Migration | `backend/db/migrations/0048_wacrm.sql` |
+| Migrations | `backend/db/migrations/0048_wacrm.sql`; `0049_wacrm_auto_reply.sql` (§6a); `0050_wacrm_pipeline_currency.sql` (§9a) |
 | API module | `backend/src/modules/wacrm/` (one `*.routes.ts` + `*.service.ts` per area, `wacrm-webhook.ts`, `stores.ts`) |
 | Pure helpers (ported with their upstream tests) | `backend/src/lib/wacrm-*.ts` |
 | Mount | `adminRouter.use('/wacrm', requireOwner, wacrmRouter)` in `modules/admin/admin.routes.ts`, so everything is under `/api/v1/admin/wacrm` |
@@ -78,6 +80,15 @@ already mean something else here.
 | Inbox | `wacrm_conversation` (**one per store**, unique `business_id`), `wacrm_message` (unique `wamid`), `wacrm_reaction` (soft delete), `wacrm_pending_status`, `wacrm_notification` (the recipient is an admin) |
 | Templates | `wacrm_template` (unique name + language) |
 | Pipelines | `wacrm_pipeline`, `wacrm_stage`, `wacrm_deal` (`value_minor bigint`: integer minor units, like every amount in this schema) |
+
+0050 gives every pipeline its own currency (§9a): `wacrm_pipeline.currency` (ISO 4217, `ck_wacrm_pipeline_currency`),
+filled from the currency most of its deals used, and a foreign key `(pipeline_id, currency)` →
+`wacrm_pipeline (id, currency)` (`fk_wacrm_deal_pipeline_currency`, `ON UPDATE CASCADE`) that keeps a
+deal's currency equal to its pipeline's.
+
+0049 adds the auto-reply (§6a): `wacrm_settings.auto_reply_enabled` and `auto_reply_text` (≤ 1024
+characters, and switched on only with words: `ck_wacrm_settings_auto_reply_on`), and
+`wacrm_conversation.last_auto_reply_at`, its once-a-day claim.
 
 Existing tables, additive only:
 - **`business`:** an expression index on `coalesce(nullif(whatsapp_phone,''), phone_full)`, for
@@ -171,7 +182,8 @@ The client removed tags and custom fields from every WACRM screen:
 | Field | Rule |
 |---|---|
 | `last_inbound_at` | every store message (webhook) |
-| `last_reply_at` | every agent message that did not fail (send; a later failure recomputes it) |
+| `last_reply_at` | every agent message that did not fail (send; a later failure recomputes it from agent messages only). **The auto-reply never sets it**: it means a *person* answered. |
+| `last_auto_reply_at` | the last auto-reply's claim (§6a) |
 | `closed_at` | set when the status becomes closed, cleared when it reopens; a store's new message reopens it |
 
 **Sending**
@@ -222,6 +234,50 @@ net.
 
 A store owner's STOP still goes through the existing `applyOptOut`. That also opts the number out as
 a *customer* at every store (§13).
+
+A new message (not a replay, not a reaction) is then handed to the auto-reply, after commit (§6a).
+
+## 6a. Auto-reply (client, 2026-12-03)
+
+**What it is.** In **Settings → Inbox → Auto-reply** the platform owner switches it on and writes
+one message. When a store writes to the WACRM number, that message goes straight back, so the store
+knows it was received. It is plain text: the store's own message has just opened WhatsApp's 24-hour
+window, so no template is needed, and Meta does not charge for it. The owner still answers by hand.
+
+**When it is sent** (`backend/src/modules/wacrm/auto-reply.service.ts`). All of these must hold:
+- it is switched on, with a message;
+- the store's message is not a Stop (`replyIntent`, the same words and button payload WhatsApp
+  Messaging honours), and the store is not opted out or marked invalid;
+- the message reached us within **60 minutes** of being sent, so a delivery Meta re-sends after an
+  outage of ours gets no "we'll reply shortly" hours late (past 24 hours Meta would refuse it anyway);
+- no auto-reply went to this store in the last **24 hours**, so two bots can never answer each other
+  for ever;
+- **no person replied** to the store in the last 24 hours (`last_reply_at`): someone is talking to it.
+
+The last two are **one conditional `UPDATE` of `last_auto_reply_at`** (the claim). Two messages that
+arrive together, or one Meta delivers twice, therefore send one reply. A claim is never handed back:
+when Meta refuses the send, it is logged and not tried again until the 24 hours are over, so a reply
+can never go out twice. The 60 minutes and 24 hours are constants in that file, not settings.
+
+**How it is sent.** From the marketing sender, through the inbox's own `recipientFor` and
+`sendWhatsAppMessage`, so test mode (`WHATSAPP_TEST_TO`) and the country rules apply as for a typed
+reply. The webhook does not wait for it (Meta wants its 200 quickly). The claim, not Meta's retry,
+keeps it to one. Each decision is logged as `WACRM auto-reply` with its `outcome` (`sent`, `off`,
+`stop`, `opted_out`, `stale`, `recent`, `recipient`, `failed`, `not_ready`).
+
+**What the owner sees.**
+- The reply is stored as a **`bot` message** (`ai_generated` false). The chat shows it on the
+  business side, labelled **Auto-reply**.
+- It does **not** change the conversation's preview, unread count or `last_reply_at`. The store's own
+  message stays on top, the chat stays unread, and the store stays in the dashboard's reply queue and
+  out of the response-time figures until a person answers.
+- It does count as an outgoing message in the dashboard's volume chart, and a failed one in the
+  failed tile, like any other message.
+
+**Settings API.** `PUT /settings` takes `auto_reply_enabled` (boolean) and `auto_reply_text` (trimmed,
+≤ 1024 characters). Either can be sent alone. Switching on with no stored text is a 400 ("Write the
+auto-reply message before switching it on"), judged against the stored row by the database check.
+The text is kept when the reply is switched off.
 
 ## 7. Media
 
@@ -407,6 +463,43 @@ top**. Display only: nothing is billed from it.
   `protectedTemplateNames()` in `templates.service.ts`.
 - **Sending:** the inbox's template picker and the broadcast wizard offer only APPROVED templates.
 
+## 9a. Pipelines: one currency per pipeline (client, 2026-12-03)
+
+The CRM let each deal pick its currency, while the board, its analytics and the dashboard added the
+values up in the one default currency. ₹300 deals showed as "US$300" on a default of USD. The
+client's rule: **the currency belongs to the pipeline.**
+
+- **Choosing it.** New Pipeline asks for the currency, starting on the default (Settings → Deals &
+  currency). The first pipeline, made by the board itself, is in the default. Manage Pipelines can
+  change it.
+- **Deals.** A deal is always in its pipeline's currency. The deal form has no currency field; its
+  Value shows the pipeline's symbol. `POST` and `PATCH /deals` still accept a `currency` from
+  older forms and ignore it.
+- **The database holds it.** `fk_wacrm_deal_pipeline_currency` refuses a deal in another currency
+  than its pipeline, and `ON UPDATE CASCADE` carries the deals along when the pipeline's changes.
+- **Changing a pipeline's currency** relabels all its deals and **keeps the amount as written**:
+  there are no exchange rates, so ₹300 becomes $300. Manage Pipelines warns before saving. Only where
+  the two currencies have a different number of decimals is `value_minor` re-scaled (₹50.00 is 5000
+  paise, ¥50 is 50), first, inside the same transaction (`minorShift` in `pipelines.service.ts`).
+  `PATCH /pipelines/:id` answers `deals_relabelled`.
+- **Moving a deal to another pipeline** (the API allows it; no screen does it) gives it the target's
+  currency the same way.
+- **Locks.** Creating or editing a deal takes its pipeline `FOR SHARE` first, and a currency change
+  takes it `FOR UPDATE`, so a change never misses a deal saved at the same moment. Both take the
+  pipeline before the deal, so they cannot deadlock.
+- **The 0050 backfill.** A pipeline takes the currency most of its deals use (a tie goes to the
+  newest deal's), else the default currency, else INR. A deal in another currency is relabelled to
+  it, keeping its amount as written.
+- **Totals.** The board's columns and the analytics cards use the pipeline's currency. On the
+  dashboard, the pipeline card shows the chosen pipeline's stages in its own currency. "Deals won"
+  shows **one figure per currency**, the default first ("₹1,200 + $300"). Its old
+  `dealsWonValue` (the default currency only) stays for older screens.
+- **The expected close date** opens a month calendar (`components/ui/date-picker.tsx`), because
+  the native date box showed "dd-mm-yyyy" with its calendar icon invisible on the dark theme. Dates
+  are read and written with local date parts (`lib/date-only.ts`), never through UTC. The deal
+  card used `new Date("YYYY-MM-DD")` and printed the day before for anyone west of UTC; it now uses
+  the same helper.
+
 ## 10. Live updates (polling)
 
 The CRM used Supabase Realtime. WACRM **polls**:
@@ -506,9 +599,9 @@ stay unchanged. This is a deliberate exception to TejoTime's camelCase DTOs, and
 
 | Area | Routes | Limiter |
 |---|---|---|
-| Session | `GET /me`, `GET /health`, `GET /members`, `GET\|PUT /settings` | wacrmRead / wacrmWrite |
+| Session | `GET /me`, `GET /health`, `GET /members`, `GET\|PUT /settings` (currency, reply target, auto-reply §6a) | wacrmRead / wacrmWrite |
 | Live updates | `GET /events?since`, `POST /presence`; `GET /presence` | wacrmPoll; wacrmRead |
-| Dashboard | `GET /dashboard?days&tz` (days 1, 7, 30, 90), `GET /dashboard/activity` | wacrmRead |
+| Dashboard | `GET /dashboard?days&tz` (days 1, 7, 30, 90; each pipeline with its `currency`, and `kpis.dealsWonValues` per currency, §9a), `GET /dashboard/activity` | wacrmRead |
 | Contacts | `GET /contacts?search&tagIds&page&pageSize`, `GET /contacts/:id` | wacrmRead |
 | About a store | `GET\|POST\|DELETE /contacts/:id/tags`, `GET\|PUT /contacts/:id/custom-values` (no screen since 2026-12-03, §4a), `GET\|POST /contacts/:id/notes`, `DELETE /notes/:id` | wacrmRead / wacrmWrite |
 | Catalogues | `GET\|POST /tags`, `PUT\|DELETE /tags/:id`; the same for `/custom-fields` (both with no screen since 2026-12-03, §4a); `GET\|POST /quick-replies`, `PATCH\|DELETE /quick-replies/:id` | wacrmRead / wacrmWrite |
@@ -516,7 +609,7 @@ stay unchanged. This is a deliberate exception to TejoTime's camelCase DTOs, and
 | Sending | `POST /send` (text, media, template, interactive), `POST /react` | wacrmSend (60/min) |
 | Notifications | `GET /notifications`, `POST /notifications/read` | wacrmRead / wacrmWrite |
 | Media | `POST /uploads/sign`, `GET /media/*`, `GET /media/meta/:mediaId` | wacrmUpload (120/h) / wacrmRead |
-| Pipelines | `GET\|POST /pipelines`, `PATCH\|DELETE /pipelines/:id`, `GET\|POST\|PUT /pipelines/:id/stages`, `DELETE /stages/:id` (409 `STAGE_HAS_DEALS`), `GET /deals?pipelineId&contactId`, `POST /deals`, `PATCH\|DELETE /deals/:id` | wacrmRead / wacrmWrite |
+| Pipelines | `GET\|POST /pipelines` (`currency`, ISO 4217, else the default), `PATCH\|DELETE /pipelines/:id` (a name and/or a `currency`; answers `deals_relabelled`, §9a), `GET\|POST\|PUT /pipelines/:id/stages`, `DELETE /stages/:id` (409 `STAGE_HAS_DEALS`), `GET /deals?pipelineId&contactId`, `POST /deals`, `PATCH\|DELETE /deals/:id` (a deal is in its pipeline's currency; a `currency` sent is ignored) | wacrmRead / wacrmWrite |
 | Broadcasts | `GET /broadcasts`, `POST /broadcasts/audience` (`withStores`: the store list; `template_id`: the cost estimate, §8), `POST /broadcasts`, `GET /broadcasts/:id`, `GET /broadcasts/:id/recipients?status`, `POST /broadcasts/:id/send\|cancel\|retry-failed`, `DELETE /broadcasts/:id` | Sending, sending a draft and retrying share WhatsApp Messaging's `whatsappBatchCreate` (30/h). The rest use wacrmRead / wacrmWrite. |
 | Templates | `GET /templates`; `POST /templates/sync`, `POST /templates`, `PATCH\|DELETE /templates/:id` | wacrmRead; wacrmTemplateWrite (30/h) |
 
@@ -557,10 +650,11 @@ id are set.
 
 | What | How to run | Proves |
 |---|---|---|
-| Unit (vitest + supertest), 8 files, 151 tests | `cd backend && npm test`: `wacrm-routes`, `wacrm-broadcast`, `wacrm-libs`, `wacrm-template-*` (3), `whatsapp-wacrm-client`, `whatsapp-cost` | The owner-only matrix over every route; validation; demo stores 404; protected templates; audience rules; the ported pure helpers with their upstream cases; the WhatsApp client additions; the cost (rates by country and category, GST, unpriced messages, delivered only, test mode, the SQL market case) |
-| `backend/scripts/smoke-wacrm.mjs` (107 checks) | Running API + migrated throwaway DB (header of the script) | The end to end: 401/403, contacts = stores (named without " Owner" on /contacts, the dashboard, the activity feed and notifications), tags/notes/values, signed inbound (replay, stranger, customer sender), `?contactId`, `/events`, reply + forward-only statuses + plain failure reasons, reactions, owner-only photo, assignment notification, template sync + locks, broadcast exclusions / send / idempotency / failure / retry / funnel / cost (the Send step's estimate, nothing until delivered, the delivered message in the page and the list, none for a draft) / draft → send / no delete / the store tick list (`withStores`, `contactIds`, nothing ticked = nobody), pipeline + dashboard + activity |
+| Unit (vitest + supertest), 8 files, 156 tests | `cd backend && npm test`: `wacrm-routes`, `wacrm-broadcast`, `wacrm-libs`, `wacrm-template-*` (3), `whatsapp-wacrm-client`, `whatsapp-cost` | The owner-only matrix over every route; validation (including the auto-reply settings, and switching it on with no text as a plain 400; a pipeline's currency, and the deal re-scaling a currency change does, §9a); demo stores 404; protected templates; audience rules; the ported pure helpers with their upstream cases; the WhatsApp client additions; the cost (rates by country and category, GST, unpriced messages, delivered only, test mode, the SQL market case) |
+| `backend/scripts/smoke-wacrm.mjs` (142 checks; the 15 before the last 18 are the pipeline currency, the last 18 the auto-reply) | Running API + migrated throwaway DB (header of the script) | The end to end: 401/403, contacts = stores (named without " Owner" on /contacts, the dashboard, the activity feed and notifications), tags/notes/values, signed inbound (replay, stranger, customer sender), `?contactId`, `/events`, reply + forward-only statuses + plain failure reasons, reactions, owner-only photo, assignment notification, template sync + locks, broadcast exclusions / send / idempotency / failure / retry / funnel / cost (the Send step's estimate, nothing until delivered, the delivered message in the page and the list, none for a draft) / draft → send / no delete / the store tick list (`withStores`, `contactIds`, nothing ticked = nobody), pipeline + dashboard + activity, the pipeline currency (§9a: made in yen, an unknown code refused, an older form's currency ignored, the won value per currency with the default first, the pipeline card in the pipeline's currency, a change relabelling its deals with the amount kept and re-scaled for the yen, a rename keeping it, a moved deal taking the target's currency, the database refusing a mismatch), and the auto-reply (§6a: no switching on without a message; one reply from the WACRM sender, stored as `bot`, the chat still unread and in the reply queue; two messages at once plus a re-delivery send ONE; none within 24 hours of the last one or of a person's reply, one again after; none for a Stop, an opted-out store, a message delivered two hours late, or while switched off) |
 | `backend/scripts/smoke-wacrm-webhook-db.ts` (38 checks) | `DATABASE_URL=<throwaway> npx tsx scripts/smoke-wacrm-webhook-db.ts` | The real webhook SQL of all three consumers together: attribution, the buffer, reopening, media kinds, template events, and that WhatsApp Messaging still records the same reply |
 | `npm run test:wacrm-events` (17) | Repo root | The poller's de-duplication |
+| `npm run test:wacrm-dates` (22) | Repo root, run in New York time | The deal date helpers (`lib/date-only.ts`): the local day kept where a UTC parse gives the day before, impossible dates refused, the calendar's six-week grid across a daylight-saving change |
 | `npm run check:wacrm` | Repo root | No Supabase, no stray `/api/` fetch, no un-prefixed link |
 | Regression | `smoke-whatsapp-marketing.mjs`, `smoke-whatsapp.mjs` | WhatsApp Messaging and the customer messages unchanged |
 
@@ -585,9 +679,11 @@ refusals, the error shape, and CSS isolation. Clicking through every screen is s
 
 What to check:
 - the inbox (filters, reply, attachments, voice note, quick reply, template, reaction, assign);
+- the auto-reply: switch it on in Settings → Inbox, then replay a text from a store; the reply shows
+  in the chat labelled **Auto-reply**, and the chat stays unread;
 - notifications;
 - contacts (read-only) and notes;
-- pipelines (drag a deal);
+- pipelines (drag a deal; New Pipeline's currency; a deal's Value in that currency, with no currency field; the close-date calendar; Manage Pipelines' currency change and its warning);
 - broadcasts (draft, send, stop, retry);
 - templates (sync, lock);
 - the dashboard (range tabs, New ▾).
@@ -626,6 +722,8 @@ Then confirm the access rules:
   - Waits and time-based triggers on node-cron.
   - The CRM's `send_webhook` step is dropped.
   - Dashboard sections for automations and flows already exist, and return zeros until then.
+  - The fixed auto-reply (§6a) shipped ahead of this, as a setting. Automations can take it over as a
+    "message received" rule; keep its claim, so the two never both answer.
 - **Phase 3: AI Agents.**
   - AI configuration from env, knowledge documents with full-text search (pgvector only if the
     server has it), and a usage log.

@@ -250,13 +250,33 @@ describe('WACRM routes', { timeout: 60_000 }, () => {
     });
 
     it('PUT /settings: a 3-letter currency and a 1–1440 minute reply target, nothing else', async () => {
-      one.mockResolvedValue({ default_currency: 'USD', reply_target_minutes: 10 });
+      one.mockResolvedValue({ default_currency: 'USD', reply_target_minutes: 10, auto_reply_enabled: false, auto_reply_text: '' });
       const ok = await call('put', '/settings', { default_currency: 'usd', reply_target_minutes: 10 });
       expect(ok.status).toBe(200);
-      expect(one.mock.calls.at(-1)?.[1]).toEqual(['USD', 10]);
+      // Fields left out are null, so the stored auto-reply is kept (coalesce).
+      expect(one.mock.calls.at(-1)?.[1]).toEqual(['USD', 10, null, null]);
       expect((await call('put', '/settings', { default_currency: 'RUPEES' })).status).toBe(400);
       expect((await call('put', '/settings', { reply_target_minutes: 0 })).status).toBe(400);
       expect((await call('put', '/settings', { whatsapp_access_token: 'x' })).status).toBe(400);
+    });
+
+    it('PUT /settings: the auto-reply, a switch and a trimmed text of at most 1024 characters', async () => {
+      one.mockResolvedValue({ default_currency: 'INR', reply_target_minutes: 5, auto_reply_enabled: true, auto_reply_text: 'Hello' });
+      const ok = await call('put', '/settings', { auto_reply_enabled: true, auto_reply_text: '  Hello  ' });
+      expect(ok.status).toBe(200);
+      expect(ok.body).toMatchObject({ auto_reply_enabled: true, auto_reply_text: 'Hello' });
+      expect(one.mock.calls.at(-1)?.[1]).toEqual([null, null, true, 'Hello']);
+      expect((await call('put', '/settings', { auto_reply_enabled: 'yes' })).status).toBe(400);
+      expect((await call('put', '/settings', { auto_reply_text: 'x'.repeat(1025) })).status).toBe(400);
+    });
+
+    it('PUT /settings: switching the auto-reply on with no text is a 400 in plain words, not a 500', async () => {
+      one.mockRejectedValueOnce(
+        Object.assign(new Error('new row violates check constraint'), { code: '23514', constraint: 'ck_wacrm_settings_auto_reply_on' }),
+      );
+      const res = await call('put', '/settings', { auto_reply_enabled: true });
+      expect(res.status).toBe(400);
+      expect(res.body.error.message).toMatch(/auto-reply message/);
     });
   });
 
@@ -775,6 +795,71 @@ describe('WACRM routes', { timeout: 60_000 }, () => {
       expect(res.status).toBe(409);
       expect(res.body.error.code).toBe('BROADCAST_SENT');
       expect(String((exec.mock.calls[0] as unknown[] | undefined)?.[0])).toMatch(/status in \('draft', 'scheduled'\)/);
+    });
+  });
+
+  // Each pipeline has its own currency (0050, client 2026-12-03); its deals are always in it.
+  describe('pipeline currency', () => {
+    const NOW = new Date('2026-12-03T10:00:00Z');
+    const pipelineRow = (currency: string) => ({ id: UUID, name: 'Sales', currency, created_at: NOW, updated_at: NOW });
+    /** A transaction whose client answers each query with the next of `answers`. */
+    function txClient(answers: { rows: unknown[] }[]) {
+      const query = vi.fn(async (_sql: string, _params?: unknown[]) => answers.shift() ?? { rows: [] });
+      transaction.mockImplementation(async (fn: (c: { query: typeof query }) => unknown) => fn({ query }));
+      return query;
+    }
+
+    it('made in the currency chosen (any case), else the default currency; never a code that is no currency', async () => {
+      const query = txClient([{ rows: [pipelineRow('JPY')] }]);
+      const res = await call('post', '/pipelines', { name: 'Sales', currency: 'jpy' });
+      expect(res.status).toBe(201);
+      expect(res.body.pipeline.currency).toBe('JPY');
+      expect(query.mock.calls[0][1]).toEqual(['Sales', 'JPY']);
+
+      const plain = txClient([{ rows: [pipelineRow('INR')] }]);
+      expect((await call('post', '/pipelines', { name: 'Sales' })).status).toBe(201);
+      expect(plain.mock.calls[0][0]).toMatch(/coalesce\(\$2, coalesce\(\(select default_currency from wacrm_settings/);
+      expect(plain.mock.calls[0][1]).toEqual(['Sales', null]);
+
+      transaction.mockReset();
+      for (const currency of ['XYZ', 'RUPEES', 'IN']) {
+        expect((await call('post', '/pipelines', { name: 'Sales', currency })).status).toBe(400);
+      }
+      expect(transaction).not.toHaveBeenCalled();
+    });
+
+    it('a change carries the deals along with their written amount, re-scaled only where the decimals differ', async () => {
+      // INR → USD: both have 2 decimals, so no re-scaling; the foreign key's cascade relabels.
+      let query = txClient([{ rows: [pipelineRow('INR')] }, { rows: [pipelineRow('USD')] }, { rows: [{ n: 3 }] }]);
+      let res = await call('patch', `/pipelines/${UUID}`, { currency: 'usd' });
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ pipeline: { currency: 'USD' }, deals_relabelled: 3 });
+      expect(query.mock.calls.map((c) => c[0]).join('\n')).not.toMatch(/update wacrm_deal/);
+
+      // INR → JPY: ₹50.00 (5000) must become ¥50 (50), before the cascade relabels it.
+      query = txClient([{ rows: [pipelineRow('INR')] }, { rows: [] }, { rows: [pipelineRow('JPY')] }, { rows: [{ n: 1 }] }]);
+      res = await call('patch', `/pipelines/${UUID}`, { currency: 'JPY' });
+      expect(res.status).toBe(200);
+      expect(query.mock.calls[1][0]).toMatch(/update wacrm_deal set value_minor = round\(value_minor \* power\(10::numeric, \$2\)\)/);
+      expect(query.mock.calls[1][1]).toEqual([UUID, -2]);
+
+      // A rename alone touches no deal.
+      query = txClient([{ rows: [pipelineRow('INR')] }, { rows: [pipelineRow('INR')] }]);
+      res = await call('patch', `/pipelines/${UUID}`, { name: 'Renamed' });
+      expect(res.body.deals_relabelled).toBe(0);
+      expect(query).toHaveBeenCalledTimes(2);
+
+      expect((await call('patch', `/pipelines/${UUID}`, {})).status).toBe(400);
+      expect((await call('patch', `/pipelines/${UUID}`, { currency: 'XYZ' })).status).toBe(400);
+    });
+
+    it('the minor-unit shift between two currencies', async () => {
+      process.env = { ...process.env, ...TEST_ENV };
+      const { minorShift } = await import('../../src/modules/wacrm/pipelines.service');
+      expect(minorShift('INR', 'USD')).toBe(0);
+      expect(minorShift('INR', 'JPY')).toBe(-2);
+      expect(minorShift('JPY', 'INR')).toBe(2);
+      expect(minorShift('USD', 'KWD')).toBe(1);
     });
   });
 

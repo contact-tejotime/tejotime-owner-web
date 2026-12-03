@@ -39,6 +39,11 @@ export function KpiRow({
   const readRate = ratio(kpis.broadcastRead, kpis.broadcastDelivered)
   const readRatePrevious = ratio(kpis.broadcastReadPrevious, kpis.broadcastDeliveredPrevious)
   const percent = (v: number) => format.number(v, { style: 'percent', maximumFractionDigits: 0 })
+  // One figure per currency (each pipeline has its own, 0050), never rupees added to dollars.
+  const wonValues = kpis.dealsWonValues ?? [{ currency, value: kpis.dealsWonValue }]
+  const wonValue = wonValues.length
+    ? wonValues.map((w) => formatCurrency(w.value, w.currency)).join(' + ')
+    : formatCurrency(0, currency)
 
   return (
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-5">
@@ -70,7 +75,7 @@ export function KpiRow({
         title={t('dealsWon')}
         info={t('dealsWonInfo')}
         value={format.number(kpis.dealsWon)}
-        unit={formatCurrency(kpis.dealsWonValue, currency)}
+        unit={wonValue}
         change={compare(kpis.dealsWon, kpis.dealsWonPrevious)}
         comparisonLabel={comparisonLabel}
         footer={<Sparkline values={seriesValues(volume.series, 'dealsWon')} />}

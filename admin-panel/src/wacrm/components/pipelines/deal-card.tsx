@@ -3,6 +3,7 @@
 import type { Deal, PipelineStage } from "@wacrm/types";
 import { Calendar, Check, X } from "lucide-react";
 import { formatCurrency } from "@wacrm/lib/currency";
+import { parseDateOnly } from "@wacrm/lib/date-only";
 import { useLocale, useTranslations } from "next-intl";
 
 interface DealCardProps {
@@ -13,7 +14,10 @@ interface DealCardProps {
 }
 
 function formatDate(dateStr: string, locale: string) {
-  return new Date(dateStr).toLocaleDateString(locale, {
+  // Its local day: `new Date("2026-12-20")` is UTC midnight, the day before west of UTC.
+  const date = parseDateOnly(dateStr);
+  if (!date) return dateStr;
+  return date.toLocaleDateString(locale, {
     month: "short",
     day: "numeric",
     year: "numeric",

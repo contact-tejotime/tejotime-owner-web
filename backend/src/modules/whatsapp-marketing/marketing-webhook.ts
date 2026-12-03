@@ -134,7 +134,7 @@ export function replyIntent(text: string | null | undefined, payload: string | n
   return 'other';
 }
 
-function replyParts(m: WaMessageLike): { text: string | null; payload: string | null } {
+export function replyParts(m: WaMessageLike): { text: string | null; payload: string | null } {
   if (m.type === 'text') return { text: m.text?.body ?? null, payload: null };
   if (m.type === 'button') return { text: m.button?.text ?? null, payload: m.button?.payload ?? null };
   if (m.type === 'interactive') {
