@@ -509,11 +509,18 @@ describe('WACRM routes', { timeout: 60_000 }, () => {
       expect(transaction).not.toHaveBeenCalled();
     });
 
-    it('a contact field must be one the contact card has (400)', async () => {
+    it('a Store Details source must be one the store has (400); city is one since 2026-12-03', async () => {
       one.mockResolvedValueOnce(template());
-      const res = await call('post', '/broadcasts', body({ variables: { 1: { type: 'field', value: 'name' }, 2: { type: 'field', value: 'city' } } }));
+      const res = await call('post', '/broadcasts', body({ variables: { 1: { type: 'field', value: 'name' }, 2: { type: 'field', value: 'pincode' } } }));
       expect(res.status).toBe(400);
-      expect(res.body.error.message).toContain('not a contact field');
+      expect(res.body.error.message).toContain('not a store detail');
+      expect(res.body.error.message).toContain('city');
+
+      vi.resetModules();
+      one.mockResolvedValueOnce(template());
+      const ok = await call('post', '/broadcasts', body({ variables: { 1: { type: 'field', value: 'page_url' }, 2: { type: 'field', value: 'city' } } }));
+      // Past the source check: whatever stops it now, it is not the 400 for an unknown source.
+      expect(ok.body.error?.message ?? '').not.toContain('not a store detail');
     });
 
     it('with no WhatsApp credentials a send is a 409 and nothing is queued; a draft still saves', async () => {
@@ -534,6 +541,86 @@ describe('WACRM routes', { timeout: 60_000 }, () => {
       expect(insert[0]).toMatch(/'wacrm', 'draft'/);
       expect(insert[1]?.[4]).toBe(JSON.stringify(body().variables));
       expect(draft.status).toBe(404);
+      expect(transaction).not.toHaveBeenCalled();
+    });
+
+    // The tick list under "All Contacts" (2026-12-03): contactIds narrows the audience to the stores
+    // ticked; withStores lists every store of the audience, ticked or not, with why it can't be messaged.
+    const storeRow = (id: string, name: string, phone: string, over: Record<string, unknown> = {}) => ({
+      id,
+      name,
+      slug: name.toLowerCase().replace(/\W+/g, '-'),
+      category: 'Salon',
+      area: null,
+      city: 'Surat',
+      phone_full: phone,
+      whatsapp_phone: null,
+      timezone: 'Asia/Kolkata',
+      is_active: true,
+      created_at: new Date('2026-01-01T00:00:00Z'),
+      whatsapp_opted_out: false,
+      whatsapp_invalid: false,
+      whatsapp_interested: false,
+      last_whatsapp_at: null,
+      last_status: null,
+      last_message_at: null,
+      last_template: null,
+      ...over,
+    });
+    const ASHA = '22222222-2222-4222-8222-222222222222';
+    const BAY = '33333333-3333-4333-8333-333333333333';
+    const ZED = '44444444-4444-4444-8444-444444444444';
+    const audienceSql = () =>
+      many.mock.calls.filter((c) => /from business b/.test(String(c[0]))) as [string, unknown[]][];
+
+    it('the store list: only ticked stores are counted; every store is listed, by name, with why it can’t be messaged', async () => {
+      const asha = storeRow(ASHA, 'Asha Salon', '919800000001');
+      many.mockResolvedValueOnce([asha]); // the audience with the pick
+      many.mockResolvedValueOnce([
+        storeRow(ZED, 'Zed Salon', '919800000003'),
+        asha,
+        storeRow(BAY, 'Bay Cuts', '14155550100'),
+      ]); // the same audience without it, for the list
+      const res = await call('post', '/broadcasts/audience', { audience: { type: 'all', contactIds: [ASHA] }, withStores: true });
+      expect(res.status).toBe(200);
+      expect(res.body.count).toBe(1);
+      expect(res.body.matched).toBe(1);
+      expect(res.body.stores.map((s: { name: string }) => s.name)).toEqual(['Asha Salon', 'Bay Cuts', 'Zed Salon']);
+      expect(res.body.stores[0]).toEqual({ id: ASHA, name: 'Asha Salon', phone: '+919800000001', city: 'Surat', area: null, exclusion: null });
+      expect(res.body.stores[1].exclusion).toBe('other_country');
+      const [picked, listed] = audienceSql();
+      expect(picked[0]).toMatch(/b\.id = any\(\$\d+::uuid\[\]\)/);
+      expect(picked[1]).toContainEqual([ASHA]);
+      expect(listed[0]).not.toMatch(/b\.id = any/);
+    });
+
+    it('no list unless asked; an empty pick is nobody, never everyone; a non-uuid is a 400', async () => {
+      const plain = await call('post', '/broadcasts/audience', { audience: { type: 'all' } });
+      expect(plain.status).toBe(200);
+      expect(plain.body.stores).toBeUndefined();
+      expect(audienceSql()[0][0]).not.toMatch(/b\.id = any|and false/);
+
+      many.mockClear();
+      const none = await call('post', '/broadcasts/audience', { audience: { type: 'all', contactIds: [] } });
+      expect(none.status).toBe(200);
+      expect(none.body.count).toBe(0);
+      expect(audienceSql()[0][0]).toMatch(/ and false /);
+
+      many.mockClear();
+      const bad = await call('post', '/broadcasts/audience', { audience: { type: 'all', contactIds: ['store-1'] } });
+      expect(bad.status).toBe(400);
+      expect(many).not.toHaveBeenCalled();
+    });
+
+    it('a send goes only to the ticked stores: the pick is in the audience query', async () => {
+      one.mockResolvedValueOnce(template('APPROVED'));
+      const res = await call('post', '/broadcasts', body({ audience: { type: 'all', contactIds: [ASHA, BAY] } }));
+      // The stubbed database has no stores, so nobody can be messaged; what matters is the query.
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe('EMPTY_AUDIENCE');
+      const [sql, params] = audienceSql()[0];
+      expect(sql).toMatch(/b\.id = any\(\$\d+::uuid\[\]\)/);
+      expect(params).toContainEqual([ASHA, BAY]);
       expect(transaction).not.toHaveBeenCalled();
     });
 

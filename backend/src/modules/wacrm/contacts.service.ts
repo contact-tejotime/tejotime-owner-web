@@ -28,6 +28,7 @@ const CONTACT_FROM = `
 const CONTACT_COLUMNS = `
   b.id, b.name as company, b.slug, b.city, b.area, b.category, b.logo_url, b.is_active, b.created_at, b.updated_at,
   b.phone_full, b.whatsapp_phone, b.whatsapp_opted_out, b.whatsapp_invalid, b.whatsapp_interested, b.last_whatsapp_at,
+  b.google_review_url,
   coalesce(nullif(b.whatsapp_phone, ''), b.phone_full) as wa_number,
   u.name as owner_name, u.email as owner_email`;
 
@@ -48,6 +49,7 @@ export interface ContactRow {
   whatsapp_invalid: boolean;
   whatsapp_interested: boolean;
   last_whatsapp_at: Date | null;
+  google_review_url: string | null;
   wa_number: string | null;
   owner_name: string | null;
   owner_email: string | null;
@@ -84,6 +86,8 @@ export function contactDto(r: ContactRow, tags?: ReturnType<typeof tagDto>[]) {
       invalid: r.whatsapp_invalid,
       interested: r.whatsapp_interested,
       last_whatsapp_at: r.last_whatsapp_at ? r.last_whatsapp_at.toISOString() : null,
+      /** The store's Google "write a review" link, when the owner or admin set one. */
+      google_review_url: r.google_review_url || null,
     },
   };
 }

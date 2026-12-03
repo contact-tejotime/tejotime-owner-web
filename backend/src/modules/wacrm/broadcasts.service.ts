@@ -4,17 +4,28 @@ import { exec, many, one, transaction } from '../../db/pool';
 import { AppError, Errors } from '../../domain/errors';
 import { marketingSendingReady, uploadWhatsAppMedia } from '../../integrations/whatsapp';
 import { plainErrorReason } from '../../lib/whatsapp-errors';
+import { storePageUrl } from '../../lib/whatsapp-marketing-render';
 import { buildSendComponents, extractTemplateVariables, isMediaHeaderKind } from '../../lib/wacrm-templates';
 import {
   broadcastStatus,
   recipientStatus,
   resolveVariables,
+  STORE_DETAIL_FIELDS,
+  LEGACY_DETAIL_FIELDS,
   type AudienceConfig,
   type BatchStatus,
   type RecipientStatus,
   type VariableMapping,
 } from '../../lib/wacrm-broadcast';
-import { STORE_SELECT, countExclusions, judge, storesByIds, type Judged, type StoreRow } from '../whatsapp-marketing/audience';
+import {
+  STORE_SELECT,
+  countExclusions,
+  judge,
+  storesByIds,
+  type ExclusionReason,
+  type Judged,
+  type StoreRow,
+} from '../whatsapp-marketing/audience';
 import { pokeMarketingWorker } from '../whatsapp-marketing/marketing-worker';
 import { DEMO_PHONES, contactsByIds, likePattern } from './contacts.service';
 import { OWN_MEDIA_PREFIX, findTemplateForSend, loadHeaderFile, templateForSend, type TemplateRow } from './templates.service';
@@ -38,7 +49,8 @@ import { OWN_MEDIA_PREFIX, findTemplateForSend, loadHeaderFile, templateForSend,
 /** Like WhatsApp Messaging: more stores than this is refused. The platform has hundreds. */
 const MAX_STORES = 5000;
 
-const FIELD_SOURCES = new Set(['name', 'phone', 'email', 'company']);
+/** What a placeholder may use: the offered Store Details, plus the old keys a saved draft may hold. */
+const FIELD_SOURCES: ReadonlySet<string> = new Set([...STORE_DETAIL_FIELDS, ...LEGACY_DETAIL_FIELDS]);
 
 function serverTestTo(): string | null {
   return env.WHATSAPP_TEST_TO.replace(/\D/g, '') || null;
@@ -93,6 +105,11 @@ async function audienceRows(cfg: AudienceConfig): Promise<{ rows: StoreRow[]; tr
       `not exists (select 1 from wacrm_business_tag xt where xt.business_id = b.id and xt.tag_id = any(${p(cfg.excludeTagIds)}::uuid[]))`,
     );
   }
+  // The stores ticked in the wizard's list. In SQL, not after the LIMIT, so a pick is exact
+  // however many stores the rest matches. An empty list is no store at all, never "everyone".
+  if (cfg.contactIds) {
+    clauses.push(cfg.contactIds.length ? `b.id = any(${p(cfg.contactIds)}::uuid[])` : 'false');
+  }
   const rows = await many<StoreRow>(
     `${STORE_SELECT} where ${clauses.join(' and ')} order by b.created_at, b.id limit ${MAX_STORES + 1}`,
     params,
@@ -100,16 +117,44 @@ async function audienceRows(cfg: AudienceConfig): Promise<{ rows: StoreRow[]; tr
   return { rows: rows.slice(0, MAX_STORES), truncated: rows.length > MAX_STORES };
 }
 
-/** The wizard's reach estimate: who would get it, and why the rest would not. */
-export async function previewAudience(cfg: AudienceConfig) {
+/** One row of the wizard's store list. `exclusion` set = it can't be messaged, and why. */
+export interface AudienceStore {
+  id: string;
+  name: string;
+  phone: string | null;
+  city: string | null;
+  area: string | null;
+  exclusion: ExclusionReason | null;
+}
+
+/**
+ * The wizard's reach estimate: who would get it, and why the rest would not. With `withStores`,
+ * also every store the audience matches WITHOUT its `contactIds`, so the list can show the
+ * stores left unticked. Each is judged with all of them, so a "duplicate" is the same store the
+ * send would leave out when everything is ticked.
+ */
+export async function previewAudience(cfg: AudienceConfig, opts: { withStores?: boolean } = {}) {
   const { rows, truncated } = await audienceRows(cfg);
   const items = judge(rows);
-  return {
+  const preview = {
     count: items.filter((i) => !i.exclusion).length,
     matched: rows.length,
     excluded: countExclusions(items),
     truncated,
   };
+  if (!opts.withStores) return preview;
+  const listed = cfg.contactIds ? judge((await audienceRows({ ...cfg, contactIds: undefined })).rows) : items;
+  const stores: AudienceStore[] = listed
+    .map(({ row, phone, exclusion }) => ({
+      id: row.id,
+      name: row.name?.trim() || 'Unnamed store',
+      phone: phone ? `+${phone}` : null,
+      city: row.city,
+      area: row.area,
+      exclusion,
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }) || a.id.localeCompare(b.id));
+  return { ...preview, stores };
 }
 
 async function resolveRecipients(cfg: AudienceConfig) {
@@ -153,7 +198,9 @@ async function checkVariables(template: TemplateRow, variables: Record<string, V
   for (const k of keys) {
     const v = variables[k];
     if (v.type === 'field' && !FIELD_SOURCES.has(v.value)) {
-      throw Errors.validation(`{{${k}}} uses "${v.value}", which is not a contact field (name, phone, email or company).`);
+      throw Errors.validation(
+        `{{${k}}} uses "${v.value}", which is not a store detail (${STORE_DETAIL_FIELDS.join(', ')}).`,
+      );
     }
   }
   const fieldIds = [...new Set(keys.map((k) => variables[k]).filter((v) => v.type === 'custom_field').map((v) => v.value))];
@@ -185,6 +232,12 @@ async function prepareHeader(template: TemplateRow, source: string | null | unde
     throw new AppError(502, 'META_REFUSED', `WhatsApp refused the header file${upload.message ? `: ${upload.message}` : '.'}`);
   }
   return { key: file.key, mediaId: upload.id };
+}
+
+/** `<PUBLIC_WEB_URL>/<phone>/r`, the review short link (as sms-dispatch.ts builds it for customers). */
+function reviewShortLink(phoneFull: string | null): string {
+  const base = env.PUBLIC_WEB_URL.replace(/\/+$/, '');
+  return phoneFull ? `${base}/${phoneFull}/r` : base;
 }
 
 /** custom field id → value, per store. */
@@ -226,7 +279,21 @@ async function renderMessages(
       const c = contacts.get(r.row.id);
       const body = resolveVariables(
         variables,
-        { name: c?.name ?? r.row.name ?? '', phone: c?.phone ?? `+${r.phone}`, email: c?.email ?? null, company: c?.company ?? r.row.name },
+        {
+          name: c?.name ?? r.row.name ?? '',
+          phone: c?.phone ?? `+${r.phone}`,
+          email: c?.email ?? null,
+          company: c?.company ?? r.row.name,
+          city: r.row.city,
+          area: r.row.area,
+          category: r.row.category,
+          // The store's web address is its own number (phone_full), never the WhatsApp override.
+          pageUrl: storePageUrl({ phoneFull: r.row.phone_full }, template.name, env.PUBLIC_WEB_URL),
+          // Its Google review link; a store without one gets the review short link the customer
+          // review message uses (frontend app/[phone]/r): it opens the store's page until a Google
+          // link is set and Google from then on, and it is never blank, which Meta would refuse.
+          reviewUrl: c?.store.google_review_url?.trim() || reviewShortLink(r.row.phone_full),
+        },
         custom.get(r.row.id),
         keys,
       );

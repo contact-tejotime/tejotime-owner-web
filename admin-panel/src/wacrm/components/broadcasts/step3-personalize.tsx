@@ -15,6 +15,7 @@ import {
 import { ArrowLeft, ArrowRight, Eye, ImageIcon, Loader2 } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 import { extractTemplateVariables } from '@wacrm/lib/whatsapp/template-validators';
+import { frontendUrl } from '@/lib/frontend-url';
 
 type VariableType = 'static' | 'field' | 'custom_field';
 
@@ -55,11 +56,30 @@ function isValidHttpUrl(value: string): boolean {
   }
 }
 
-const contactFields = [
-  { value: 'name', labelKey: 'name' },
+/**
+ * WACRM: "Store Details", the store's own data, read from the store when the broadcast is sent
+ * (backend lib/wacrm-broadcast.ts STORE_DETAIL_FIELDS: keep the two lists the same). company = the
+ * store's name, phone = its WhatsApp number.
+ */
+const storeDetailFields = [
+  { value: 'company', labelKey: 'company' },
   { value: 'phone', labelKey: 'phone' },
+  { value: 'city', labelKey: 'city' },
+  { value: 'area', labelKey: 'area' },
+  { value: 'page_url', labelKey: 'page_url' },
+  { value: 'review_url', labelKey: 'review_url' },
+] as const;
+
+/**
+ * No longer offered (client, 2026-12-03), but a draft saved with one still sends (backend
+ * LEGACY_DETAIL_FIELDS), so the trigger still needs its label. Owner name and email were dropped
+ * because Create store saves the owner as "<store> Owner" with no email.
+ */
+const legacyDetailFields = [
+  { value: 'name', labelKey: 'name' },
   { value: 'email', labelKey: 'email' },
-];
+  { value: 'category', labelKey: 'category' },
+] as const;
 
 const SAMPLE_CONTACT: Contact = {
   id: 'sample',
@@ -127,6 +147,27 @@ export function Step3Personalize({
       cancelled = true;
     };
   }, []);
+
+  // Each dropdown's value → label, for the trigger.
+  const typeLabels = useMemo(
+    () => ({
+      static: t('personalize.typeStatic'),
+      field: t('personalize.typeContact'),
+      custom_field: t('personalize.typeCustom'),
+    }),
+    [t],
+  );
+  const storeDetailLabels = useMemo(
+    () =>
+      Object.fromEntries(
+        [...storeDetailFields, ...legacyDetailFields].map((f) => [f.value, t(`personalize.fieldMap.${f.labelKey}`)]),
+      ),
+    [t],
+  );
+  const customFieldLabels = useMemo(
+    () => Object.fromEntries(customFields.map((f) => [f.id, f.field_name])),
+    [customFields],
+  );
 
   // Positional {{1}} or named {{customer_name}} placeholders.
   const placeholders = useMemo(
@@ -212,13 +253,24 @@ export function Step3Personalize({
         if (mapping.type === 'static' && mapping.value) {
           replacement = mapping.value;
         } else if (mapping.type === 'field' && mapping.value) {
+          const store = contact.store;
+          // The same stand-ins the server sends (lib/wacrm-broadcast.ts resolveVariables). The page
+          // link is previewed on this panel's NEXT_PUBLIC_FRONTEND_URL; the server uses its own
+          // PUBLIC_WEB_URL, normally the same site.
           const fieldMap: Record<string, string | undefined> = {
             name: contact.name,
             phone: contact.phone,
-            email: contact.email,
+            email: contact.email?.trim() || contact.company,
             company: contact.company,
+            city: store?.city?.trim() || 'your city',
+            area: store?.area?.trim() || store?.city?.trim() || 'your area',
+            category: store?.category?.trim() || 'business',
+            page_url: `${frontendUrl()}/${store?.phone ?? ''}?src=${encodeURIComponent(`wa_${template.name}`)}`,
+            // The store's own Google link, else the review short link that opens its page until
+            // one is set (the server's rule, broadcasts.service.ts).
+            review_url: store?.google_review_url?.trim() || `${frontendUrl()}/${store?.phone ?? ''}/r`,
           };
-          replacement = fieldMap[mapping.value] ?? placeholder;
+          replacement = fieldMap[mapping.value] || placeholder;
         } else if (mapping.type === 'custom_field' && mapping.value) {
           replacement = customValues.get(mapping.value) || placeholder;
         }
@@ -228,6 +280,7 @@ export function Step3Personalize({
     return text;
   }, [
     template.body_text,
+    template.name,
     variables,
     placeholders,
     firstContact,
@@ -318,14 +371,14 @@ export function Step3Personalize({
                     <label className="mb-1.5 block text-xs font-medium text-muted-foreground">
                       {t('personalize.type')}
                     </label>
+                    {/* `items` gives the trigger each value's label: without it Base UI shows the
+                        raw value ("field", "custom_field"). */}
                     <Select
                       value={mapping.type}
-                      onValueChange={(val) =>
-                        updateVariable(key, {
-                          type: val as VariableType,
-                          value: '',
-                        })
-                      }
+                      items={typeLabels}
+                      onValueChange={(val) => {
+                        if (val) updateVariable(key, { type: val as VariableType, value: '' });
+                      }}
                     >
                       <SelectTrigger className="w-full border-border bg-muted text-foreground">
                         <SelectValue />
@@ -342,7 +395,11 @@ export function Step3Personalize({
 
                   <div>
                     <label className="mb-1.5 block text-xs font-medium text-muted-foreground">
-                      {mapping.type === 'static' ? t('personalize.staticValue') : t('personalize.contactField')}
+                      {mapping.type === 'static'
+                        ? t('personalize.staticValue')
+                        : mapping.type === 'field'
+                          ? t('personalize.contactField')
+                          : t('personalize.customField')}
                     </label>
                     {mapping.type === 'static' ? (
                       <Input
@@ -354,8 +411,12 @@ export function Step3Personalize({
                         className="border-border bg-muted text-foreground placeholder:text-muted-foreground"
                       />
                     ) : mapping.type === 'field' ? (
+                      // null, not undefined, while nothing is chosen: a Select that starts at
+                      // undefined is uncontrolled, and turning controlled on the first pick made
+                      // Base UI log an error (the dev overlay's "1 Issue" on choosing "phone").
                       <Select
-                        value={mapping.value || undefined}
+                        value={mapping.value || null}
+                        items={storeDetailLabels}
                         onValueChange={(val) =>
                           updateVariable(key, { value: val || '' })
                         }
@@ -364,7 +425,7 @@ export function Step3Personalize({
                           <SelectValue placeholder={t('personalize.selectContactField')} />
                         </SelectTrigger>
                         <SelectContent className="border-border bg-popover">
-                          {contactFields.map((field) => (
+                          {storeDetailFields.map((field) => (
                             <SelectItem key={field.value} value={field.value}>
                               {t(`personalize.fieldMap.${field.labelKey}`)}
                             </SelectItem>
@@ -373,7 +434,8 @@ export function Step3Personalize({
                       </Select>
                     ) : (
                       <Select
-                        value={mapping.value || undefined}
+                        value={mapping.value || null}
+                        items={customFieldLabels}
                         onValueChange={(val) =>
                           updateVariable(key, { value: val || '' })
                         }

@@ -27,7 +27,7 @@
 // (the live preprod DB). The admin login defaults to the demo admin `npm run migrate` gives a throwaway
 // database (919399385943 / admin456): SMOKE_ADMIN_MOBILE, SMOKE_ADMIN_PASSWORD.
 //
-// It spends 3 admin logins and 6 of the admin's 30 broadcast sends an hour (whatsappBatchCreate),
+// It spends 3 admin logins and 8 of the admin's 30 broadcast sends an hour (whatsappBatchCreate),
 // creates 2 admins and 4 stores of its own (in a city unique to the run, so it is re-runnable) and
 // leaves them behind. It makes no public writes.
 //
@@ -48,6 +48,8 @@
 //     through the shared background sender with each store's own values, idempotent requestId, a
 //     refused send failing with its reason and NOT on WhatsApp Messaging's Failed list, retry, the
 //     funnel from webhook statuses; draft → send, and a sent broadcast refusing delete;
+//   - the wizard's store tick list: every store of the audience with why it can't be messaged; only the
+//     ticked stores counted and sent to; nothing ticked is nobody (EMPTY_AUDIENCE), never everyone;
 //   - a deal won shows on the dashboard; the activity feed lists the store's message.
 import { createHmac, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -239,7 +241,7 @@ async function main() {
   ok(!!employee && !!owner2, 'both log in');
   const owner2Id = (await cr('GET', '/me', { token: owner2 })).json.profile?.user_id;
 
-  async function store(key, { cc = '91', national, tz = 'Asia/Kolkata', currency = 'INR' }) {
+  async function store(key, { cc = '91', national, tz = 'Asia/Kolkata', currency = 'INR', googleReviewUrl }) {
     const r = await call('POST', '/admin/businesses', {
       token: owner,
       body: {
@@ -257,12 +259,14 @@ async function main() {
         services: [],
         staff: [],
         owner: { password: 'smoke-pass-123' },
+        ...(googleReviewUrl ? { googleReviewUrl } : {}),
       },
     });
     if (r.status !== 201) console.log('    store create failed:', r.status, JSON.stringify(r.json));
     return { key, id: r.json.id ?? r.json.business?.id, phone: `${cc}${national}`, name: `WACRM ${key} ${run}`, status: r.status };
   }
-  const A = await store('A', { national: inNational(1) });
+  const REVIEW_A = `https://g.page/r/smoke-wacrm-${run}/review`;
+  const A = await store('A', { national: inNational(1), googleReviewUrl: REVIEW_A });
   const B = await store('B', { national: inNational(2) });
   const C = await store('C', { cc: '1', national: usNational(), tz: 'America/New_York', currency: 'USD' });
   const D = await store('D', { national: inNational(4) });
@@ -432,12 +436,24 @@ async function main() {
   ok(funnel?.delivered_count === 1 && funnel?.read_count === 1, `the funnel follows the webhook (delivered ${funnel?.delivered_count}, read ${funnel?.read_count})`);
   ok((await cr('DELETE', `/broadcasts/${bid}`, { token: owner })).json.error?.code === 'BROADCAST_SENT', 'a sent broadcast cannot be deleted');
 
-  const draft = await cr('POST', '/broadcasts', { token: owner, body: { mode: 'draft', name: `Draft ${run}`, template_id: tpl?.id, audience, variables } });
+  // Store Details (2026-12-03): the draft fills {{1}} with the store's own page link, read from the
+  // store when it is sent; an unknown source is refused before anything is queued.
+  const unknownSource = await cr('POST', '/broadcasts', {
+    token: owner,
+    body: { mode: 'send', name: `Bad ${run}`, template_id: tpl?.id, audience, variables: { 1: { type: 'field', value: 'pincode' } } },
+  });
+  ok(
+    unknownSource.status === 400 && /not a store detail/.test(unknownSource.json.error?.message ?? ''),
+    `an unknown store detail → 400 (${unknownSource.status})`,
+  );
+  const pageVars = { 1: { type: 'field', value: 'page_url' } };
+  const draft = await cr('POST', '/broadcasts', { token: owner, body: { mode: 'draft', name: `Draft ${run}`, template_id: tpl?.id, audience, variables: pageVars } });
   const did = draft.json.broadcast?.id;
   ok(draft.status === 201 && draft.json.broadcast?.status === 'draft', `a draft is saved (${draft.status})`);
   ok((await q('select count(*)::int as n from whatsapp_message where batch_id = $1', [did]))[0].n === 0, 'with no messages queued');
   const draft2 = await cr('POST', '/broadcasts', { token: owner, body: { mode: 'draft', name: `Draft2 ${run}`, template_id: tpl?.id, audience, variables } });
   ok((await cr('DELETE', `/broadcasts/${draft2.json.broadcast?.id}`, { token: owner })).status === 200, 'a draft can be deleted');
+  const sentBeforeDraft = sent.length;
   const sendDraft = await cr('POST', `/broadcasts/${did}/send`, { token: owner });
   ok(sendDraft.status === 200 && sendDraft.json.broadcast?.status === 'sending', `the draft is sent (${sendDraft.status})`);
   ok((await cr('POST', `/broadcasts/${did}/send`, { token: owner })).json.error?.code === 'BROADCAST_ALREADY_SENT', 'only once');
@@ -446,6 +462,73 @@ async function main() {
     return b && b.status !== 'sending' ? b : null;
   });
   ok(draftDone?.sent_count === 2, `and goes out (${draftDone?.sent_count})`);
+  // Google Review Link: A's own Google link; B has none, so the review short link (/<phone>/r).
+  const sentBeforeReview = sent.length;
+  const reviewBc = await cr('POST', '/broadcasts', {
+    token: owner,
+    body: { mode: 'send', name: `Review ${run}`, template_id: tpl?.id, audience, variables: { 1: { type: 'field', value: 'review_url' } }, requestId: randomUUID() },
+  });
+  ok(reviewBc.status === 201, `a broadcast filled from Google Review Link is queued (${reviewBc.status})`);
+  await waitFor(async () => {
+    const b = (await cr('GET', `/broadcasts/${reviewBc.json.broadcast?.id}`, { token: owner })).json.broadcast;
+    return b && b.status !== 'sending' ? b : null;
+  });
+  const reviewTo = (s) =>
+    sent
+      .slice(sentBeforeReview)
+      .find((m) => m.body.to === s.phone)
+      ?.body?.template?.components?.find((c) => c.type === 'body')?.parameters?.[0]?.text;
+  ok(reviewTo(A) === REVIEW_A, `A gets its own Google review link (“${reviewTo(A)}”)`);
+  ok(reviewTo(B)?.endsWith(`/${B.phone}/r`), `B, with none, gets the review short link (“${reviewTo(B)}”)`);
+  const pageToA = sent
+    .slice(sentBeforeDraft)
+    .find((s) => s.body.to === A.phone)
+    ?.body?.template?.components?.find((c) => c.type === 'body')?.parameters?.[0]?.text;
+  ok(
+    typeof pageToA === 'string' && pageToA.endsWith(`/${A.phone}?src=wa_${TEMPLATE}`),
+    `Store Details: {{1}} = the store’s own page link (“${pageToA}”)`,
+  );
+
+  // The tick list under "All Contacts" (2026-12-03): every store of the audience is listed with why
+  // it can't be messaged, and contactIds sends to the ticked stores only.
+  const withStores = (await cr('POST', '/broadcasts/audience', { token: owner, body: { audience, withStores: true } })).json;
+  const listedStores = withStores.stores ?? [];
+  const reasonOf = (s) => listedStores.find((x) => x.id === s.id)?.exclusion;
+  ok(
+    listedStores.length === 4 && listedStores.map((s) => s.name).join() === [A, B, C, D].map((s) => s.name).join(),
+    `the store list has all 4 tagged stores, by name (${listedStores.map((s) => s.name).join(', ')})`,
+  );
+  ok(
+    reasonOf(A) === null && reasonOf(B) === null && reasonOf(C) === 'other_country' && reasonOf(D) === 'opted_out',
+    `each with why it can’t be messaged (C ${reasonOf(C)}, D ${reasonOf(D)})`,
+  );
+  ok(listedStores.find((s) => s.id === A.id)?.phone === `+${A.phone}`, 'and its WhatsApp number');
+  const pickB = { ...audience, contactIds: [B.id] };
+  const pickedB = (await cr('POST', '/broadcasts/audience', { token: owner, body: { audience: pickB, withStores: true } })).json;
+  ok(pickedB.count === 1 && pickedB.matched === 1, `ticking only B counts 1 (${pickedB.count}/${pickedB.matched})`);
+  ok(pickedB.stores?.length === 4, 'and the list still shows the unticked stores');
+  const pickNone = (await cr('POST', '/broadcasts/audience', { token: owner, body: { audience: { ...audience, contactIds: [] } } })).json;
+  ok(pickNone.count === 0 && pickNone.matched === 0, `nothing ticked is nobody, not everyone (${pickNone.count})`);
+  const sendNone = await cr('POST', '/broadcasts', {
+    token: owner,
+    body: { mode: 'send', name: `None ${run}`, template_id: tpl?.id, audience: { ...audience, contactIds: [] }, variables, requestId: randomUUID() },
+  });
+  ok(sendNone.json.error?.code === 'EMPTY_AUDIENCE', `and cannot be sent (${sendNone.status} ${sendNone.json.error?.code})`);
+  const pickOptedOut = (await cr('POST', '/broadcasts/audience', { token: owner, body: { audience: { type: 'all', contactIds: [B.id, D.id] } } })).json;
+  ok(pickOptedOut.count === 1 && pickOptedOut.excluded?.opted_out === 1, 'a ticked store that opted out is still left out');
+  const sentBeforePick = sent.length;
+  const pickBc = await cr('POST', '/broadcasts', {
+    token: owner,
+    body: { mode: 'send', name: `Pick ${run}`, template_id: tpl?.id, audience: pickB, variables, requestId: randomUUID() },
+  });
+  ok(pickBc.status === 201 && pickBc.json.broadcast?.total_recipients === 1, `a send to the ticked store is queued for 1 (${pickBc.status})`);
+  await waitFor(async () => {
+    const b = (await cr('GET', `/broadcasts/${pickBc.json.broadcast?.id}`, { token: owner })).json.broadcast;
+    return b && b.status !== 'sending' ? b : null;
+  });
+  const pickTo = sent.slice(sentBeforePick).map((s) => s.body.to);
+  ok(pickTo.length === 1 && pickTo[0] === B.phone, `only B gets it (${pickTo.join(', ') || 'nobody'})`);
+
   const listed = (await cr('GET', '/broadcasts', { token: owner })).json.broadcasts ?? [];
   ok(listed.some((b) => b.id === bid) && listed.some((b) => b.id === did), 'both are listed');
   const history = (await call('GET', '/admin/whatsapp/batches', { token: owner })).json.data ?? [];
@@ -466,7 +549,9 @@ async function main() {
   const dash1 = (await cr('GET', '/dashboard?days=7&tz=Asia/Kolkata', { token: owner })).json;
   ok(dash1.kpis?.dealsWon === dash0.kpis?.dealsWon + 1 && dash1.kpis?.dealsWonValue === dash0.kpis?.dealsWonValue + 1500, `the dashboard counts it (${dash1.kpis?.dealsWonValue})`);
   ok(dash1.pipeline?.pipelines?.some((p) => p.id === pipe.json.pipeline?.id), 'and lists the pipeline');
-  ok(dash1.campaigns?.latestBroadcast?.id === did, 'the latest broadcast is the draft just sent');
+  // The newest broadcast made: the send to the ticked store, the last one above (the dashboard orders
+  // by when a broadcast was made, so a draft sent later is not the latest).
+  ok(dash1.campaigns?.latestBroadcast?.id === pickBc.json.broadcast?.id, 'the latest broadcast is the newest one made');
   ok(dash1.setup?.whatsappConnected === true && dash1.setup?.hasApprovedTemplate === true, 'setup: sending ready, a template approved');
   ok((await cr('GET', '/dashboard?days=5', { token: owner })).status === 400, 'only 1, 7, 30 or 90 days');
   const activity = (await cr('GET', '/dashboard/activity', { token: owner })).json;

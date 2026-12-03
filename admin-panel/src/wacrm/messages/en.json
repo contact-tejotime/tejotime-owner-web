@@ -1044,11 +1044,29 @@
           "duplicate": "{count} duplicate numbers",
           "demo": "{count} demo stores"
         },
-        "tooLarge": "More than 5,000 stores match. Narrow the audience before sending."
+        "tooLarge": "More than 5,000 stores match. Narrow the audience before sending.",
+        "stores": "Stores",
+        "storesSelected": "{selected, number} of {total, number} selected",
+        "selectAll": "Select all",
+        "deselectAll": "Deselect all",
+        "selectMatching": "Select matching",
+        "deselectMatching": "Deselect matching",
+        "searchStores": "Search by store name, number or city",
+        "noStores": "No stores in this audience.",
+        "noStoresMatch": "No store matches “{query}”.",
+        "errorLoadStores": "Couldn't load the store list. Try again in a moment.",
+        "pickAtLeastOne": "Tick at least one store to go on.",
+        "storeReasons": {
+          "opted_out": "Opted out",
+          "invalid": "Invalid number",
+          "other_country": "Not in a WhatsApp country",
+          "duplicate": "Duplicate number",
+          "demo": "Demo store"
+        }
       },
       "personalize": {
         "title": "Personalize Variables",
-        "subtitle": "Map your template variables to contact fields or provide static values.",
+        "subtitle": "Fill each template variable from the store's details, a custom field, or a value you type.",
         "headerImage": "Header Image",
         "headerImageDesc": "This template requires a header image.",
         "imageUrl": "Image URL",
@@ -1057,11 +1075,11 @@
         "varDesc": "Set values for {{name}}",
         "type": "Type",
         "typeStatic": "Static Value",
-        "typeContact": "Contact Field",
+        "typeContact": "Store Details",
         "typeCustom": "Custom Field",
         "staticValue": "Static Value",
-        "contactField": "Contact Field",
-        "selectContactField": "Select field...",
+        "contactField": "Store Details",
+        "selectContactField": "Select a store detail...",
         "customField": "Custom Field",
         "selectCustomField": "Select custom field...",
         "preview": "Preview",
@@ -1075,9 +1093,15 @@
         "noCustomFields": "No custom fields",
         "unmappedWarning": "Map every placeholder before continuing — still missing <mono>{keys}</mono>. Otherwise those placeholders will ship to Meta as empty strings.",
         "fieldMap": {
-          "name": "Name",
-          "phone": "Phone",
-          "email": "Email"
+          "company": "Store name",
+          "name": "Owner name",
+          "phone": "WhatsApp number",
+          "email": "Owner email",
+          "city": "City",
+          "area": "Area",
+          "category": "Category",
+          "page_url": "Store page link",
+          "review_url": "Google Review Link"
         },
         "sampleName": "John Doe",
         "sampleCompany": "Acme Corp"
@@ -1093,6 +1117,7 @@
         "audienceAll": "All contacts",
         "audienceTags": "Filtered by tags",
         "audienceField": "Filtered by custom field",
+        "audienceSelected": "{count, plural, =1 {# chosen store} other {# chosen stores}}",
         "variables": "Variables:",
         "variablesMapped": "{count} mapped",
         "saveDraft": "Save as Draft",
