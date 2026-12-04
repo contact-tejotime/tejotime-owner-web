@@ -113,9 +113,9 @@ export function startScheduler(): void {
   cron.schedule('*/5 * * * *', () => {
     mirrorSweep().catch((err) => logger.error({ err }, 'wacrm mirrorSweep failed'));
   });
-  // Every 15 seconds: WACRM's auto-reply to each store nobody has answered within the wait
-  // (docs/wacrm.md §6a). Often, so "after 5 minutes" means 5 minutes, not 6; with it switched off a
-  // pass is one settings read.
+  // Every 5 seconds: WACRM's auto-reply to each store that just wrote and that we had not messaged in
+  // the minutes before (docs/wacrm.md §6a). Often, so "right away" means a few seconds; with it
+  // switched off a pass is one settings read.
   cron.schedule(`*/${AUTO_REPLY_SWEEP_SECONDS} * * * * *`, () => {
     autoReplySweep().catch((err) => logger.error({ err }, 'wacrm autoReplySweep failed'));
   });

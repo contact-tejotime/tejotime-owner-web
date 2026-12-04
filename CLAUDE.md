@@ -215,17 +215,21 @@ observability/     health.ts (/healthz liveness, /readyz db-readiness)
     on the Send step, and on **delivered** messages only in the history. The rates, by country and
     template category, live only in `backend/src/config/whatsapp-pricing.ts`. They are partner-quoted,
     not read from Meta's own card, so check and correct them there ([docs/wacrm.md](docs/wacrm.md) §8).
-  - **Auto-reply** (0049, client 2026-12-03, [docs/wacrm.md](docs/wacrm.md) §6a): one fixed text from
-    Settings → Inbox, sent to a store **nobody has replied to within the wait** (`auto-reply.service.ts`).
-    - The wait is `wacrm_settings.reply_target_minutes` (default 5). It was the "Reply time target"
+  - **Auto-reply** (0049, client 2026-12-03, made immediate 2026-12-04, [docs/wacrm.md](docs/wacrm.md)
+    §6a): one fixed text from Settings → Inbox, sent **within seconds** when a store writes, **unless we
+    wrote to that store within the gap before its message** (`auto-reply.service.ts`).
+    - "We wrote" means a person's reply (`last_reply_at`) or the auto-reply itself. The client's example
+      with 5 minutes: chat till 4:40, then 4:45 yes, 4:46 no, 4:50 yes.
+    - **No daily limit**; the 24-hour cap went on 2026-12-04.
+    - The gap is `wacrm_settings.reply_target_minutes` (default 5). It was the "Reply time target"
       card, which is gone; the dashboard still calls a chat late after the same minutes.
-    - Never sent by the webhook: a scheduler sweep every 15 s (`autoReplySweep`) sends it once the wait
-      has passed since the store's first unanswered message.
-    - Not if a person replied first or closed the chat. At most once per store every 24 hours, never
-      for a Stop or an opted-out store, and never when the store's newest message is over the wait +
-      an hour old.
-    - One conditional `UPDATE` of `wacrm_conversation.last_auto_reply_at` is the claim. It re-checks
-      "still waiting", so a person's reply just before the send stops it, and only one sweep sends.
+    - Never sent by the webhook: a scheduler sweep every 5 s (`autoReplySweep`) sends it.
+    - Never for a Stop, an opted-out store or a closed chat, and never when the store's newest message
+      is over an hour old by Meta's clock.
+    - One conditional `UPDATE` of `wacrm_conversation.last_auto_reply_at` is the claim. It re-checks the
+      gap, so a person's reply just before the send stops it, and only one sweep sends.
+    - The claim stamps the **`last_inbound_at` of the message it answers**, not `now()`, so the gap runs
+      from store message to store message.
     - It is a `bot` message and never sets `last_reply_at`, so the store stays unread and in the reply
       queue until a person answers.
   - **Each pipeline has its own currency** (0050, client 2026-12-03, [docs/wacrm.md](docs/wacrm.md) §9a).
@@ -329,8 +333,10 @@ tip parameter (old signatures dropped); `card_payment_complete` splits the charg
 - **No triggers:** every WACRM write sets `updated_at = now()`, because live updates poll on it.
 
 0049 is the WACRM auto-reply: `wacrm_settings.auto_reply_enabled` / `auto_reply_text` (on only with
-words, ≤ 1024 characters) and `wacrm_conversation.last_auto_reply_at`, its once-a-day claim. Its wait
-is 0048's `reply_target_minutes`, so the switch to a delayed reply needed no migration.
+words, ≤ 1024 characters) and `wacrm_conversation.last_auto_reply_at`, its claim. Since 2026-12-04 the
+claim holds the time the answered store message arrived, not the send time. Its gap is 0048's
+`reply_target_minutes`, so neither the delayed reply nor the 2026-12-04 switch back to an immediate
+one needed a migration.
 
 0050 gives each WACRM pipeline its own currency: `wacrm_pipeline.currency` (ISO 4217), backfilled
 from the currency most of its deals used, and `fk_wacrm_deal_pipeline_currency`, a foreign key from
@@ -974,7 +980,7 @@ Checklist for any owner-facing change:
 
 ### 12.1 What exists today
 
-- `backend/tests/unit/` — **69 vitest files, 1003 tests** (2026-12-04), run with `npm test` in `backend/`
+- `backend/tests/unit/` — **69 vitest files, 1005 tests** (2026-12-04), run with `npm test` in `backend/`
   (`vitest run`; there is **no `vitest.config.*`** — it runs on defaults).
   Ten cover **pure functions** (`queue-engine`, `eta-notify`, `ttl-cache`, `sms`,
   `service-pricing`, `chat-faq`, `chat-platform`, `open-status` — the microsite's open/closed + next-opening arithmetic, clock frozen with
@@ -1125,10 +1131,10 @@ Checklist for any owner-facing change:
       - pipelines and the dashboard;
       - each pipeline's own currency: a deal always in it, a change relabelling its deals with the
         amount kept, the won value per currency, and the database refusing a mismatch;
-      - the auto-reply, on the real clock with a 1-minute wait: nothing before the minute, then one;
-        one for two messages at once; none once a person answered or closed the chat, but one when
-        the store writes again unanswered; once per store a day; none for a Stop, a late delivery or
-        while off; the chat stays unread and in the reply queue.
+      - the auto-reply, on the real clock with a 1-minute gap: a first message gets it within
+        seconds; one for two messages at once; none when the store writes again within the minute of
+        the auto-reply or of a person's reply, one each again after it; none for a Stop, a late
+        delivery or while off; the chat stays unread and in the reply queue.
     - **Cost:** re-runnable; three admin logins and eight of the hour's 30 broadcast sends; a few minutes,
       because the auto-reply part waits on the real clock.
   - `backend/scripts/smoke-wacrm-webhook-db.ts` (`npx tsx`; a migrated throwaway DB; refuses

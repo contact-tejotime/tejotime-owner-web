@@ -26,8 +26,8 @@ app are not involved, so the three-surface rule (CLAUDE.md §11.1) does not appl
 | Contacts | **The stores, read-only.** No adding, importing, editing or deleting. Notes *about* a store are still allowed. |
 | Tags and custom fields | **Gone from every screen** (client, 2026-12-03, §4a). The API keeps them, so drafts saved earlier still send. |
 | Templates | The CRM's **Meta-synced** template manager stays: sync, create, edit, delete. It needs `WHATSAPP_WABA_ID`. WhatsApp Messaging keeps its own templates in code. |
-| Settings | **Removed:** WhatsApp credentials (they are env), Your profile, Login & security, Appearance, API keys. **Kept:** Overview, Templates, Quick replies, Inbox, Deals & currency, and Team members (a read-only list of the owner admins). Fields & tags was removed on 2026-12-03. Inbox gained the **auto-reply** on 2026-12-03 (§6a), and its "Reply time target" card became the auto-reply's wait the same day. |
-| Auto-reply | **One fixed text, text only** (client, 2026-12-03, §6a): sent to a store **nobody has replied to within the wait** (Settings → Inbox, default 5 minutes), at most once a day per store. Keyword rules, menus and AI replies stay in Phases 2 and 3. |
+| Settings | **Removed:** WhatsApp credentials (they are env), Your profile, Login & security, Appearance, API keys. **Kept:** Overview, Templates, Quick replies, Inbox, Deals & currency, and Team members (a read-only list of the owner admins). Fields & tags was removed on 2026-12-03. Inbox gained the **auto-reply** on 2026-12-03 (§6a), and its "Reply time target" card became the auto-reply's wait the same day (its gap since 2026-12-04). |
+| Auto-reply | **One fixed text, text only** (client, 2026-12-03, §6a): sent **within seconds** when a store writes, unless we (a person or the auto-reply) wrote to it within the gap before (Settings → Inbox, default 5 minutes). No daily limit since 2026-12-04. Keyword rules, menus and AI replies stay in Phases 2 and 3. |
 | Dashboard | Until the first conversation, it shows a **"Get set up" checklist with two steps**: WhatsApp sending is set up, and a template is approved. The CRM's "Connect WhatsApp" became that read-only check, "Add contacts" is gone (contacts are the stores), and "Add another owner" was removed on 2026-12-02. |
 | Pipeline currency | **Each pipeline has its own currency** (client, 2026-12-03, §9a), chosen when it is made and changeable in Manage Pipelines. Every deal in it is in that currency, so the deal form no longer asks. Settings' default currency is only what a new pipeline starts on. |
 | Opted-out stores | **The Inbox may message them.** Broadcasts still skip them, using WhatsApp Messaging's exclusion rules. |
@@ -76,7 +76,7 @@ already mean something else here.
 
 | Group | Tables |
 |---|---|
-| Settings and people | `wacrm_settings` (one row: default currency, the auto-reply's wait `reply_target_minutes`, the auto-reply), `wacrm_presence` |
+| Settings and people | `wacrm_settings` (one row: default currency, the auto-reply's gap `reply_target_minutes`, the auto-reply), `wacrm_presence` |
 | Catalogues | `wacrm_tag`, `wacrm_business_tag`, `wacrm_custom_field`, `wacrm_custom_value`, `wacrm_note`, `wacrm_quick_reply` |
 | Inbox | `wacrm_conversation` (**one per store**, unique `business_id`), `wacrm_message` (unique `wamid`), `wacrm_reaction` (soft delete), `wacrm_pending_status`, `wacrm_notification` (the recipient is an admin) |
 | Templates | `wacrm_template` (unique name + language) |
@@ -89,7 +89,7 @@ deal's currency equal to its pipeline's.
 
 0049 adds the auto-reply (§6a): `wacrm_settings.auto_reply_enabled` and `auto_reply_text` (≤ 1024
 characters, and switched on only with words: `ck_wacrm_settings_auto_reply_on`), and
-`wacrm_conversation.last_auto_reply_at`, its once-a-day claim. The wait is 0048's `reply_target_minutes`.
+`wacrm_conversation.last_auto_reply_at`, its claim (once a day until 2026-12-04, now the gap). The gap is 0048's `reply_target_minutes`.
 
 Existing tables, additive only:
 - **`business`:** an expression index on `coalesce(nullif(whatsapp_phone,''), phone_full)`, for
@@ -184,7 +184,7 @@ The client removed tags and custom fields from every WACRM screen:
 |---|---|
 | `last_inbound_at` | every store message (webhook) |
 | `last_reply_at` | every agent message that did not fail (send; a later failure recomputes it from agent messages only). **The auto-reply never sets it**: it means a *person* answered. |
-| `last_auto_reply_at` | the last auto-reply's claim (§6a) |
+| `last_auto_reply_at` | the last auto-reply's claim: the `last_inbound_at` of the store message it answered, not when it was sent, so its gap runs from store message to store message (§6a) |
 | `closed_at` | set when the status becomes closed, cleared when it reopens; a store's new message reopens it |
 
 **Sending**
@@ -236,57 +236,90 @@ net.
 A store owner's STOP still goes through the existing `applyOptOut`. That also opts the number out as
 a *customer* at every store (§13).
 
-The webhook sends no auto-reply itself: the scheduler's sweep answers a store nobody has replied to within the wait (§6a).
+The webhook sends no auto-reply itself: the scheduler's sweep, every 5 seconds, answers a store that just wrote and that we had not written to within the gap (§6a).
 
-## 6a. Auto-reply (client, 2026-12-03)
+## 6a. Auto-reply (client, 2026-12-03; right away since 2026-12-04)
 
 **What it is.** In **Settings → Inbox → Auto-reply** the platform owner switches it on, writes one
-message and sets a **wait in minutes** (1–1440, default 5). When a store writes to the WACRM number
-and **nobody on the team replies within the wait**, that message goes to the store, so it knows it
-was received. It is plain text: the store's own message opened WhatsApp's 24-hour window, so no
-template is needed, and Meta does not charge for it. The owner still answers by hand.
+message and sets a **gap in minutes** (1–1440, default 5). When a store writes to the WACRM number,
+that message goes to it **within seconds**, so it knows it was received, **unless we wrote to that
+store in the gap before its message** (a person's reply, or the auto-reply itself). It is plain text:
+the store's own message opened WhatsApp's 24-hour window, so no template is needed, and Meta does not
+charge for it. The owner still answers by hand.
 
-The client first had it go straight back (the first version of 2026-12-03). The same day they asked
-for it to wait for a person instead, and the separate **"Reply time target"** card was removed. Its
-minutes (`wacrm_settings.reply_target_minutes`) became the auto-reply's wait, so no migration was
-needed. The dashboard still calls a chat late after the same minutes (§11). The column keeps its old
-name.
+The client's example (2026-12-04), with the gap at 5 minutes:
+
+| Time | What happens | Auto-reply |
+|---|---|---|
+| 4:34 | the store says hi for the first time | **yes, at once** |
+| 4:35–4:40 | a person answers, the two chat | none: a person wrote less than 5 minutes before each store message |
+| 4:45 | the store writes again | **yes, at once**: the person's last message was 5 minutes before |
+| 4:46 | the store writes again | none: the auto-reply was 1 minute before |
+| 4:50 | the store writes again | **yes, at once**: 5 minutes after the message the last auto-reply answered |
+
+How it got here:
+- **2026-12-03, first version:** it went straight back, at most once a day per store.
+- **2026-12-03, same day:** it waited for a person instead, and the separate **"Reply time target"**
+  card was removed. Its minutes (`wacrm_settings.reply_target_minutes`) became the auto-reply's wait,
+  still at most once a day.
+- **2026-12-04:** the client wanted it at once again, with the minutes as the gap and **no daily
+  limit**.
+
+The dashboard still calls a chat late after the same minutes (§11). The column keeps its old name, and
+no migration was needed for any of these steps.
+
+Two consequences, both meant:
+- A store message that comes within the gap of ours **never** gets an auto-reply, even if nobody
+  answers it afterwards (4:46 above).
+- A store nobody answers that keeps writing gets one every gap.
+
+There is **no daily cap**, and two bots still can't answer each other for ever: another bot's instant
+answer to ours always lands within the gap (≥ 1 minute) of it.
 
 **When it is sent** (`backend/src/modules/wacrm/auto-reply.service.ts`). Never from the webhook: a
-sweep in the scheduler runs **every 15 seconds** (`AUTO_REPLY_SWEEP_SECONDS`), so a 5-minute wait
-sends between 5:00 and about 5:15, and a wait still ends after a restart. All of these must hold:
+sweep in the scheduler runs **every 5 seconds** (`AUTO_REPLY_SWEEP_SECONDS`), so "at once" means a few
+seconds, and a restart loses nothing. All of these must hold:
 - it is switched on, with a message;
-- the chat is **waiting**: a store message after the last reply from a **person** (`last_reply_at`),
-  and the chat is not closed. Closing a chat without a reply is a person deciding it needs none;
-- the wait has passed since the store's **first unanswered message**. That is the first one after the
-  last reply, a person's or the auto-reply's: the dashboard's "waiting since". More messages from the
-  store do not push it back;
-- the store's **newest** message is at most the wait + **60 minutes** old by Meta's clock, and inside
-  WhatsApp's 24 hours. So a message Meta delivered hours late, or a chat that fell due while the API
-  was down for long, gets no "we'll reply shortly" hours afterwards;
+- the chat is not closed. A store writing to a closed chat opens it again (§5), so in practice this
+  matters only in the seconds before the sweep;
+- the store's **newest message** came after our last message and **at least the gap after it**.
+  - The gap is measured on our clock, by when our webhook stored the message
+    (`wacrm_conversation.last_inbound_at`).
+  - "Our last message" is a **person's** reply (`last_reply_at`), or the store message the last
+    auto-reply answered (`last_auto_reply_at`, see the claim). A broadcast or a WhatsApp Messaging
+    template is not a reply here;
+- that message is at most **60 minutes** old by Meta's clock (`AUTO_REPLY_MAX_LATE_MINUTES`). A
+  message Meta delivered late, or one that came while the API was down for long, gets no "we'll reply
+  shortly" long afterwards. 60 minutes is well inside WhatsApp's own 24 hours;
 - the newest message is not a Stop (`replyIntent`, the same words and button payload WhatsApp
-  Messaging honours), and the store is not opted out or marked invalid;
-- no auto-reply went to this store in the last **24 hours**, so two bots can never answer each other
-  for ever.
+  Messaging honours), and the store is not opted out or marked invalid.
 
-A person's reply **earlier** in the conversation no longer stops it (it used to, for 24 hours). If a
-store writes again and nobody answers within the wait, it gets the auto-reply, still at most once a
-day.
+The timing is the pure `autoReplyTiming`:
+- `due`;
+- `recent`: we wrote within the gap;
+- `answered`: we wrote at or after the store's message, i.e. crossed messages, or already
+  auto-replied;
+- `late`.
 
-The timing is the pure `autoReplyTiming` (`due` / `wait` / `late`). The sweep's SQL only narrows the
-candidates by an index (`idx_wacrm_conversation_waiting`) and leaves the decision to it.
+The sweep's SQL applies the same gap, so chats that are merely recent can never fill its LIMIT and
+starve a due one, and it uses `idx_wacrm_conversation_waiting` for the age filter.
 
-**The claim.** One conditional `UPDATE` of `last_auto_reply_at` checks "still waiting, not closed" and
-the 24 hours again just before the send. So a person's reply that lands between the sweep's read and
-its send stops it, and two passes can never both send. A pass still running when the next is due
-makes the next one a no-op. A claim is never handed back: when Meta refuses the send, it is logged
-and not tried again until the 24 hours are over, so a reply can never go out twice. The 15 seconds,
-60 minutes and 24 hours are constants in that file, not settings.
+**The claim.** One conditional `UPDATE` of `last_auto_reply_at` checks "not closed" and the gap again
+just before the send. So a person's reply that lands between the sweep's read and its send stops it,
+and two passes can never both send. It stamps `last_auto_reply_at` with the **`last_inbound_at` of the
+message it answers, not with the moment it is sent**. The gap is measured from store message to store
+message, so the sweep's few seconds can't turn 4:45:00 → 4:50:00 into 4:45:05 → 4:50:00 and refuse
+the 4:50 message. A pass still running when the next is due makes the next one a no-op. A claim is
+never handed back: when Meta refuses the send, it is logged and not tried again for that message, so a
+reply can never go out twice. The 5 seconds and 60 minutes are constants in that file, not settings.
 
 **How it is sent.** From the marketing sender, through the inbox's own `recipientFor` and
 `sendWhatsAppMessage`, so test mode (`WHATSAPP_TEST_TO`) and the country rules apply as for a typed
-reply. Only `sent` and `failed` are logged, as `WACRM auto-reply` with the conversation: "not yet" is
-every waiting chat on every pass.
+reply. Only `sent` and `failed` are logged, as `WACRM auto-reply` with the conversation: "not this
+one" is most chats on most passes.
+
+**Switching it on** answers, within seconds, every store whose message from the last 60 minutes is
+still unanswered and outside the gap. The same was true of the earlier versions.
 
 **What the owner sees.**
 - The reply is stored as a **`bot` message** (`ai_generated` false). The chat shows it on the
@@ -298,7 +331,7 @@ every waiting chat on every pass.
   failed tile, like any other message.
 
 **Settings API.** `PUT /settings` takes `auto_reply_enabled` (boolean), `auto_reply_text` (trimmed,
-≤ 1024 characters) and `reply_target_minutes` (the wait, 1–1440). Any of them can be sent alone; the
+≤ 1024 characters) and `reply_target_minutes` (the gap, 1–1440). Any of them can be sent alone; the
 card sends all three. Switching on with no stored text is a 400 ("Write the auto-reply message before
 switching it on"), judged against the stored row by the database check. The text is kept when the
 reply is switched off.
@@ -719,8 +752,8 @@ id are set.
 
 | What | How to run | Proves |
 |---|---|---|
-| Unit (vitest + supertest), 9 files, 165 tests | `cd backend && npm test`: `wacrm-routes`, `wacrm-auto-reply`, `wacrm-broadcast`, `wacrm-libs`, `wacrm-template-*` (3), `whatsapp-wacrm-client`, `whatsapp-cost` | The owner-only matrix over every route; validation (including the auto-reply settings, and switching it on with no text as a plain 400; a pipeline's currency, and the deal re-scaling a currency change does, §9a); demo stores 404; protected templates; audience rules; the ported pure helpers with their upstream cases; the WhatsApp client additions; the cost (rates by country and category, GST, unpriced messages, delivered only, test mode, the SQL market case); the auto-reply's timing (`autoReplyTiming`) and what one sweep does with each kind of chat (due, not yet, answered, Stop, late, claim lost, Meta refusing) |
-| `backend/scripts/smoke-wacrm.mjs` (147 checks; the 15 before the last 23 are the pipeline currency, the last 23 the auto-reply, which run on the real clock with a 1-minute wait, about two and a half minutes) | Running API + migrated throwaway DB (header of the script) | The end to end: 401/403, contacts = stores (named without " Owner" on /contacts, the dashboard, the activity feed and notifications), tags/notes/values, signed inbound (replay, stranger, customer sender), `?contactId`, `/events`, reply + forward-only statuses + plain failure reasons, reactions, owner-only photo, assignment notification, template sync + locks, broadcast exclusions / send / idempotency / failure / retry / funnel / cost (the Send step's estimate, nothing until delivered, the delivered message in the page and the list, none for a draft) / draft → send / no delete / the store tick list (`withStores`, `contactIds`, nothing ticked = nobody), pipeline + dashboard + activity, the pipeline currency (§9a: made in yen, an unknown code refused, an older form's currency ignored, the won value per currency with the default first, the pipeline card in the pipeline's currency, a change relabelling its deals with the amount kept and re-scaled for the yen, a rename keeping it, a moved deal taking the target's currency, the database refusing a mismatch), and the auto-reply (§6a, a 1-minute wait: no switching on without a message; a store nobody answered within the minute gets one reply from the WACRM sender, stored as `bot`, the chat still unread and in the reply queue; nothing before the minute is over; two messages at once plus a re-delivery send ONE; none for a store a person answered or whose chat a person closed, but one when it writes again and nobody answers; none within 24 hours of the last one, one again after; none for a Stop, an opted-out store, a message delivered two hours late, or while switched off) |
+| Unit (vitest + supertest), 9 files, 167 tests | `cd backend && npm test`: `wacrm-routes`, `wacrm-auto-reply`, `wacrm-broadcast`, `wacrm-libs`, `wacrm-template-*` (3), `whatsapp-wacrm-client`, `whatsapp-cost` | The owner-only matrix over every route; validation (including the auto-reply settings, and switching it on with no text as a plain 400; a pipeline's currency, and the deal re-scaling a currency change does, §9a); demo stores 404; protected templates; audience rules; the ported pure helpers with their upstream cases; the WhatsApp client additions; the cost (rates by country and category, GST, unpriced messages, delivered only, test mode, the SQL market case); the auto-reply's timing (`autoReplyTiming`, with the client's 4:34 / 4:45 / 4:46 / 4:50 example) and what one sweep does with each kind of chat (due, within the gap, answered, Stop, late, claim lost, Meta refusing) |
+| `backend/scripts/smoke-wacrm.mjs` (145 checks; the 15 before the last 21 are the pipeline currency, the last 21 the auto-reply, which run on the real clock with a 1-minute gap, a little over a minute) | Running API + migrated throwaway DB (header of the script) | The end to end: 401/403, contacts = stores (named without " Owner" on /contacts, the dashboard, the activity feed and notifications), tags/notes/values, signed inbound (replay, stranger, customer sender), `?contactId`, `/events`, reply + forward-only statuses + plain failure reasons, reactions, owner-only photo, assignment notification, template sync + locks, broadcast exclusions / send / idempotency / failure / retry / funnel / cost (the Send step's estimate, nothing until delivered, the delivered message in the page and the list, none for a draft) / draft → send / no delete / the store tick list (`withStores`, `contactIds`, nothing ticked = nobody), pipeline + dashboard + activity, the pipeline currency (§9a: made in yen, an unknown code refused, an older form's currency ignored, the won value per currency with the default first, the pipeline card in the pipeline's currency, a change relabelling its deals with the amount kept and re-scaled for the yen, a rename keeping it, a moved deal taking the target's currency, the database refusing a mismatch), and the auto-reply (§6a, a 1-minute gap: no switching on without a message; a store's first message gets it within seconds from the WACRM sender, stored as `bot`, the chat still unread and in the reply queue; two messages at once plus a re-delivery send ONE; none when the store writes again within the minute of the auto-reply or of a person's reply; one each again once the minute has passed; none for a Stop, an opted-out store, a message delivered two hours late, or while switched off) |
 | `backend/scripts/smoke-wacrm-webhook-db.ts` (38 checks) | `DATABASE_URL=<throwaway> npx tsx scripts/smoke-wacrm-webhook-db.ts` | The real webhook SQL of all three consumers together: attribution, the buffer, reopening, media kinds, template events, and that WhatsApp Messaging still records the same reply |
 | `npm run test:wacrm-events` (17) | Repo root | The poller's de-duplication |
 | `npm run test:wacrm-dates` (22) | Repo root, run in New York time | The deal date helpers (`lib/date-only.ts`): the local day kept where a UTC parse gives the day before, impossible dates refused, the calendar's six-week grid across a daylight-saving change |
@@ -748,9 +781,10 @@ refusals, the error shape, and CSS isolation. Clicking through every screen is s
 
 What to check:
 - the inbox (filters, reply, attachments, voice note, quick reply, template, reaction, assign);
-- the auto-reply: switch it on in Settings → Inbox with a short wait, then replay a text from a store
-  and don't answer it; after the wait (within 15 seconds more) the reply shows in the chat labelled
-  **Auto-reply**, and the chat stays unread. Answer within the wait, and nothing is sent;
+- the auto-reply: switch it on in Settings → Inbox with a short gap, then replay a text from a store;
+  within seconds the reply shows in the chat labelled **Auto-reply**, and the chat stays unread.
+  Replay another text at once, or after answering it yourself, and nothing is sent; replay one after
+  the gap, and it is sent again;
 - notifications;
 - contacts (read-only) and notes;
 - pipelines (drag a deal; New Pipeline's currency; a deal's Value in that currency, with no currency field; the close-date calendar; Manage Pipelines' currency change and its warning);

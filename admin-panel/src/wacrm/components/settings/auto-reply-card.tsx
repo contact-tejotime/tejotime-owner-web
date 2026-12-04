@@ -27,15 +27,18 @@ const MAX_LENGTH = 1024;
 interface AutoReplySettings {
   auto_reply_enabled: boolean;
   auto_reply_text: string;
-  /** The wait before it goes. Also the dashboard's "late" line, so it is saved even while off. */
+  /**
+   * The gap: no auto-reply to a store we wrote to (a person or the auto-reply) within these minutes.
+   * Also the dashboard's "late" line, so it is saved even while off.
+   */
   reply_target_minutes: number;
 }
 
 /**
- * WACRM (docs/wacrm.md §6a): the fixed text sent to a store that messages the WACRM number when
- * nobody has replied to it within the wait. The switch, the wait and the text are saved together,
- * by Save. The server decides when it is sent (after the wait, once a day per store, never after a
- * person's reply or a Stop); this card only says so.
+ * WACRM (docs/wacrm.md §6a): the fixed text sent, within seconds, to a store that messages the WACRM
+ * number, unless we wrote to that store within the gap. The switch, the gap and the text are saved
+ * together, by Save. The server decides when it is sent (never within the gap of a person's reply or
+ * of the last auto-reply, never after a Stop); this card only says so.
  */
 export function AutoReplyCard({ className }: { className?: string }) {
   // `refreshProfile` re-reads /me, whose settings carry the wait too.
