@@ -9,6 +9,40 @@ the system as designed, this one describes where it actually is.
 
 ## 1. What is in flight
 
+### WACRM auto-reply goes right away, with a gap instead of 24 hours (2026-12-04, uncommitted on `paypal`)
+
+- **What (client, 2026-12-04):** replace the 24-hour limit with this scenario, at 5 minutes: chat till
+  4:40, then 4:45 → auto-reply at once, 4:46 → none, 4:50 → auto-reply at once.
+  - Asked "right away or wait for a person first", the client chose **right away**. So the first
+    "hi" gets it at once too.
+  - This reverses 2026-12-03's "wait for a person" (below).
+  - Write-up: docs/wacrm.md §6a.
+- **Rule:** a store's message gets the auto-reply within seconds, unless we wrote to that store in
+  the gap before it. "We wrote" is a person's reply, or the auto-reply itself.
+  - The gap is the Settings → Inbox minutes (`reply_target_minutes`), still the dashboard's "late"
+    line.
+  - No daily limit.
+  - A message within the gap never gets one, even if nobody answers it afterwards.
+- **How:** `auto-reply.service.ts` only (no migration).
+  - The sweep runs every 5 s (was 15).
+  - `autoReplyTiming` is rewritten: `due` / `recent` / `answered` / `late`. Late means over 60 min
+    old by Meta's clock; it was wait + 60.
+  - The candidate SQL and the claim both apply the gap. The claim stamps `last_auto_reply_at` with
+    the answered message's `last_inbound_at`, not `now()`. Otherwise the sweep's seconds would make
+    4:45 → 4:50 read as under 5 minutes.
+  - The Settings card's wording and doc comments changed (`messages/en.json`, `auto-reply-card.tsx`);
+    its fields and the API did not.
+- **Verified (run, 2026-12-04):**
+  - backend `vitest`: 69 files, 1005 tests pass. `wacrm-auto-reply.test.ts` was rewritten (11 tests,
+    including the client's example); the WACRM files are 9 files, 167 tests.
+  - `tsc --noEmit` shows only the 4 known TS2493 errors. eslint is clean on the card.
+  - `smoke-wacrm.mjs` 145/145, on a throwaway local DB (`wacrm_autoreply_smoke`, migrated and then
+    dropped) with the API on :8081. The auto-reply section was rewritten (21 checks): a first message
+    was answered in 2.6 s, then none within the minute, then one each after it.
+  - **Not run:** admin-panel `tsc --noEmit` (only JSON strings and comments changed there).
+  - Not clicked through in a browser or on a real WhatsApp number.
+- **To ship:** deploy the backend and the admin panel. No migration.
+
 ### Login limit counts wrong passwords only (2026-12-04, uncommitted on `paypal`)
 
 - **What (client, 2026-12-04):** the admin panel's sign-in said "Too many requests". The client's
@@ -67,7 +101,7 @@ the system as designed, this one describes where it actually is.
   - **Not looked at in a browser:** a visual change, with no browser test in the repo (CLAUDE.md §12.3).
     Check `/wacrm` in light and dark next to an admin page.
 
-### WACRM auto-reply waits for a person first (2026-12-03, committed in 9f0a955)
+### WACRM auto-reply waits for a person first (2026-12-03, committed in 9f0a955; superseded 2026-12-04, above)
 
 - **What (client, 2026-12-03):** the client expected Settings → Inbox's "Reply time target" (5 min) to
   send the auto-reply when nobody answered in time; it only coloured the dashboard, and the
