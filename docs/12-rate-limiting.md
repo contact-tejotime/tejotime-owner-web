@@ -96,8 +96,8 @@ uses up an attempt.
 
 **Still open:** owner-web and the admin panel are BFFs and do not pass the browser's IP on to the
 API.
-- The IP part of the key is their server's, so `loginIp` (60) and `global` (600/min) are shared
-  by everyone who signs in through owner-web.
+- The IP part of the key is their server's, so `loginIp` (60) is shared by everyone who signs in
+  through owner-web. (`global` was too, until §8.)
 - Passing the IP on needs the API to trust that header **only** from its own BFFs; otherwise anyone
   could fake an IP to get round the limits.
 
@@ -106,3 +106,63 @@ API.
   error handler, with the database stubbed.
 - `backend/scripts/smoke-login-limit.mjs`: a running API and a seeded throwaway DB. Run it against a
   freshly started API, because the count is in memory.
+
+## 8. General limits count only failed requests (as built, client 2026-12-04)
+
+**The rule** (client: "don't rate limit a request that succeeds, only one that errors, like a token
+error or a wrong password"). `global`, `ownerRead`, `ownerWrite`, `publicRead`, `wacrmRead`,
+`wacrmWrite` and `wacrmPoll` use `countFailuresOnly` (`backend/src/middleware/rate-limit.ts`):
+- **Counted:** a 4xx, the caller's error. That covers a bad or expired token (401), no permission
+  (403), an unknown id or a wrong ticket / appointment / series key (404), a malformed request (400)
+  and a refused change (409, 422).
+- **Never counted:** a 2xx/3xx, and a 5xx (the API's fault, not the caller's).
+- Once a key reaches its limit in failures, everything from it is refused (429) until its window
+  ends, a request that would work included.
+
+So a busy page that works is never throttled, while a token being guessed, ids being walked or a
+client stuck re-sending a bad request still is. The login pair already counted only wrong passwords
+(§7).
+
+**Still counting every request**, because each success there costs money or reaches a real person:
+- `publicWrite`: bookings, check-ins, and the phone lookups behind Check status and My appointments,
+  which text customers or show who is booked;
+- `inquiries`, `otp` and `consent`;
+- `publicChat`, a metered LLM;
+- `storeImport` and the autofill pair, billed Google and LLM calls;
+- `whatsappTestSend` and `whatsappBatchCreate`;
+- `wacrmSend`, `wacrmTemplateWrite` and `wacrmUpload`.
+
+**`global` is keyed per signed-in account.** It runs before any route, on every request, keyed by
+`globalKey`:
+- a request whose `Authorization: Bearer` token **verifies** as an owner access token or an admin
+  token counts against that account (`access:<sub>` / `admin:<sub>`);
+- anything else counts against its IP: no token, or one that is made up, wrongly signed, expired, or
+  of another kind (refresh, customer). So a fake header is no way round the ceiling.
+
+**Why.** The admin panel, owner-web and the store pages (`www`) run on one host (one address for
+`api`, `admin`, `business` and `www`), and they call the API from that host for their users. Counted
+per IP and on every request, all of that was ONE bucket of 600 a minute. Past it, the platform
+owner's `/admin/me` got a 429. The admin panel read the failed role as "not the owner": WACRM answered
+a 404, and the sidebar lost Team, Billing, Inquiries and WACRM until the minute ended. The figures on
+the page still showed, because they are cached for 1–5 minutes and the role is read fresh. The store
+pages' own reads (`publicRead`, 60 a minute) shared that address too. Now a request that works uses up
+nothing.
+
+The admin panel no longer turns a failed role read into "not the owner". `getMe`
+(`admin-panel/src/lib/server-api.ts`) falls back to the answer the same session last got, up to
+10 minutes old. A 401 still goes to /login, and every API call checks the role again anyway.
+
+**Tests:**
+- `backend/tests/unit/global-rate-limit.test.ts`: the real limiters, every request from one address.
+  It checks that:
+  - successes are never limited;
+  - 401s and 404s are;
+  - 5xx never count;
+  - one account's failures don't block the platform owner;
+  - a made-up, wrongly signed, expired or refresh token counts against the address;
+  - `publicRead` follows the same rule.
+- `backend/scripts/smoke-global-limit.mjs`: a running API and a migrated throwaway DB.
+  - It sends 700 working requests, signed out and as the owner, and none is refused.
+  - Then 600 refused tokens, and the address is blocked.
+  - The owner's `/admin/me` still answers from that address.
+  - Run it against a freshly started API.

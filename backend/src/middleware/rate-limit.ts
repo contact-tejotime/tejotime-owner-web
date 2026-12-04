@@ -1,5 +1,7 @@
 import rateLimit from 'express-rate-limit';
 import { Request, Response } from 'express';
+import jwt from 'jsonwebtoken';
+import { env } from '../config/env';
 
 /**
  * In-memory limiter classes (single instance). Swap the store for Redis when
@@ -21,6 +23,33 @@ const userKey = (req: Request) => req.principal?.userId ?? req.admin?.id ?? req.
 
 /** Keyed by admin id (admin routes have no `principal`). */
 const adminKey = (req: Request) => req.admin?.id ?? req.ip ?? 'anon';
+
+/**
+ * The global ceiling's key: the signed-in account when the request carries a valid owner or admin
+ * token, the IP otherwise.
+ *
+ * It runs before any route authenticates, so it reads the token itself. Keyed by IP alone, it was
+ * one bucket for every server that calls the API on a user's behalf: the admin panel, owner-web and
+ * the store pages all run on one host (2026-12-04), so their calls all arrive from ONE address.
+ * Once their combined traffic passed 600 a minute, the platform owner's `/admin/me` got a 429. The
+ * admin panel read that as "not the owner": WACRM answered 404 and the sidebar dropped Team,
+ * Billing, Inquiries and WACRM until the minute ended.
+ *
+ * Only a token that VERIFIES moves the request off its IP. A made-up `Authorization` header is still
+ * counted against the IP, so it can't be used to escape the ceiling.
+ */
+export function globalKey(req: Request): string {
+  const header = req.header('authorization');
+  if (header?.startsWith('Bearer ')) {
+    try {
+      const claims = jwt.verify(header.slice(7).trim(), env.JWT_ACCESS_SECRET) as { typ?: string; sub?: string };
+      if ((claims.typ === 'access' || claims.typ === 'admin') && claims.sub) return `${claims.typ}:${claims.sub}`;
+    } catch {
+      // Expired or forged: counted by IP, and the route's own check answers it.
+    }
+  }
+  return req.ip ?? 'anon';
+}
 
 /**
  * Per-(IP, account) key for login attempts.
@@ -58,13 +87,33 @@ const countWrongPasswordsOnly = {
   requestWasSuccessful: (_req: Request, res: Response) => res.statusCode !== 401,
 };
 
+/**
+ * The general limits count only requests that FAIL with the caller's error (client, 2026-12-04:
+ * "don't rate limit a request that succeeds, only one that errors, like a token error or a wrong
+ * password"). A 4xx uses one up: a bad or expired token (401), no permission (403), a bad id or a
+ * wrong ticket / appointment / series key (404), a malformed request (400), a refused change (409,
+ * 422). A 2xx/3xx never does, and neither does a 5xx, which is the API's fault, not the caller's.
+ * So a busy page that works is never throttled, while a token being guessed, an endpoint being
+ * walked, or a client stuck re-sending a bad request still is.
+ *
+ * NOT for the limits whose every SUCCESS costs money or reaches a real person: public writes
+ * (bookings, check-ins and phone lookups, which text customers or reveal who is booked), inquiries,
+ * OTP, the help chat (a metered LLM), cookie consent rows, autofill (billed Google / LLM calls),
+ * WhatsApp test sends and batches, WACRM sends, template writes and uploads. Those still count every
+ * request: unlimited successes there would be unlimited spending or spam.
+ */
+const countFailuresOnly = {
+  skipSuccessfulRequests: true,
+  requestWasSuccessful: (_req: Request, res: Response) => res.statusCode < 400 || res.statusCode >= 500,
+};
+
 export const limiters = {
   login: rateLimit({ ...base, ...countWrongPasswordsOnly, windowMs: 5 * 60_000, limit: 10, keyGenerator: loginKey }),
   /** Layered in front of `login`: bounds total refused attempts from one network. */
   loginIp: rateLimit({ ...base, ...countWrongPasswordsOnly, windowMs: 5 * 60_000, limit: 60 }),
-  ownerRead: rateLimit({ ...base, windowMs: 60_000, limit: 300, keyGenerator: userKey }),
-  ownerWrite: rateLimit({ ...base, windowMs: 60_000, limit: 120, keyGenerator: userKey }),
-  publicRead: rateLimit({ ...base, windowMs: 60_000, limit: 60 }),
+  ownerRead: rateLimit({ ...base, ...countFailuresOnly, windowMs: 60_000, limit: 300, keyGenerator: userKey }),
+  ownerWrite: rateLimit({ ...base, ...countFailuresOnly, windowMs: 60_000, limit: 120, keyGenerator: userKey }),
+  publicRead: rateLimit({ ...base, ...countFailuresOnly, windowMs: 60_000, limit: 60 }),
   publicWrite: rateLimit({ ...base, windowMs: 60 * 60_000, limit: 20 }),
   // Separate bucket from publicWrite: this is the only fully-anonymous, no-business-context
   // write in the public API, so an abusive submitter shouldn't also throttle real queue/booking
@@ -123,11 +172,11 @@ export const limiters = {
   // WACRM (docs/wacrm.md), all per admin. Reads are roomy because the inbox and dashboard load
   // several lists at once; the poll has its own bucket so a busy page never starves live updates;
   // sends are billed Meta messages; template writes go to Meta's review.
-  wacrmRead: rateLimit({ ...base, windowMs: 60_000, limit: 600, keyGenerator: adminKey }),
-  wacrmWrite: rateLimit({ ...base, windowMs: 60_000, limit: 120, keyGenerator: adminKey }),
-  wacrmPoll: rateLimit({ ...base, windowMs: 60_000, limit: 120, keyGenerator: adminKey }),
+  wacrmRead: rateLimit({ ...base, ...countFailuresOnly, windowMs: 60_000, limit: 600, keyGenerator: adminKey }),
+  wacrmWrite: rateLimit({ ...base, ...countFailuresOnly, windowMs: 60_000, limit: 120, keyGenerator: adminKey }),
+  wacrmPoll: rateLimit({ ...base, ...countFailuresOnly, windowMs: 60_000, limit: 120, keyGenerator: adminKey }),
   wacrmSend: rateLimit({ ...base, windowMs: 60_000, limit: 60, keyGenerator: adminKey }),
   wacrmTemplateWrite: rateLimit({ ...base, windowMs: 60 * 60_000, limit: 30, keyGenerator: adminKey }),
   wacrmUpload: rateLimit({ ...base, windowMs: 60 * 60_000, limit: 120, keyGenerator: adminKey }),
-  global: rateLimit({ ...base, windowMs: 60_000, limit: 600 }),
+  global: rateLimit({ ...base, ...countFailuresOnly, windowMs: 60_000, limit: 600, keyGenerator: globalKey }),
 };
