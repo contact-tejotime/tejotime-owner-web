@@ -1,5 +1,5 @@
 import rateLimit from 'express-rate-limit';
-import { Request } from 'express';
+import { Request, Response } from 'express';
 
 /**
  * In-memory limiter classes (single instance). Swap the store for Redis when
@@ -31,16 +31,37 @@ const adminKey = (req: Request) => req.admin?.id ?? req.ip ?? 'anon';
  * force against one number is still throttled at 10/5min, while a colleague on the same network
  * is unaffected. `loginIpLimiter` below keeps a looser ceiling on the IP as a whole so this is
  * not a way to bypass throttling by rotating the phone number.
+ *
+ * Owner login posts `phone`; admin login and verify-otp post `mobile`. Reading `phone` alone gave
+ * every admin attempt the key "<ip>:nophone", and because the admin panel calls the API from its
+ * own server, that was ONE bucket of 10 for every admin on the platform — one admin's typos, or
+ * a few successful sign-ins, locked everyone out of the admin panel.
  */
 const loginKey = (req: Request) => {
-  const phone = String((req.body as { phone?: unknown } | undefined)?.phone ?? '').replace(/\D/g, '');
+  const body = req.body as { phone?: unknown; mobile?: unknown } | undefined;
+  const phone = String(body?.phone ?? body?.mobile ?? '').replace(/\D/g, '');
   return `${req.ip ?? 'anon'}:${phone || 'nophone'}`;
 };
 
+/**
+ * The login limiters count a refused password and nothing else (client, 2026-12-04). A sign-in
+ * that works, a malformed body (400), a right password on the wrong Owner/Staff tab (403), a
+ * server error and the 429 itself never use up an attempt: before this, successful sign-ins
+ * spent the same 10 as guesses, and the owner-web and admin-panel servers each send every user's
+ * login from one IP. 401 is what every login path answers for a wrong password, and — with the
+ * same answer — for an unknown or deactivated number, so guessing numbers costs the same as
+ * guessing passwords. Once 10 are refused, the number is blocked (right password included) until
+ * its 5-minute window ends.
+ */
+const countWrongPasswordsOnly = {
+  skipSuccessfulRequests: true,
+  requestWasSuccessful: (_req: Request, res: Response) => res.statusCode !== 401,
+};
+
 export const limiters = {
-  login: rateLimit({ ...base, windowMs: 5 * 60_000, limit: 10, keyGenerator: loginKey }),
-  /** Layered in front of `login`: bounds total attempts from one network. */
-  loginIp: rateLimit({ ...base, windowMs: 5 * 60_000, limit: 60 }),
+  login: rateLimit({ ...base, ...countWrongPasswordsOnly, windowMs: 5 * 60_000, limit: 10, keyGenerator: loginKey }),
+  /** Layered in front of `login`: bounds total refused attempts from one network. */
+  loginIp: rateLimit({ ...base, ...countWrongPasswordsOnly, windowMs: 5 * 60_000, limit: 60 }),
   ownerRead: rateLimit({ ...base, windowMs: 60_000, limit: 300, keyGenerator: userKey }),
   ownerWrite: rateLimit({ ...base, windowMs: 60_000, limit: 120, keyGenerator: userKey }),
   publicRead: rateLimit({ ...base, windowMs: 60_000, limit: 60 }),

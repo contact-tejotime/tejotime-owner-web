@@ -2,6 +2,11 @@
 
 Public microsite endpoints are the main abuse surface (unauthenticated queue-join, OTP send → SMS cost, enumeration). Owner endpoints need protection too but are authenticated.
 
+> **As built:** the limiter is `express-rate-limit` with its **in-memory** store
+> (`backend/src/middleware/rate-limit.ts`), fixed windows, one API instance; no Redis. The real
+> limits are that file's `limiters`; the table in §2 is the original suggestion. The login rule
+> actually running is §7.
+
 ## 1. Mechanism
 
 - **Redis-backed** sliding-window / token-bucket limiter (e.g. `rate-limiter-flexible`), shared across all API instances.
@@ -13,7 +18,7 @@ Public microsite endpoints are the main abuse surface (unauthenticated queue-joi
 
 | Class | Endpoints | Key | Limit (suggested) |
 |---|---|---|---|
-| **Auth-login** | `POST /auth/login` | ip + handle | 10 / 5 min, then exponential lockout |
+| **Auth-login** | `POST /auth/login`, `POST /admin/auth/login` | ip + phone | 10 **wrong passwords** / 5 min (built: §7; no exponential lockout) |
 | **OTP-request** | `.../otp/request` | phone + ip | 1 / 30s, 5 / hour, 10 / day per phone |
 | **OTP-verify** | `.../otp/verify` | phone | 5 attempts / code, then invalidate |
 | **Public-join/book** | `POST /public/.../queue`, `/appointments` | phone + ip (+ business) | 3 active tickets / phone / business; 10 / hour / ip |
@@ -55,3 +60,49 @@ Clients (esp. the microsite poll and mobile retry logic) must honor `Retry-After
 
 - Health checks, internal service-to-service (network-isolated), and signed webhooks bypass user limits (still WAF-protected).
 - Platform admin has elevated limits, audited.
+
+## 7. Login: only wrong passwords count (as built, client 2026-12-04)
+
+**The rule:** **10 wrong passwords per 5 minutes per (IP, number)**. A sign-in that works never
+uses up an attempt.
+
+| Limiter | Limit | Key | On |
+|---|---|---|---|
+| `login` | 10 refused / 5 min | IP + the number's digits: `phone` (owner login) or `mobile` (admin login) | `POST /auth/login`, `POST /admin/auth/login`, `POST /admin/auth/verify-otp` |
+| `loginIp` | 60 refused / 5 min | IP | `POST /auth/login` only, in front of `login`, so trying many numbers is not a way round it |
+
+- **What counts:** only a **401**. Every login path answers 401 for a wrong password. It gives the
+  same 401 for an unknown or deactivated number, so guessing numbers costs the same as guessing
+  passwords.
+- **What does not count:**
+  - a sign-in that works (200);
+  - a malformed body (400);
+  - the right password on the wrong Owner/Staff tab (403);
+  - OTP sign-in while it is switched off (403);
+  - a server error (500);
+  - the 429 itself.
+- **After 10 refusals:** that number answers **429 `RATE_LIMITED`** ("Too many requests") with
+  `Retry-After`, **right password included**, until 5 minutes after its first counted attempt.
+  Other numbers are not affected.
+- **The count lives in the API's memory.** Restarting the API clears it.
+
+**Why (the bug behind "Too many requests" on the admin sign-in):**
+
+- Every attempt counted, successful ones included.
+- The admin form posts `mobile`, but the limiter read only `phone`, so every admin attempt had the
+  key `<ip>:nophone`.
+- The admin panel calls the API from its own server, so that IP is the same for every admin. All
+  admins on the platform therefore shared **one bucket of 10**, which a few sign-ins used up.
+
+**Still open:** owner-web and the admin panel are BFFs and do not pass the browser's IP on to the
+API.
+- The IP part of the key is their server's, so `loginIp` (60) and `global` (600/min) are shared
+  by everyone who signs in through owner-web.
+- Passing the IP on needs the API to trust that header **only** from its own BFFs; otherwise anyone
+  could fake an IP to get round the limits.
+
+**Tests:**
+- `backend/tests/unit/login-rate-limit.test.ts`: the real routers, limiters, login services and
+  error handler, with the database stubbed.
+- `backend/scripts/smoke-login-limit.mjs`: a running API and a seeded throwaway DB. Run it against a
+  freshly started API, because the count is in memory.

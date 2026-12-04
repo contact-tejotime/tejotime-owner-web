@@ -9,11 +9,12 @@
 //  1. RE-SEED BETWEEN RUNS. There is no cleanup and the script mutates shared state (it upgrades
 //     the tenant to premium and never reverts), so a second run against the same data fails on
 //     the plan-gating assertions.
-//  2. THE LOGIN LIMITER IS PER-PROCESS AND WILL BITE. `limiters.login` allows 10 attempts per
-//     5 minutes keyed on (IP, phone), and each run spends two — including a deliberate wrong
-//     password. Roughly five back-to-back runs and "wrong password → 401" starts reading 429
-//     instead. The store is in-memory, so RESTARTING THE API clears it; waiting 5 minutes also
-//     works. A 429 here is the harness, not a regression.
+//  2. THE LOGIN LIMITER IS PER-PROCESS AND WILL BITE. `limiters.login` allows 10 WRONG
+//     passwords per 5 minutes keyed on (IP, phone); a sign-in that works is free (2026-12-04,
+//     smoke-login-limit.mjs). Each run spends one, its deliberate wrong password, so after ten
+//     back-to-back runs "wrong password → 401" starts reading 429 instead. The store is
+//     in-memory, so RESTARTING THE API clears it; waiting 5 minutes also works. A 429 here is the
+//     harness, not a regression.
 //
 // SMOKE_BASE_URL points the run at a non-default port, for when a dev API already holds 8080.
 // Overridable so a run can target a server that is not on the default port — e.g. when a
