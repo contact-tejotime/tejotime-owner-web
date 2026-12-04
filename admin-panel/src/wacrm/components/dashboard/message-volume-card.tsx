@@ -122,7 +122,8 @@ export function MessageVolumeCard({ data }: { data: DashboardOverview | null }) 
                 data={timeData}
                 index="label"
                 categories={[incomingLabel, outgoingLabel]}
-                colors={['teal', 'violet']}
+                // The admin panel's chart colours: blue, then teal (components/charts/chart-theme.ts).
+                colors={['blue', 'teal']}
                 type="stacked"
                 yAxisWidth={36}
                 legendPosition="right"
@@ -134,7 +135,7 @@ export function MessageVolumeCard({ data }: { data: DashboardOverview | null }) 
                 data={hoursData}
                 index="label"
                 categories={[averageLabel]}
-                colors={['teal']}
+                colors={['blue']}
                 yAxisWidth={36}
                 showLegend={false}
                 valueFormatter={(v) => format.number(v, { maximumFractionDigits: 1 })}

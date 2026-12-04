@@ -441,6 +441,14 @@ API (Android AARs 2.52.0 read with `javap`, iOS 4.70.4 headers and `.swiftinterf
   (`tejotime_backup_rules` / `tejotime_data_extraction_rules`) that excludes both libraries'
   credentials. expo-secure-store's "other backup rules are already present" warning at prebuild
   is expected.
+- **Android dev builds and Metro (2026-11-17):** PayPal's SDK sets its own
+  `android:networkSecurityConfig`, which allows cleartext to `localhost` only and overrides the
+  debug manifest's `usesCleartextTraffic`. A dev build opened on the Mac's LAN IP (what
+  `expo run:android` uses) then showed "CLEARTEXT communication to 192.168.x.x not permitted" and
+  never loaded. The plugin writes `network_security_config.xml` into the `debug` and
+  `debugOptimized` source sets, allowing cleartext in development builds only. Release builds keep
+  PayPal's file and use HTTPS. After pulling this, run `npx expo prebuild --platform android`
+  (or `expo run:android`, which runs it) so `android/` picks it up.
 - **Without the native folder** the plugin skips its Android changes, so the app still builds,
   just with no card reader.
 

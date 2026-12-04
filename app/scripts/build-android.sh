@@ -33,13 +33,22 @@
 set -euo pipefail
 
 TARGET="${1:-}"
-PULL="${2:-}"
+# Flags in any order after the target: --pull (refresh the env file from EAS), --aab (a Play Store
+# bundle via bundleRelease, signed with the upload key in app/credentials/ — plugins/with-upload-signing.js).
+PULL=""; AAB=""
+for a in "${@:2}"; do
+  case "$a" in
+    --pull) PULL="--pull" ;;
+    --aab)  AAB="1" ;;
+    *) echo "unknown option: $a" >&2; exit 2 ;;
+  esac
+done
 case "$TARGET" in
   # EAS environments are fixed (development|preview|production) unless on an Enterprise plan,
   # so the preprod PROFILE maps onto the `preview` ENVIRONMENT. Profile names are free-form.
   preprod) EAS_ENV="preview";     LOCAL_ENV=".env.preprod";    EXAMPLE_ENV=".env.preprod.example" ;;
   prod)    EAS_ENV="production";  LOCAL_ENV=".env.production"; EXAMPLE_ENV=".env.prod.example" ;;
-  *) echo "usage: $0 preprod|prod [--pull]" >&2; exit 2 ;;
+  *) echo "usage: $0 preprod|prod [--pull] [--aab]" >&2; exit 2 ;;
 esac
 
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -134,18 +143,30 @@ cd android
 # task name, not the path, and deleting it silently no-ops.
 rm -rf app/build/generated/assets/react/release \
        app/build/intermediates/assets/release \
-       app/build/outputs/apk/release/app-release.apk
+       app/build/outputs/apk/release/app-release.apk \
+       app/build/outputs/bundle/release/app-release.aab
 echo ">>> cleared stale JS bundle outputs"
 
-./gradlew assembleRelease --console=plain
-
-APK="$APP_DIR/android/app/build/outputs/apk/release/app-release.apk"
-[ -f "$APK" ] || { echo "error: gradle reported success but no APK at $APK" >&2; exit 1; }
+if [ -n "$AAB" ]; then
+  # A Play upload needs the upload key; without it the signing plugin fails the build on purpose.
+  [ -f "$APP_DIR/credentials/keystore.properties" ] || {
+    echo "error: --aab needs app/credentials/keystore.properties (docs/mobile-android-release.md)." >&2; exit 1; }
+  ./gradlew bundleRelease --console=plain
+  APK="$APP_DIR/android/app/build/outputs/bundle/release/app-release.aab"
+  JS_ENTRY="base/assets/index.android.bundle"
+  KIND="aab"
+else
+  ./gradlew assembleRelease --console=plain
+  APK="$APP_DIR/android/app/build/outputs/apk/release/app-release.apk"
+  JS_ENTRY="assets/index.android.bundle"
+  KIND="apk"
+fi
+[ -f "$APK" ] || { echo "error: gradle reported success but no $KIND at $APK" >&2; exit 1; }
 
 # Verify against the bytecode that actually shipped. Metro inlines EXPO_PUBLIC_* at bundle time,
 # so the host string is present iff the bundle was really rebuilt with this env.
 BUNDLE="$(mktemp -t ttbundle)"
-unzip -p "$APK" assets/index.android.bundle > "$BUNDLE"
+unzip -p "$APK" "$JS_ENTRY" > "$BUNDLE"
 fail=0
 if ! LC_ALL=C grep -aqF "$API_HOST" "$BUNDLE"; then
   echo "FAIL: '$API_HOST' is absent from the shipped bundle — it was not rebuilt with this env." >&2
@@ -156,7 +177,7 @@ if LC_ALL=C grep -aqE "localhost:(8080|3000)" "$BUNDLE"; then
   fail=1
 fi
 rm -f "$BUNDLE"
-[ "$fail" -eq 0 ] || { echo "Refusing to report success. Do not distribute this APK." >&2; exit 1; }
+[ "$fail" -eq 0 ] || { echo "Refusing to report success. Do not distribute this $KIND." >&2; exit 1; }
 
 # Gradle always writes the same app-release.apk, so a preprod build silently replaces a prod one
 # and neither filename says which backend it targets. Keep a named copy so both can coexist and
@@ -167,13 +188,19 @@ rm -f "$BUNDLE"
 # removed by the following build.
 OUT_DIR="$APP_DIR/build-apk"
 mkdir -p "$OUT_DIR"
-NAMED="$OUT_DIR/tejotime-$TARGET.apk"
+NAMED="$OUT_DIR/tejotime-$TARGET.$KIND"
 cp -f "$APK" "$NAMED"
 
 echo
-echo "OK  $TARGET APK verified against $API_HOST"
+echo "OK  $TARGET $KIND verified against $API_HOST"
 echo "    $NAMED"
 echo "    $(du -h "$NAMED" | cut -f1)"
 echo
-echo "NOTE: signed with the debug keystore (android/app/build.gradle). Fine for internal"
-echo "      distribution; not uploadable to Play. Use 'npm run eas:prod' for a store build."
+if [ "$KIND" = "aab" ]; then
+  echo "Signed with:"
+  keytool -printcert -jarfile "$NAMED" 2>/dev/null | grep -E "Owner:|SHA1:" | sed 's/^/    /'
+  echo "Check that SHA1 against Play Console → App integrity → Upload key certificate."
+else
+  echo "NOTE: signed with the debug keystore (android/app/build.gradle). Fine for internal"
+  echo "      distribution; not uploadable to Play. Use '--aab' (or 'npm run eas:prod') for a store build."
+fi

@@ -30,14 +30,15 @@ export const metadata: Metadata = {
 };
 
 // WACRM opens in light mode (lib/themes.ts DEFAULT_MODE), so the browser's bar matches the light
-// background (wacrm.css, html[data-mode="light"] --background).
+// background (wacrm.css, html[data-mode="light"] --background: the admin panel's page colour).
 export const viewport: Viewport = {
-  themeColor: "#fbfcfd",
+  themeColor: "#f8fafc",
   colorScheme: "light dark",
 };
 
 // The CRM's boot script, unchanged: puts the saved accent and light/dark mode on <html> before
-// first paint, so a page load never flashes the defaults. A string, not code, so no imports.
+// first paint, so a page load never flashes the defaults. A string, not code, so no imports. The
+// accent has one value now (lib/themes.ts); a saved "violet" is unknown and falls back to it.
 const THEME_BOOT_SCRIPT = `
 (function(){
   var d = document.documentElement;

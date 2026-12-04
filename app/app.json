@@ -2,7 +2,7 @@
   "expo": {
     "name": "TejoTime",
     "slug": "tejotime-mobile",
-    "version": "1.0.3",
+    "version": "1.0.4",
     "orientation": "default",
     "icon": "./assets/images/icon.png",
     "scheme": "tejotime",
@@ -16,7 +16,7 @@
       },
       "predictiveBackGestureEnabled": false,
       "package": "com.tejotime.tejotimemobile",
-      "versionCode": 3,
+      "versionCode": 5,
       "softwareKeyboardLayoutMode": "resize"
     },
     "web": {
@@ -44,6 +44,7 @@
           "microphonePermission": false
         }
       ],
+      "./plugins/with-upload-signing.js",
       [
         "./modules/paypal-reader/app.plugin.js",
         {
