@@ -27,29 +27,39 @@ export interface WacrmSettings {
   /** The auto-reply (auto-reply.service.ts): sent to a store that writes in, when switched on. */
   auto_reply_enabled: boolean;
   auto_reply_text: string;
+  /** Minutes to wait for a person before the auto-reply goes; 0 = right after the store's message. */
+  auto_reply_delay_minutes: number;
 }
 
-const SETTINGS_COLUMNS = 'default_currency, reply_target_minutes, auto_reply_enabled, auto_reply_text';
+const SETTINGS_COLUMNS = 'default_currency, reply_target_minutes, auto_reply_enabled, auto_reply_text, auto_reply_delay_minutes';
 
 export async function getSettings(): Promise<WacrmSettings> {
   const row = await one<WacrmSettings>(`select ${SETTINGS_COLUMNS} from wacrm_settings where id`);
   // The migration seeds the row; this only guards a database migrated by hand.
-  return row ?? { default_currency: 'INR', reply_target_minutes: 5, auto_reply_enabled: false, auto_reply_text: '' };
+  return row ?? { default_currency: 'INR', reply_target_minutes: 5, auto_reply_enabled: false, auto_reply_text: '', auto_reply_delay_minutes: 0 };
 }
 
 export async function updateSettings(patch: Partial<WacrmSettings>): Promise<WacrmSettings> {
   try {
     const row = await one<WacrmSettings>(
-      `insert into wacrm_settings (id, default_currency, reply_target_minutes, auto_reply_enabled, auto_reply_text, updated_at)
-       values (true, coalesce($1, 'INR'), coalesce($2, 5), coalesce($3, false), coalesce($4, ''), now())
+      `insert into wacrm_settings
+         (id, default_currency, reply_target_minutes, auto_reply_enabled, auto_reply_text, auto_reply_delay_minutes, updated_at)
+       values (true, coalesce($1, 'INR'), coalesce($2, 5), coalesce($3, false), coalesce($4, ''), coalesce($5, 0), now())
        on conflict (id) do update set
          default_currency = coalesce($1, wacrm_settings.default_currency),
          reply_target_minutes = coalesce($2, wacrm_settings.reply_target_minutes),
          auto_reply_enabled = coalesce($3, wacrm_settings.auto_reply_enabled),
          auto_reply_text = coalesce($4, wacrm_settings.auto_reply_text),
+         auto_reply_delay_minutes = coalesce($5, wacrm_settings.auto_reply_delay_minutes),
          updated_at = now()
        returning ${SETTINGS_COLUMNS}`,
-      [patch.default_currency ?? null, patch.reply_target_minutes ?? null, patch.auto_reply_enabled ?? null, patch.auto_reply_text ?? null],
+      [
+        patch.default_currency ?? null,
+        patch.reply_target_minutes ?? null,
+        patch.auto_reply_enabled ?? null,
+        patch.auto_reply_text ?? null,
+        patch.auto_reply_delay_minutes ?? null,
+      ],
     );
     return row!;
   } catch (err) {

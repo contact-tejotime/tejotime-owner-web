@@ -291,8 +291,12 @@ export async function applyCrmInbound(
   });
 
   if (result.hasMedia && result.messageId) queueMediaMirror(result.messageId);
-  // No auto-reply from here: it waits for a person to answer first, and a scheduled sweep sends it
-  // once nobody has in time (auto-reply.service.ts).
+  // Ask for an auto-reply pass now, after the commit, so a 0-minute delay answers straight away
+  // (client 2026-12-04). The pass itself decides (delay, Stop, cooldown, a person's reply) and claims
+  // before it sends, so this can never send twice. Loaded on use: auto-reply.service imports this file.
+  if (result.stored && result.messageId) {
+    void import('./auto-reply.service').then((m) => m.autoReplySoon()).catch(() => undefined);
+  }
   const { hasMedia: _hasMedia, ...out } = result;
   return { ...out, attribution: store.how };
 }
