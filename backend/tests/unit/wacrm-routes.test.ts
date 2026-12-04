@@ -254,10 +254,22 @@ describe('WACRM routes', { timeout: 60_000 }, () => {
       const ok = await call('put', '/settings', { default_currency: 'usd', reply_target_minutes: 10 });
       expect(ok.status).toBe(200);
       // Fields left out are null, so the stored auto-reply is kept (coalesce).
-      expect(one.mock.calls.at(-1)?.[1]).toEqual(['USD', 10, null, null]);
+      expect(one.mock.calls.at(-1)?.[1]).toEqual(['USD', 10, null, null, null]);
       expect((await call('put', '/settings', { default_currency: 'RUPEES' })).status).toBe(400);
       expect((await call('put', '/settings', { reply_target_minutes: 0 })).status).toBe(400);
       expect((await call('put', '/settings', { whatsapp_access_token: 'x' })).status).toBe(400);
+    });
+
+    it('PUT /settings: the auto-reply wait is its own, 0 (straight away) to 1440 minutes', async () => {
+      one.mockResolvedValue({ default_currency: 'INR', reply_target_minutes: 5, auto_reply_delay_minutes: 0 });
+      const ok = await call('put', '/settings', { auto_reply_delay_minutes: 0 });
+      expect(ok.status).toBe(200);
+      // 0 is sent as 0, not dropped as "left out"; the dashboard's reply target stays untouched (null).
+      expect(one.mock.calls.at(-1)?.[1]).toEqual([null, null, null, null, 0]);
+      expect((await call('put', '/settings', { auto_reply_delay_minutes: 1440 })).status).toBe(200);
+      expect((await call('put', '/settings', { auto_reply_delay_minutes: -1 })).status).toBe(400);
+      expect((await call('put', '/settings', { auto_reply_delay_minutes: 1441 })).status).toBe(400);
+      expect((await call('put', '/settings', { auto_reply_delay_minutes: 2.5 })).status).toBe(400);
     });
 
     it('PUT /settings: the auto-reply, a switch and a trimmed text of at most 1024 characters', async () => {
@@ -265,7 +277,7 @@ describe('WACRM routes', { timeout: 60_000 }, () => {
       const ok = await call('put', '/settings', { auto_reply_enabled: true, auto_reply_text: '  Hello  ' });
       expect(ok.status).toBe(200);
       expect(ok.body).toMatchObject({ auto_reply_enabled: true, auto_reply_text: 'Hello' });
-      expect(one.mock.calls.at(-1)?.[1]).toEqual([null, null, true, 'Hello']);
+      expect(one.mock.calls.at(-1)?.[1]).toEqual([null, null, true, 'Hello', null]);
       expect((await call('put', '/settings', { auto_reply_enabled: 'yes' })).status).toBe(400);
       expect((await call('put', '/settings', { auto_reply_text: 'x'.repeat(1025) })).status).toBe(400);
     });

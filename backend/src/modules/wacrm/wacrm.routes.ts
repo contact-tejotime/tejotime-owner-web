@@ -65,6 +65,8 @@ const settingsSchema = z
     reply_target_minutes: z.coerce.number().int().min(1).max(1440).optional(),
     auto_reply_enabled: z.boolean().optional(),
     auto_reply_text: z.string().trim().max(1024).optional(),
+    // 0 = the auto-reply goes right after the store's message (client 2026-12-04).
+    auto_reply_delay_minutes: z.coerce.number().int().min(0).max(1440).optional(),
   })
   .strict();
 
