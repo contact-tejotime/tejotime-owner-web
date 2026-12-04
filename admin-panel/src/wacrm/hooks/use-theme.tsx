@@ -22,11 +22,11 @@ import {
 
 /**
  * ThemeProvider — wraps the whole app, owns the two theming axes:
- *   • `theme` — the accent color (`data-theme` on <html>)
- *   • `mode`  — light / dark (`data-mode` on <html>)
- * The two are independent, so any accent renders in either mode.
+ *   • `theme` — the accent (`data-theme` on <html>). Since 2026-12-04 there is one, the admin
+ *     panel's blue (lib/themes.ts), and no CSS keys off it; kept so the CRM's code runs unchanged.
+ *   • `mode`  — light / dark (`data-mode` on <html>): the one axis that changes colours.
  *
- * The boot script in `src/app/layout.tsx` has already applied both
+ * The boot script in `src/app/(wacrm)/layout.tsx` has already applied both
  * `data-theme` and `data-mode` before React hydrates, so by the time
  * this Provider mounts the page is already painted correctly. We just
  * read what's there and keep it in sync going forward.
