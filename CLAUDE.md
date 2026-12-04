@@ -215,12 +215,15 @@ observability/     health.ts (/healthz liveness, /readyz db-readiness)
     on the Send step, and on **delivered** messages only in the history. The rates, by country and
     template category, live only in `backend/src/config/whatsapp-pricing.ts`. They are partner-quoted,
     not read from Meta's own card, so check and correct them there ([docs/wacrm.md](docs/wacrm.md) §8).
-  - **Auto-reply** (0049, client 2026-12-03, [docs/wacrm.md](docs/wacrm.md) §6a): one fixed text from
-    Settings → Inbox, sent to a store **nobody has replied to within the wait** (`auto-reply.service.ts`).
-    - The wait is `wacrm_settings.reply_target_minutes` (default 5). It was the "Reply time target"
-      card, which is gone; the dashboard still calls a chat late after the same minutes.
-    - Never sent by the webhook: a scheduler sweep every 15 s (`autoReplySweep`) sends it once the wait
-      has passed since the store's first unanswered message.
+  - **Auto-reply** (0049, 0051, client 2026-12-03/04, [docs/wacrm.md](docs/wacrm.md) §6a): one fixed
+    text from Settings → Inbox, sent to a store **straight after its message** by default, or once
+    **nobody has replied within the wait** (`auto-reply.service.ts`).
+    - The wait is `wacrm_settings.auto_reply_delay_minutes` (0051; 0–1440, **default 0**). It is no
+      longer `reply_target_minutes`, which is again only the dashboard's "late" line (default 5).
+    - The webhook never sends it, but asks for a pass the moment it stores a store's message
+      (`autoReplySoon`). A scheduler sweep every 15 s (`autoReplySweep`) runs the same pass, to end a
+      wait and to catch what the webhook's pass missed. A pass asked for while one runs makes the
+      running one go round again, never a second sender.
     - Not if a person replied first or closed the chat. At most once per store every 24 hours, never
       for a Stop or an opted-out store, and never when the store's newest message is over the wait +
       an hour old.
@@ -331,6 +334,10 @@ tip parameter (old signatures dropped); `card_payment_complete` splits the charg
 0049 is the WACRM auto-reply: `wacrm_settings.auto_reply_enabled` / `auto_reply_text` (on only with
 words, ≤ 1024 characters) and `wacrm_conversation.last_auto_reply_at`, its once-a-day claim. Its wait
 is 0048's `reply_target_minutes`, so the switch to a delayed reply needed no migration.
+
+0051 gives the WACRM auto-reply its own wait again: `wacrm_settings.auto_reply_delay_minutes` (0–1440,
+default 0 = straight after the store's message, client 2026-12-04). `reply_target_minutes` is back to
+being only the dashboard's "late" line.
 
 0050 gives each WACRM pipeline its own currency: `wacrm_pipeline.currency` (ISO 4217), backfilled
 from the currency most of its deals used, and `fk_wacrm_deal_pipeline_currency`, a foreign key from
@@ -974,7 +981,7 @@ Checklist for any owner-facing change:
 
 ### 12.1 What exists today
 
-- `backend/tests/unit/` — **69 vitest files, 1003 tests** (2026-12-04), run with `npm test` in `backend/`
+- `backend/tests/unit/` — **70 vitest files, 1013 tests** (2026-12-04), run with `npm test` in `backend/`
   (`vitest run`; there is **no `vitest.config.*`** — it runs on defaults).
   Ten cover **pure functions** (`queue-engine`, `eta-notify`, `ttl-cache`, `sms`,
   `service-pricing`, `chat-faq`, `chat-platform`, `open-status` — the microsite's open/closed + next-opening arithmetic, clock frozen with
@@ -1271,7 +1278,8 @@ consistent with these names so they are covered automatically. `pino-pretty` is 
 guarded with `require.resolve` so a production runtime without it degrades to JSON, not a crash.
 
 `middleware/rate-limit.ts` — **in-memory** (single instance only), all returning the standard
-error envelope: `global` 600/min, `ownerRead` 300/min and `ownerWrite` 120/min (keyed per user),
+error envelope: `global` 600/min (keyed by the signed-in account when the request's owner or admin
+token verifies, by IP otherwise: `globalKey`, 2026-12-04, see below), `ownerRead` 300/min and `ownerWrite` 120/min (keyed per user),
 `publicRead` 60/min, `publicWrite` 20/hr, `inquiries` 8/hr, `publicChat` 20/hr (microsite help chat),
 `consent` 60/hr (cookie-consent log — roomier than publicWrite so a withdrawal is never throttled),
 `otp` 5/hr, and a layered login pair —
@@ -1283,6 +1291,23 @@ out, behind `loginIp` 60 per 5min so rotating the phone number isn't a bypass.
 - The key's number is `phone` (owner login) or `mobile` (admin login and verify-otp).
 - Before this, admin login's `mobile` was never read, so every admin shared the key
   `<admin-panel server IP>:nophone`: one bucket of 10 for the whole platform.
+
+**The general limits count only failed requests** (client 2026-12-04,
+[docs/12-rate-limiting.md](docs/12-rate-limiting.md) §8).
+- **Which:** `global`, `ownerRead`, `ownerWrite`, `publicRead`, `wacrmRead`, `wacrmWrite` and
+  `wacrmPoll` (`countFailuresOnly`).
+- **What counts:** a 4xx (bad token, no permission, unknown id or key, bad request) uses one up. A
+  success never does, and neither does a 5xx.
+- **Still counting every request**, because each success costs money or reaches a person:
+  `publicWrite` (bookings, check-ins, phone lookups), `inquiries`, `otp`, `consent`, `publicChat`,
+  autofill, the WhatsApp test and batch sends, `wacrmSend`, `wacrmTemplateWrite` and `wacrmUpload`.
+- **`global` is also keyed per signed-in account:** `globalKey` verifies the bearer token, and a
+  made-up one still counts by IP.
+- **Why:** the admin panel, owner-web and `www` share one host, so their calls were one per-IP bucket
+  of 600/min. Past it the platform owner's `/admin/me` got a 429, the panel read "not the owner",
+  WACRM answered 404 and the sidebar hid the owner links.
+- **The panel side:** `getMe` now falls back to the session's last good answer (≤ 10 min) when the
+  read fails.
 
 ---
 

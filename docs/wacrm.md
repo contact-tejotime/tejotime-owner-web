@@ -241,20 +241,30 @@ The webhook sends no auto-reply itself: the scheduler's sweep answers a store no
 ## 6a. Auto-reply (client, 2026-12-03)
 
 **What it is.** In **Settings → Inbox → Auto-reply** the platform owner switches it on, writes one
-message and sets a **wait in minutes** (1–1440, default 5). When a store writes to the WACRM number
-and **nobody on the team replies within the wait**, that message goes to the store, so it knows it
-was received. It is plain text: the store's own message opened WhatsApp's 24-hour window, so no
+message and sets a **wait in minutes** (0–1440, **default 0**). At 0 the message goes to the store
+**straight after its message**, so it knows it was received. Above 0 it goes only if **nobody on the
+team replies within the wait**. It is plain text: the store's own message opened WhatsApp's 24-hour window, so no
 template is needed, and Meta does not charge for it. The owner still answers by hand.
 
-The client first had it go straight back (the first version of 2026-12-03). The same day they asked
-for it to wait for a person instead, and the separate **"Reply time target"** card was removed. Its
-minutes (`wacrm_settings.reply_target_minutes`) became the auto-reply's wait, so no migration was
-needed. The dashboard still calls a chat late after the same minutes (§11). The column keeps its old
-name.
+History:
+- 2026-12-03, first version: straight back.
+- 2026-12-03, same day: wait for a person instead. The separate **"Reply time target"** card was
+  removed and its minutes (`wacrm_settings.reply_target_minutes`, default 5) became the wait.
+- **2026-12-04 (0051, client: "not 5 minutes, send directly after the message comes"):** straight back
+  again, by default. The wait is now its own column, `wacrm_settings.auto_reply_delay_minutes`
+  (0–1440, default 0). `reply_target_minutes` is again only the dashboard's "late" line (§11), still 5,
+  and no screen edits it any more.
 
-**When it is sent** (`backend/src/modules/wacrm/auto-reply.service.ts`). Never from the webhook: a
-sweep in the scheduler runs **every 15 seconds** (`AUTO_REPLY_SWEEP_SECONDS`), so a 5-minute wait
-sends between 5:00 and about 5:15, and a wait still ends after a restart. All of these must hold:
+**When it is sent** (`backend/src/modules/wacrm/auto-reply.service.ts`). One pass decides, and two
+things run it:
+- **the webhook**, right after it has stored a store's message (`autoReplySoon`, through a dynamic
+  import so the two modules don't load each other). With no wait that is the reply, a second or two
+  after the message. The webhook never sends anything itself;
+- **a sweep** in the scheduler, every **15 seconds** (`AUTO_REPLY_SWEEP_SECONDS`). It ends a wait (a
+  5-minute wait sends between 5:00 and about 5:15), and it answers a message the webhook's pass
+  missed, such as one that arrived during a restart.
+
+All of these must hold:
 - it is switched on, with a message;
 - the chat is **waiting**: a store message after the last reply from a **person** (`last_reply_at`),
   and the chat is not closed. Closing a chat without a reply is a person deciding it needs none;
@@ -279,7 +289,8 @@ candidates by an index (`idx_wacrm_conversation_waiting`) and leaves the decisio
 **The claim.** One conditional `UPDATE` of `last_auto_reply_at` checks "still waiting, not closed" and
 the 24 hours again just before the send. So a person's reply that lands between the sweep's read and
 its send stops it, and two passes can never both send. A pass still running when the next is due
-makes the next one a no-op. A claim is never handed back: when Meta refuses the send, it is logged
+does not start a second sender: the running pass goes round once more, so a message that arrived
+meanwhile is answered without waiting for the next tick. A claim is never handed back: when Meta refuses the send, it is logged
 and not tried again until the 24 hours are over, so a reply can never go out twice. The 15 seconds,
 60 minutes and 24 hours are constants in that file, not settings.
 
@@ -298,8 +309,9 @@ every waiting chat on every pass.
   failed tile, like any other message.
 
 **Settings API.** `PUT /settings` takes `auto_reply_enabled` (boolean), `auto_reply_text` (trimmed,
-≤ 1024 characters) and `reply_target_minutes` (the wait, 1–1440). Any of them can be sent alone; the
-card sends all three. Switching on with no stored text is a 400 ("Write the auto-reply message before
+≤ 1024 characters) and `auto_reply_delay_minutes` (the wait, 0–1440; 0 = straight away). Any of them
+can be sent alone; the card sends all three. `reply_target_minutes` (1–1440) is still accepted, for
+the dashboard's "late" line only. Switching on with no stored text is a 400 ("Write the auto-reply message before
 switching it on"), judged against the stored row by the database check. The text is kept when the
 reply is switched off.
 
