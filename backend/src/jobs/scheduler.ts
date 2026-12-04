@@ -114,8 +114,9 @@ export function startScheduler(): void {
     mirrorSweep().catch((err) => logger.error({ err }, 'wacrm mirrorSweep failed'));
   });
   // Every 15 seconds: WACRM's auto-reply to each store nobody has answered within the wait
-  // (docs/wacrm.md §6a). Often, so "after 5 minutes" means 5 minutes, not 6; with it switched off a
-  // pass is one settings read.
+  // (docs/wacrm.md §6a). The webhook already asks for a pass the moment a store's message lands, so at
+  // the default wait of 0 this is the backup (a pass the webhook's missed, a restart); with a wait set it
+  // is what ends it, often, so "after 5 minutes" means 5, not 6. Switched off, a pass is one settings read.
   cron.schedule(`*/${AUTO_REPLY_SWEEP_SECONDS} * * * * *`, () => {
     autoReplySweep().catch((err) => logger.error({ err }, 'wacrm autoReplySweep failed'));
   });

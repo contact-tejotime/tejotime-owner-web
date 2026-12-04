@@ -80,7 +80,7 @@ describe('autoReplyTiming', () => {
 });
 
 describe('autoReplySweep', { timeout: 60_000 }, () => {
-  let settings: { auto_reply_enabled: boolean; auto_reply_text: string; reply_target_minutes: number } | null;
+  let settings: { auto_reply_enabled: boolean; auto_reply_text: string; auto_reply_delay_minutes: number } | null;
   let claimWins: boolean;
   const candidate = (over: Record<string, unknown> = {}) => ({
     id: CONV,
@@ -95,7 +95,7 @@ describe('autoReplySweep', { timeout: 60_000 }, () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    settings = { auto_reply_enabled: true, auto_reply_text: '  Hello, we got your message.  ', reply_target_minutes: 5 };
+    settings = { auto_reply_enabled: true, auto_reply_text: '  Hello, we got your message.  ', auto_reply_delay_minutes: 5 };
     claimWins = true;
     ready.mockReturnValue(true);
     send.mockResolvedValue({ id: 'wamid.auto' });
@@ -132,10 +132,37 @@ describe('autoReplySweep', { timeout: 60_000 }, () => {
 
   it('uses the wait from Settings', async () => {
     const { autoReplySweep } = await service();
-    settings = { ...settings!, reply_target_minutes: 10 };
+    settings = { ...settings!, auto_reply_delay_minutes: 10 };
     many.mockResolvedValue([candidate({ waiting_since: ago(8), latest_at: ago(8) })]);
     expect(await autoReplySweep(NOW)).toEqual(['wait']);
     expect(many.mock.calls[0][1]).toEqual([70, 24]);
+  });
+
+  it('with no wait (the default, 0051) a message just in is due at once', async () => {
+    const { autoReplySweep } = await service();
+    settings = { ...settings!, auto_reply_delay_minutes: 0 };
+    many.mockResolvedValue([candidate({ waiting_since: NOW, latest_at: NOW })]);
+    expect(await autoReplySweep(NOW)).toEqual(['sent']);
+    // Newest message within 0 + 60 minutes.
+    expect(many.mock.calls[0][1]).toEqual([60, 24]);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('a pass asked for while one is sending does not start a second sender: the first goes round again', async () => {
+    const { autoReplySweep } = await service();
+    settings = { ...settings!, auto_reply_delay_minutes: 0 };
+    let release!: () => void;
+    send.mockImplementationOnce(() => new Promise((r) => { release = () => r({ id: 'wamid.auto' }); }));
+    // No `now`: only a real-clock pass goes round again, so the message is stamped with the real clock.
+    const justIn = new Date();
+    many.mockResolvedValueOnce([candidate({ waiting_since: justIn, latest_at: justIn })]).mockResolvedValue([]);
+    const first = autoReplySweep();
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(await autoReplySweep()).toEqual([]);
+    release();
+    expect(await first).toEqual(['sent']);
+    // The running pass read the candidates a second time for the message that came in meanwhile.
+    expect(many).toHaveBeenCalledTimes(2);
   });
 
   it('does nothing at all when it is off, has no text, or sending is not set up', async () => {

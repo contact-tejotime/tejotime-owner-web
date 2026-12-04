@@ -8,15 +8,18 @@ import { applyPendingStatuses } from './wacrm-webhook';
 /**
  * WACRM's auto-reply (docs/wacrm.md §6a). When a store writes to the WACRM sender and NOBODY on the
  * team has answered it within the wait, the fixed text the platform owner wrote in Settings → Inbox
- * goes to it, so a store is never left with silence. The wait is `wacrm_settings.reply_target_minutes`,
- * the same minutes after which the dashboard calls a chat late. (Client 2026-12-03: it first went
- * straight away; the client wanted it only when nobody has replied in time.)
+ * goes to it, so a store is never left with silence. The wait is `wacrm_settings.auto_reply_delay_minutes`
+ * (0051), default 0: right after the store's message. History: it went straight away (2026-12-03,
+ * first version), then waited for the dashboard's "late" minutes (`reply_target_minutes`, same day),
+ * and from 2026-12-04 has its own delay again, at 0, because the client wants an immediate reply.
  *
  * Text only: no template is needed, because the store's own message opened WhatsApp's 24-hour window,
  * and Meta does not charge for replies inside it.
  *
- * Nothing is sent from the webhook. A sweep (scheduler.ts, every AUTO_REPLY_SWEEP_SECONDS) finds the
- * chats that are due, so a wait still ends after a restart. It sends only when ALL of these hold:
+ * The webhook never sends it itself: it only asks for a pass straight after it stores a store's message
+ * (`autoReplySoon`), so a 0-minute delay answers in a second or two. A sweep (scheduler.ts, every
+ * AUTO_REPLY_SWEEP_SECONDS) runs the same pass on a timer, so a longer wait still ends, and a message
+ * that arrived during a restart is still answered. Either way it sends only when ALL of these hold:
  *   - it is switched on, with a text;
  *   - the chat is waiting: a store message after the last reply from a PERSON. A closed chat is not
  *     waiting: closing it without a reply is a person deciding it needs none;
@@ -163,36 +166,57 @@ async function replyTo(c: Candidate, text: string, waitMinutes: number, now: Dat
 }
 
 let sweeping = false;
+/** A pass was asked for while one was running: the running one goes round once more. */
+let again = false;
 
 /**
- * One pass: every chat whose wait is over gets its auto-reply. Run by the scheduler; a pass still
- * running when the next is due (a slow Meta) makes the next one a no-op rather than a second sender.
+ * One pass: every chat whose wait is over gets its auto-reply. Run by the scheduler and, through
+ * autoReplySoon, by the webhook. A pass asked for while one is running (a slow Meta) does not start a
+ * second sender: the running pass goes round once more, so a message that arrived meanwhile is not
+ * left for the next tick.
  */
-export async function autoReplySweep(now: Date = new Date()): Promise<AutoReplyOutcome[]> {
-  if (sweeping) return [];
+export async function autoReplySweep(now?: Date): Promise<AutoReplyOutcome[]> {
+  if (sweeping) {
+    again = true;
+    return [];
+  }
   sweeping = true;
   try {
-    if (!marketingSendingReady()) return [];
-    const settings = await one<{ auto_reply_enabled: boolean; auto_reply_text: string; reply_target_minutes: number }>(
-      'select auto_reply_enabled, auto_reply_text, reply_target_minutes from wacrm_settings where id',
-    );
-    const text = settings?.auto_reply_enabled ? settings.auto_reply_text.trim() : '';
-    if (!settings || !text) return [];
-    const wait = settings.reply_target_minutes;
-
-    const candidates = await many<Candidate>(CANDIDATES_SQL, [wait + AUTO_REPLY_MAX_LATE_MINUTES, AUTO_REPLY_COOLDOWN_HOURS]);
     const outcomes: AutoReplyOutcome[] = [];
-    for (const c of candidates) {
-      const outcome = await replyTo(c, text, wait, now).catch((err): AutoReplyOutcome => {
-        logger.warn({ err, conversationId: c.id }, 'WACRM: auto-reply failed');
-        return 'failed';
-      });
-      // Only what happened to a store: "not yet" is every waiting chat on every pass.
-      if (outcome === 'sent' || outcome === 'failed') logger.info({ conversationId: c.id, outcome }, 'WACRM auto-reply');
-      outcomes.push(outcome);
-    }
+    do {
+      again = false;
+      outcomes.push(...(await onePass(now ?? new Date())));
+    } while (again && !now);
     return outcomes;
   } finally {
     sweeping = false;
   }
+}
+
+/** Right after the webhook stores a store's message: a pass now, without waiting for the next tick. */
+export function autoReplySoon(): void {
+  autoReplySweep().catch((err) => logger.error({ err }, 'WACRM: immediate auto-reply pass failed'));
+}
+
+async function onePass(now: Date): Promise<AutoReplyOutcome[]> {
+  if (!marketingSendingReady()) return [];
+  const settings = await one<{ auto_reply_enabled: boolean; auto_reply_text: string; auto_reply_delay_minutes: number }>(
+    'select auto_reply_enabled, auto_reply_text, auto_reply_delay_minutes from wacrm_settings where id',
+  );
+  const text = settings?.auto_reply_enabled ? settings.auto_reply_text.trim() : '';
+  if (!settings || !text) return [];
+  const wait = settings.auto_reply_delay_minutes;
+
+  const candidates = await many<Candidate>(CANDIDATES_SQL, [wait + AUTO_REPLY_MAX_LATE_MINUTES, AUTO_REPLY_COOLDOWN_HOURS]);
+  const outcomes: AutoReplyOutcome[] = [];
+  for (const c of candidates) {
+    const outcome = await replyTo(c, text, wait, now).catch((err): AutoReplyOutcome => {
+      logger.warn({ err, conversationId: c.id }, 'WACRM: auto-reply failed');
+      return 'failed';
+    });
+    // Only what happened to a store: "not yet" is every waiting chat on every pass.
+    if (outcome === 'sent' || outcome === 'failed') logger.info({ conversationId: c.id, outcome }, 'WACRM auto-reply');
+    outcomes.push(outcome);
+  }
+  return outcomes;
 }
