@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { unstable_cache, revalidateTag } from "next/cache";
 import { redirect } from "next/navigation";
 import { getAdminToken, readSession } from "./session";
@@ -162,12 +163,45 @@ async function getFresh<T>(path: string): Promise<T | null> {
 /**
  * The signed-in admin, including their role.
  *
- * Uncached on purpose. It gates which navigation renders, so a promotion or a deactivation has
- * to show up on the very next page render — a 5-minute stale window here would leave a demoted
- * employee looking at Billing and Inquiries links. It is one small request per render.
+ * Read fresh on every render. It gates which navigation renders, so a promotion or a deactivation
+ * has to show up on the very next page render: a 5-minute stale window here would leave a demoted
+ * employee looking at Billing and Inquiries links. React's cache() makes it one request per render,
+ * however many layouts and pages ask.
+ *
+ * When the read FAILS (a 429, a 5xx, a timeout; a 401 still goes to /login), the answer this
+ * session last got, up to LAST_ME_TTL_MS old, stands in. Before 2026-12-04 a failure was null, and
+ * null reads as "not the owner": the platform owner, back from WACRM, got a 404 on WACRM and lost
+ * Team, Billing, Inquiries and WACRM from the sidebar until the backend answered again (it was
+ * refusing the admin panel's server with 429s, see backend globalKey). Only a SUCCESSFUL answer is
+ * remembered, so a demotion still shows on the next render that reaches the backend, and every
+ * backend call checks the role again whatever the panel shows.
  */
-export async function getMe(): Promise<AdminMe | null> {
-  return getFresh<AdminMe>("/admin/me");
+export const getMe = cache(async (): Promise<AdminMe | null> => {
+  const token = await getAdminToken();
+  const me = await getFresh<AdminMe>("/admin/me");
+  if (!token) return me;
+  if (me) {
+    rememberMe(token, me);
+    return me;
+  }
+  const known = lastMe.get(token);
+  return known && known.until > Date.now() ? known.me : null;
+});
+
+const LAST_ME_TTL_MS = 10 * 60_000;
+const LAST_ME_MAX = 200;
+/** Per session token: one entry per signed-in admin, a handful in practice. */
+const lastMe = new Map<string, { me: AdminMe; until: number }>();
+
+function rememberMe(token: string, me: AdminMe) {
+  lastMe.delete(token); // re-inserted below, so the Map's order stays oldest-first
+  if (lastMe.size >= LAST_ME_MAX) {
+    const now = Date.now();
+    for (const [key, entry] of lastMe) if (entry.until <= now) lastMe.delete(key);
+    const oldest = lastMe.keys().next();
+    if (lastMe.size >= LAST_ME_MAX && !oldest.done) lastMe.delete(oldest.value);
+  }
+  lastMe.set(token, { me, until: Date.now() + LAST_ME_TTL_MS });
 }
 
 /** Owner-only. Returns null for an employee, whose 403 the read helper degrades to null. */
