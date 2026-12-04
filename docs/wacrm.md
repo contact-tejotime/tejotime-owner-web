@@ -22,6 +22,7 @@ app are not involved, so the three-surface rule (CLAUDE.md §11.1) does not appl
 |---|---|
 | Phases | **Phase 1:** Dashboard, Inbox, Notifications, Contacts, Pipelines, Broadcasts, Settings. **Phase 2:** Automations + Flows. **Phase 3:** AI Agents. Each phase ships and is tested on its own. |
 | UI | The CRM's screens and behaviour stay as they were. The UI is called **WACRM** and opens full screen, with its own sidebar and "Back to admin". It opens in **light mode** (client, 2026-12-03, §11.1); the CRM opened in dark, and the header's moon/sun button still switches. The admin sidebar shows **WACRM** right under WhatsApp Messaging, for owners only. |
+| Look | **The admin panel's colours** (client, 2026-12-04, §11.1). The light mode is the admin panel's slate and blue, copied from `app/(admin)/globals.css` and checked by `check:wacrm`. The sidebar's title is the text "WhatsApp CRM", **with no logo** (the TejoTime logo was tried and taken out the same day). **Dark mode is kept**, recoloured in the same slate and blue (the admin panel itself has no dark mode). The CRM's violet accent and its accent picker are gone. |
 | Contacts | **The stores, read-only.** No adding, importing, editing or deleting. Notes *about* a store are still allowed. |
 | Tags and custom fields | **Gone from every screen** (client, 2026-12-03, §4a). The API keeps them, so drafts saved earlier still send. |
 | Templates | The CRM's **Meta-synced** template manager stays: sync, create, edit, delete. It needs `WHATSAPP_WABA_ID`. WhatsApp Messaging keeps its own templates in code. |
@@ -569,6 +570,49 @@ The CRM used Supabase Realtime. WACRM **polls**:
     (the UI kit's inputs and buttons, the settings chips) has never applied, in either mode. Light
     mode is what those classes were written for, so it is right as it is. Keying the variant on
     `[data-mode="dark"]` would change how dark mode looks, so test that before doing it.
+- **The admin panel's colours** (client, 2026-12-04):
+  - **One colour axis, the mode.** `wacrm.css` holds two blocks: `:root, html[data-mode="dark"]`
+    and `html[data-mode="light"]`. The CRM also had five accent blocks keyed on `data-theme`, with
+    violet the only one ever used. They were deleted, and the primary tokens moved into each mode
+    block. `lib/themes.ts` keeps one theme id, `"tejotime"`. The boot script still writes
+    `data-theme`, no CSS reads it, and a browser that saved `"violet"` falls back to it.
+  - **Light = a hand-copy of `app/(admin)/globals.css` `:root`.** Each line names its admin token:
+
+    | WACRM token | Admin token | Value |
+    |---|---|---|
+    | `--background` | `--surface-page` | `#f8fafc` |
+    | `--card`, `--popover`, `--sidebar` | `--surface-card` | `#ffffff` |
+    | `--foreground`, `--card-foreground` | `--text-strong` | `#0f172a` |
+    | `--secondary-foreground`, `--sidebar-foreground` | `--text-body` | `#334155` |
+    | `--muted-foreground` | `--text-muted` | `#64748b` |
+    | `--muted` | `--surface-hover` | `#f1f5f9` |
+    | `--border`, `--sidebar-border` | `--border-subtle` | `#e2e8f0` |
+    | `--input` | `--border-default` | `#cbd5e1` |
+    | `--primary`, `--chart-1` | `--primary` | `#2563eb` |
+    | `--primary-hover` | `--primary-hover` | `#1d4ed8` |
+    | `--primary-soft`, `--sidebar-accent` | `--primary-soft` | `#eff6ff` |
+    | `--sidebar-accent-foreground` | `--primary-active` (`.nav-link.active`) | `#1e40af` |
+    | `--chart-2` | `--teal-600` (the admin charts' second series) | `#0d9488` |
+    | `--status-good` / `-warning` / `-critical` | `--success` / `--warning` / `--error` | `#16a34a` / `#b45309` / `#dc2626` |
+
+    `check:wacrm` compares these pairs (§11.4), so a change to the admin palette fails it until
+    `wacrm.css` follows. Nothing under `app/(admin)` changed, and the admin pages' CSS is still
+    byte for byte the same.
+  - **Dark** is the same slate and blue one step darker: page `#0b1120`, cards and sidebar
+    `#0f172a`, lines `#1e293b`, text `#e2e8f0` / `#94a3b8`, primary blue-500 `#3b82f6` (hover
+    `#60a5fa`), and the active nav item a 16% blue tint with `#93c5fd` text. No admin page to copy,
+    so no guard.
+  - **Chrome:** the sidebar is white (`bg-sidebar`), 264px wide like the admin's, and its active item
+    is the admin's pale blue with dark blue text. Its title is the text "WhatsApp CRM", with no logo:
+    the panel's logo was put there and the client had it removed the same day.
+    The top bar is white (`bg-card`), so pages sit on the grey page colour as in the admin panel.
+  - **UI kit:** cards have the admin's subtle border and `--shadow-sm` (copied into `@theme`);
+    inputs, textareas and select triggers are white (`bg-card`, was transparent); the default
+    button's hover is `--primary-hover` (it only worked on links before).
+  - **Charts:** the dashboard's message volume is blue then teal, as in the admin charts.
+  - **Kept on purpose:** colours that mark a category or a status (the Marketing template's purple,
+    broadcast statuses, flow node types), the pipeline stage colours (stored data), and the
+    WhatsApp-style dark chat preview.
 
 ### 11.2 Access, routing and the proxy
 
@@ -600,7 +644,9 @@ The CRM used Supabase Realtime. WACRM **polls**:
 **`npm run check:wacrm`** fails on:
 - any `@supabase` import;
 - any `fetch("/api/…")` that isn't `/api/wacrm/…`;
-- any in-app link to a CRM screen without the `/wacrm` prefix.
+- any in-app link to a CRM screen without the `/wacrm` prefix;
+- any colour of WACRM's light mode that no longer equals the admin panel's (§11.1's table). It
+  follows the admin side's `var()` chains and treats `#fff` and `#ffffff` as the same colour.
 
 Links back into the panel go through `src/wacrm/lib/admin-links.ts`.
 

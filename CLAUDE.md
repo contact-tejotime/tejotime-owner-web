@@ -87,7 +87,9 @@ Dev: `tsx` (watch/run), `vitest`, `eslint`, `supertest` (router-level HTTP tests
 use **plain CSS custom properties + `globals.css`**, not Tailwind. The one exception is admin-panel's
 WACRM screens (`app/(wacrm)`). They keep the CRM's Tailwind v4 and UI kit (`@base-ui/react`,
 `next-intl`, `@dnd-kit`, `sonner`, `lucide-react`, …), inside their own root layout
-([docs/wacrm.md](docs/wacrm.md) §11).
+([docs/wacrm.md](docs/wacrm.md) §11). Since 2026-12-04 they wear the admin panel's colours (no logo).
+Their light mode is a hand-copy of `(admin)/globals.css`, checked by `check:wacrm`, and dark mode is
+kept in the same slate and blue (§11.1 there).
 
 **Mobile** — Expo 56, expo-router (typed routes, React Compiler on), expo-secure-store (token
 storage), react-native-reanimated 4, socket.io-client, expo-screen-orientation (tablets rotate,
@@ -902,7 +904,9 @@ And `npm run check:wacrm` guards WACRM's code in the admin panel (`src/wacrm`, `
 code was ported from a Supabase app, and the guard fails on any of:
 - an `@supabase` import;
 - a `fetch("/api/…")` that isn't `/api/wacrm/…`;
-- a link to a CRM screen without the `/wacrm` prefix.
+- a link to a CRM screen without the `/wacrm` prefix;
+- a colour of WACRM's light mode (`app/(wacrm)/wacrm.css`) that no longer equals the admin panel's
+  (`app/(admin)/globals.css` `:root`). Change the admin palette, and `wacrm.css` must follow.
 
 `npm run test:wacrm-events` checks the de-duplication in its poller
 (`admin-panel/src/wacrm/realtime/dedupe.ts`, import-free). `npm run test:wacrm-dates` checks the

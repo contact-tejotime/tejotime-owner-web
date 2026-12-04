@@ -1,29 +1,18 @@
 /**
- * Single source of truth for the color-theme catalog.
+ * The accent catalog: ONE entry since 2026-12-04, when WACRM took the admin panel's colours (client;
+ * docs/wacrm.md §11.1). The CRM had five accents (violet, emerald, cobalt, amber, rose) behind a
+ * picker that is gone, so it was always violet.
  *
- * The CSS variables themselves live in `src/app/globals.css` under
- * `html[data-theme="..."]` blocks — that file is the one we paste
- * theme tokens into. This module only carries the metadata the UI
- * (settings picker, no-flash boot script) needs.
- *
- * Adding a new theme is a two-step change:
- *   1. Append the new `html[data-theme="<id>"]` block in globals.css
- *      with every token from an existing theme (use violet as the
- *      shape reference).
- *   2. Add an entry below. The order here drives the picker grid.
+ * The colours live in `src/app/(wacrm)/wacrm.css`, in the light and dark MODE blocks, copied from
+ * `src/app/(admin)/globals.css`. No CSS keys off `data-theme` any more; the boot script still writes
+ * it, and a browser that saved "violet" falls back to this default because the id is unknown.
  */
 
-export const THEME_IDS = [
-  "violet",
-  "emerald",
-  "cobalt",
-  "amber",
-  "rose",
-] as const;
+export const THEME_IDS = ["tejotime"] as const;
 
 export type ThemeId = (typeof THEME_IDS)[number];
 
-export const DEFAULT_THEME: ThemeId = "violet";
+export const DEFAULT_THEME: ThemeId = "tejotime";
 
 export const STORAGE_KEY = "wacrm.theme";
 
@@ -38,8 +27,8 @@ export const STORAGE_KEY = "wacrm.theme";
  * dark. The header's moon/sun button still switches, and the choice
  * is kept per device.
  *
- * Persisted under its own localStorage key so it composes freely
- * with the accent choice (you can run Violet-light or Violet-dark).
+ * Persisted under its own localStorage key. Both modes use the admin
+ * panel's slate and blue (wacrm.css).
  */
 export const MODES = ["light", "dark"] as const;
 
@@ -67,42 +56,18 @@ export interface ThemeMeta {
   /**
    * Static swatch color for the picker chip. Hard-coded so the boot
    * script / picker cards don't need a getComputedStyle round trip
-   * before the page settles. Must mirror `--primary` of the same
-   * theme in globals.css.
+   * before the page settles. Must mirror light mode's `--primary`
+   * in wacrm.css.
    */
   swatch: string;
 }
 
 export const THEMES: ReadonlyArray<ThemeMeta> = [
   {
-    id: "violet",
-    name: "Violet",
-    tagline: "The default — confident, slightly playful.",
-    swatch: "oklch(0.526 0.247 293)",
-  },
-  {
-    id: "emerald",
-    name: "Emerald",
-    tagline: "Growth-coded, nods at messaging without copying WhatsApp green.",
-    swatch: "oklch(0.62 0.16 162)",
-  },
-  {
-    id: "cobalt",
-    name: "Cobalt",
-    tagline: "Clean B2B-SaaS blue — calm and product-y.",
-    swatch: "oklch(0.585 0.2 254)",
-  },
-  {
-    id: "amber",
-    name: "Amber",
-    tagline: "Warm and friendly — feels good for SMB teams.",
-    swatch: "oklch(0.745 0.16 65)",
-  },
-  {
-    id: "rose",
-    name: "Rose",
-    tagline: "Bold and modern — D2C, creator-economy, lifestyle.",
-    swatch: "oklch(0.645 0.22 16)",
+    id: "tejotime",
+    name: "TejoTime",
+    tagline: "The admin panel's blue.",
+    swatch: "#2563eb",
   },
 ];
 
