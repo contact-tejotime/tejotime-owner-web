@@ -66,8 +66,8 @@ In-memory, single-instance only (`middleware/rate-limit.ts`):
 | `inquiries` | 8/hr |
 | `publicChat` | 20/hr — microsite help chat; own bucket because free text may fan out to a metered LLM free tier |
 | `otp` | 5/hr |
-| `login` | 10 per 5 min keyed on **(IP, phone)** |
-| `loginIp` | 60 per 5 min — layered behind `login` so rotating the phone isn't a bypass |
+| `login` | 10 **wrong passwords** per 5 min keyed on **(IP, number)** — `phone` (owner login) or `mobile` (admin login, verify-otp). Only a 401 counts: a sign-in that works, a 400, a 403 and a 500 never use one up (2026-12-04). After 10, the number is blocked, right password included, until its window ends |
+| `loginIp` | 60 **wrong passwords** per 5 min per IP, owner login only — layered in front of `login` so rotating the phone isn't a bypass |
 | `whatsappTestSend` / `whatsappBatchCreate` | 20/hr / 30/hr per admin — WhatsApp Messaging's test send and batch create; WACRM's broadcast send, draft send and retry share `whatsappBatchCreate` |
 | `wacrmRead` / `wacrmWrite` | 600/min / 120/min per admin — WACRM reads and writes |
 | `wacrmPoll` | 120/min per admin — WACRM's `GET /events` and presence beat, apart so a busy page never starves live updates |

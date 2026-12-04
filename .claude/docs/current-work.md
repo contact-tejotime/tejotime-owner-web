@@ -1,6 +1,6 @@
 # Current work
 
-**Last updated:** 2026-12-03 · branch `paypal`.
+**Last updated:** 2026-12-04 · branch `paypal`.
 
 This is the living document. Update it when the state of play changes; the other five docs describe
 the system as designed, this one describes where it actually is.
@@ -9,7 +9,65 @@ the system as designed, this one describes where it actually is.
 
 ## 1. What is in flight
 
-### WACRM auto-reply waits for a person first (2026-12-03, uncommitted on `paypal`)
+### Login limit counts wrong passwords only (2026-12-04, uncommitted on `paypal`)
+
+- **What (client, 2026-12-04):** the admin panel's sign-in said "Too many requests". The client's
+  rule: "only apply on wrong password, 10 attempts per 5 minutes per key". Write-up:
+  docs/12-rate-limiting.md §7.
+- **Cause:**
+  - every attempt counted, successful ones included;
+  - admin login posts `mobile` and `loginKey` read only `phone`, so every admin shared
+    `<admin-panel server IP>:nophone`, one bucket of 10 for the whole platform.
+- **How:** `backend/src/middleware/rate-limit.ts` only.
+  - `login` and `loginIp` use `skipSuccessfulRequests` with
+    `requestWasSuccessful = status !== 401`, so only a 401 counts.
+  - `loginKey` reads `phone ?? mobile`.
+  - No client changed: owner-web, the app and the admin panel already show the API's
+    "Too many requests".
+- **Verified (run, 2026-12-04):**
+  - `tests/unit/login-rate-limit.test.ts`: 9/9 pass. Against the old limiter: 6 failed, 3 passed.
+  - `scripts/smoke-login-limit.mjs`, on a fresh API (:8090) with a throwaway local DB, migrated,
+    seeded and then dropped: 12/12 pass. Against the old limiter: 8 failed.
+  - The full backend suite: 69 files, 1003 tests pass. `tsc --noEmit` shows only the 4 known
+    TS2493 errors. eslint is clean.
+- **Not done:** owner-web and the admin panel still don't pass the browser's IP on, so `loginIp` and
+  `global` are shared by every user of a BFF (docs/12-rate-limiting.md §7, "Still open").
+- **To ship:** deploy the backend. No migration is needed. Restarting the API also clears any 429
+  already showing.
+
+### WACRM wears the admin panel's colours (2026-12-04, uncommitted on `paypal`)
+
+- **What (client, 2026-12-04):** "match the theme with our admin-panel". WACRM had the CRM's violet
+  accent, grey surfaces and a purple "WACRM" chat icon. Now its light mode is the admin panel's slate
+  and blue, and its sidebar's title is the text "WhatsApp CRM". The client chose to **keep dark
+  mode**, recoloured in the same slate and blue. The TejoTime logo was put in the sidebar too, and the
+  client had it removed the same day ("remove the logo dont need to show it"): **no logo**.
+  Write-up: docs/wacrm.md §1 ("Look") and §11.1.
+- **How:**
+  - **Tokens:** `app/(wacrm)/wacrm.css` lost its five accent blocks. Its light block is a
+    hand-copy of `app/(admin)/globals.css` `:root`, with each line naming its admin token, and
+    the dark block is the same palette one step darker. `lib/themes.ts` has one theme id,
+    `"tejotime"`.
+  - **Chrome:** a white 264px sidebar with the admin's active item, and a white top bar.
+  - **UI kit:** cards with a border and `--shadow-sm`, white inputs, and a real hover on the
+    default button.
+  - **Charts:** the dashboard chart is blue then teal.
+  - Nothing under `app/(admin)` changed.
+- **Guard:** `npm run check:wacrm` now also compares 23 light colours with the admin panel's,
+  following `var()` chains. So a change to the admin palette fails it until `wacrm.css` follows.
+- **Verified (run, 2026-12-04):**
+  - `check:wacrm`: 171 files clean, palette matches (23 colours). It was shown to fail on a scratch
+    copy, both with two admin colours changed (4 problems listed, exit 1) and with the light block
+    missing.
+  - eslint on the 13 changed WACRM files: 0 errors and 0 warnings, once the logo was out.
+  - The editor's TypeScript server showed no problems.
+  - **Not run:** admin-panel `tsc --noEmit` and `next build`, because the machine had 0.7 GB of RAM
+    free. No theme id is written out anywhere in the code, so the one-id change carries no type risk;
+    run both before merging.
+  - **Not looked at in a browser:** a visual change, with no browser test in the repo (CLAUDE.md §12.3).
+    Check `/wacrm` in light and dark next to an admin page.
+
+### WACRM auto-reply waits for a person first (2026-12-03, committed in 9f0a955)
 
 - **What (client, 2026-12-03):** the client expected Settings → Inbox's "Reply time target" (5 min) to
   send the auto-reply when nobody answered in time; it only coloured the dashboard, and the

@@ -87,7 +87,9 @@ Dev: `tsx` (watch/run), `vitest`, `eslint`, `supertest` (router-level HTTP tests
 use **plain CSS custom properties + `globals.css`**, not Tailwind. The one exception is admin-panel's
 WACRM screens (`app/(wacrm)`). They keep the CRM's Tailwind v4 and UI kit (`@base-ui/react`,
 `next-intl`, `@dnd-kit`, `sonner`, `lucide-react`, …), inside their own root layout
-([docs/wacrm.md](docs/wacrm.md) §11).
+([docs/wacrm.md](docs/wacrm.md) §11). Since 2026-12-04 they wear the admin panel's colours (no logo).
+Their light mode is a hand-copy of `(admin)/globals.css`, checked by `check:wacrm`, and dark mode is
+kept in the same slate and blue (§11.1 there).
 
 **Mobile** — Expo 56, expo-router (typed routes, React Compiler on), expo-secure-store (token
 storage), react-native-reanimated 4, socket.io-client, expo-screen-orientation (tablets rotate,
@@ -902,7 +904,9 @@ And `npm run check:wacrm` guards WACRM's code in the admin panel (`src/wacrm`, `
 code was ported from a Supabase app, and the guard fails on any of:
 - an `@supabase` import;
 - a `fetch("/api/…")` that isn't `/api/wacrm/…`;
-- a link to a CRM screen without the `/wacrm` prefix.
+- a link to a CRM screen without the `/wacrm` prefix;
+- a colour of WACRM's light mode (`app/(wacrm)/wacrm.css`) that no longer equals the admin panel's
+  (`app/(admin)/globals.css` `:root`). Change the admin palette, and `wacrm.css` must follow.
 
 `npm run test:wacrm-events` checks the de-duplication in its poller
 (`admin-panel/src/wacrm/realtime/dedupe.ts`, import-free). `npm run test:wacrm-dates` checks the
@@ -970,7 +974,7 @@ Checklist for any owner-facing change:
 
 ### 12.1 What exists today
 
-- `backend/tests/unit/` — **66 vitest files, 960 tests** (2026-12-02), run with `npm test` in `backend/`
+- `backend/tests/unit/` — **69 vitest files, 1003 tests** (2026-12-04), run with `npm test` in `backend/`
   (`vitest run`; there is **no `vitest.config.*`** — it runs on defaults).
   Ten cover **pure functions** (`queue-engine`, `eta-notify`, `ttl-cache`, `sms`,
   `service-pricing`, `chat-faq`, `chat-platform`, `open-status` — the microsite's open/closed + next-opening arithmetic, clock frozen with
@@ -1035,6 +1039,11 @@ Checklist for any owner-facing change:
   `backend/scripts/smoke-booking-guards.mjs` pins the server-side booking rule (one booking when two
   customers confirm together; overlap / past / closed / out-of-hours / beyond-window → 409
   `SLOT_UNAVAILABLE`; foreign or malformed stylist → 400) — same fresh-API rule.
+  `backend/scripts/smoke-login-limit.mjs` (running API + seeded throwaway DB; fresh-API rule) proves
+  the login limiters count wrong passwords only: 12 owner and 12 admin sign-ins in a row all work,
+  10 refusals lock that number only (429 + `Retry-After`), and one admin number locked leaves
+  another admin's sign-in working. It locks only run-unique numbers that match no account
+  ([docs/12-rate-limiting.md](docs/12-rate-limiting.md) §7).
   `backend/scripts/smoke-checkin-sms.mjs` proves the Check in texts: confirmation, the 15-minute
   text only after a > 15-minute join, nothing for an unticked box or a repeat check-in. It needs a
   running API with `SMS_ENABLED=false` + a seeded throwaway DB that it also **reads**
@@ -1218,8 +1227,8 @@ already do this well (`wrong password → 401`, `owner socket rejects bad token`
   `A-6`. Tests depend on those exact names, so **changing the seed breaks the smoke scripts.**
 - **Re-running.** Two harness traps, both documented at the top of `smoke-rest.mjs`: **re-seed
   between runs** (no cleanup, and the scripts leave the tenant on premium), and the **login rate
-  limiter** — `limiters.login` is 10 per 5 min per (IP, phone) and each run spends two, so after
-  ~5 back-to-back runs `wrong password → 401` starts reading **429**. The store is in-memory, so
+  limiter** — `limiters.login` is 10 **wrong passwords** per 5 min per (IP, phone) and each run
+  spends one, so after ~10 back-to-back runs `wrong password → 401` starts reading **429**. The store is in-memory, so
   restarting the API clears it. `SMOKE_BASE_URL` overrides the hardcoded `localhost:8080` when a
   dev API already holds that port.
 - **Cleanup.** There is **none**. The seed is idempotent only at tenant granularity — it
@@ -1268,6 +1277,12 @@ error envelope: `global` 600/min, `ownerRead` 300/min and `ownerWrite` 120/min (
 `otp` 5/hr, and a layered login pair —
 `login` 10 per 5min keyed on **(IP, phone)** so colleagues on one Wi-Fi don't lock each other
 out, behind `loginIp` 60 per 5min so rotating the phone number isn't a bypass.
+**Both count wrong passwords only** (client 2026-12-04, [docs/12-rate-limiting.md](docs/12-rate-limiting.md) §7):
+- Only a **401** uses up an attempt. A sign-in that works, a 400, a 403 and a 500 never do.
+- After 10 refusals the number gets 429, right password included, until its window ends.
+- The key's number is `phone` (owner login) or `mobile` (admin login and verify-otp).
+- Before this, admin login's `mobile` was never read, so every admin shared the key
+  `<admin-panel server IP>:nophone`: one bucket of 10 for the whole platform.
 
 ---
 

@@ -26,7 +26,8 @@
 // web: /<word> renders the store with an invisible noindex, every old industry URL 308s straight
 // to it, the cards open in a new tab, and /demo-store and plain phone pages are untouched.
 //
-// Budget: ~20 publicRead calls (60/min) and 11 logins (loginIp 60 per 5 min). A name check
+// Budget: ~20 publicRead calls (60/min) and 11 logins, of which only the deliberately wrong ones
+// count against `login` / `loginIp` (wrong passwords only, since 2026-12-04). A name check
 // fails if an admin renamed a store in the panel — update demo-stores.json when that is intended.
 import { readFileSync } from 'node:fs';
 
