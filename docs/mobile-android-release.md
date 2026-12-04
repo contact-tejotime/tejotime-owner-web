@@ -27,6 +27,37 @@ profile — Google Play has required App Bundles for new apps since August 2021.
 release APK signed with the **debug** keystore. It is for internal distribution only and Play will
 reject it. Its own closing message says so.
 
+### 1a. Local `.aab` with the upload key (used for 1.0.4 / versionCode 5, 2026-11-17)
+
+The bundle can also be built on this machine with `./gradlew bundleRelease`, signed with the
+TejoTime upload key kept in `app/credentials/` (gitignored, never committed):
+`tejotime-release.keystore` (alias `tejotime`, `CN=TejoTime, O=TejoTime, L=Surat`, SHA-1
+`83:5F:B7:E8:DE:45:E2:6C:2E:50:16:1F:0B:46:3C:91:D9:01:66:85`) and `keystore.properties`
+(storeFile / storePassword / keyAlias / keyPassword).
+
+```bash
+cd app
+# 1. Bump `version` (versionName) and `android.versionCode` in app.json. A local build uses
+#    app.json's versionCode, not EAS's remote counter, and Play rejects one it has already seen.
+export GITHUB_PACKAGES_TOKEN=<read:packages PAT>     # PayPal's Android SDK
+npx expo prebuild --platform android --clean
+bash ./scripts/build-android.sh prod --aab           # → app/build-apk/tejotime-prod.aab
+```
+
+- `--aab` runs `bundleRelease` through the same env staging and shipped-bundle check as the APK
+  path, against `.env.production` or else `.env.prod.example` (production API, PayPal dev mode off).
+  It prints the bundle's signing certificate; compare its SHA-1 with **Play Console → App
+  integrity → Upload key certificate**.
+- The signing is wired by `app/plugins/with-upload-signing.js`, because `android/` is regenerated.
+  Any `bundle…` task uses the upload key, and **fails** if `credentials/keystore.properties` is
+  missing (rather than producing a debug-signed bundle Play would refuse). `assembleRelease`
+  (preprod APKs) keeps the debug key, so testers' installed builds still update in place.
+- **EAS builds are exempt** (`EAS_BUILD=true`): `credentials/` is gitignored, so it never reaches
+  EAS's servers, and EAS signs with the keystore it holds. Without this exemption the plugin's
+  missing-key check failed every `npm run eas:prod` build.
+- If EAS's production build is used again later, its remote `versionCode` must be moved past
+  whatever a local build shipped (`eas build:version:set`), or its next build will collide.
+
 ---
 
 ## 2. The keystore — read this before the first build
