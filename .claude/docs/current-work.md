@@ -9,6 +9,32 @@ the system as designed, this one describes where it actually is.
 
 ## 1. What is in flight
 
+### Login limit counts wrong passwords only (2026-12-04, uncommitted on `paypal`)
+
+- **What (client, 2026-12-04):** the admin panel's sign-in said "Too many requests". The client's
+  rule: "only apply on wrong password, 10 attempts per 5 minutes per key". Write-up:
+  docs/12-rate-limiting.md §7.
+- **Cause:**
+  - every attempt counted, successful ones included;
+  - admin login posts `mobile` and `loginKey` read only `phone`, so every admin shared
+    `<admin-panel server IP>:nophone`, one bucket of 10 for the whole platform.
+- **How:** `backend/src/middleware/rate-limit.ts` only.
+  - `login` and `loginIp` use `skipSuccessfulRequests` with
+    `requestWasSuccessful = status !== 401`, so only a 401 counts.
+  - `loginKey` reads `phone ?? mobile`.
+  - No client changed: owner-web, the app and the admin panel already show the API's
+    "Too many requests".
+- **Verified (run, 2026-12-04):**
+  - `tests/unit/login-rate-limit.test.ts`: 9/9 pass. Against the old limiter: 6 failed, 3 passed.
+  - `scripts/smoke-login-limit.mjs`, on a fresh API (:8090) with a throwaway local DB, migrated,
+    seeded and then dropped: 12/12 pass. Against the old limiter: 8 failed.
+  - The full backend suite: 69 files, 1003 tests pass. `tsc --noEmit` shows only the 4 known
+    TS2493 errors. eslint is clean.
+- **Not done:** owner-web and the admin panel still don't pass the browser's IP on, so `loginIp` and
+  `global` are shared by every user of a BFF (docs/12-rate-limiting.md §7, "Still open").
+- **To ship:** deploy the backend. No migration is needed. Restarting the API also clears any 429
+  already showing.
+
 ### WACRM wears the admin panel's colours (2026-12-04, uncommitted on `paypal`)
 
 - **What (client, 2026-12-04):** "match the theme with our admin-panel". WACRM had the CRM's violet

@@ -138,8 +138,8 @@ async function main() {
   }
   console.log(`Target: ${BASE}  —  ${DRY ? 'DRY RUN (no writes)' : 'LIVE'}`);
 
-  // One admin login per run: the admin limiter is 10 per 5 min per IP, shared by every admin
-  // sign-in from this machine.
+  // One admin login per run. The login limiter counts only wrong passwords, 10 per 5 min per
+  // (IP, admin number) — so a mistyped PROVISION_ADMIN_PASSWORD, re-run, can lock this number.
   const adminLogin = await api('POST', '/admin/auth/login', { body: { mobile: ADMIN_MOBILE, password: ADMIN_PASSWORD } });
   if (adminLogin.status !== 200 || !adminLogin.json.token) {
     console.error(`Admin login failed: ${errText(adminLogin)}`);
