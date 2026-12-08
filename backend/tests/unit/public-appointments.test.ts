@@ -1,6 +1,7 @@
 import express from 'express';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
+import { createCustomerCrypto } from '../../src/lib/customer-crypto';
 
 /**
  * Appointment self-service (store chat + microsite) through the real router, validator and error
@@ -145,7 +146,23 @@ describe('public appointment self-service', { timeout: 30_000 }, () => {
       const [sql, params] = h.many.mock.calls[0];
       expect(sql).toContain("a.status in ('pending', 'confirmed')");
       expect(params[0]).toBe('b-1');
-      expect(params[1]).toBe('+919876543210');
+      expect(params[1]).toEqual(['+919876543210']);
+    });
+
+    it('looks for the number encrypted, and as it was saved before encryption', async () => {
+      const key = Buffer.alloc(32, 7);
+      process.env.ENCRYPTION_DATA_KEY = key.toString('base64');
+      const c = createCustomerCrypto(key);
+      h.one.mockResolvedValueOnce(business);
+      h.many.mockResolvedValueOnce([row({ customer_name: c.seal('Riya'), customer_phone: c.sealPhone('+919876543210') })]);
+      h.many.mockResolvedValueOnce([]);
+      const res = await request(await app()).post(path).send({ phone: '+91 98765 43210' });
+      expect(res.status).toBe(200);
+      expect(res.body.appointments).toHaveLength(1);
+      expect(res.text).not.toContain('enc1:');
+      for (const [, params] of h.many.mock.calls) {
+        expect(params[1]).toEqual([c.sealPhone('+919876543210'), '+919876543210']);
+      }
     });
 
     it('only an open series of THIS store, for THIS phone, hands out its token', async () => {
@@ -155,10 +172,10 @@ describe('public appointment self-service', { timeout: 30_000 }, () => {
       const [sql, params] = h.many.mock.calls[1];
       expect(sql).toContain('from appointment_series');
       expect(sql).toContain('business_id = $1');
-      expect(sql).toContain('customer_phone = $2');
+      expect(sql).toContain('customer_phone = any($2::text[])');
       // Keys can't be revoked, so a cancelled or ended series never gets its token handed out again.
       expect(sql).toContain("status in ('active', 'paused')");
-      expect(params).toEqual(['b-1', '+919876543210']);
+      expect(params).toEqual(['b-1', ['+919876543210']]);
     });
 
     it('a booking from earlier today is listed but gets no key — there is nothing left to change', async () => {

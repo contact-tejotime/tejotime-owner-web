@@ -1,5 +1,6 @@
 import { many, one, transaction } from '../../db/pool';
 import { callRpc } from '../../db/rpc';
+import { unseal } from '../../domain/customer-data';
 import { isUsStore } from '../../domain/enums';
 import { Errors } from '../../domain/errors';
 import { money } from '../../domain/money';
@@ -64,7 +65,7 @@ function toDTO(r: CardPaymentRow) {
     failureReason: r.failure_reason,
     queueEntryId: r.queue_entry_id,
     visitId: r.visit_id,
-    customerName: r.customer_name ?? null,
+    customerName: unseal(r.customer_name),
     serviceName: r.service_name ?? null,
     createdAt: r.created_at,
     paidAt: r.paid_at,

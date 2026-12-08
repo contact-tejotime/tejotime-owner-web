@@ -575,6 +575,8 @@ export interface PlatformOverview {
   date: string;
   stores: { total: number; active: number; inactive: number };
   totalCustomers: number;
+  /** New customers a month ("YYYY-MM"), each phone number once. Optional: an API older than 2026-12-08. */
+  newCustomersByMonth?: { month: string; count: number }[];
   today: { visits: number; onlineBookings: number };
   storesByCity: { city: string | null; count: number }[];
   storesByCategory: { category: string | null; count: number }[];
@@ -601,60 +603,13 @@ export interface StoreAnalytics {
   topStaff: { id: string; name: string; visits: number; revenue: Money }[];
 }
 
-/** GET /admin/businesses/:id/customers */
-export interface AdminCustomer {
-  id: string;
-  name: string;
-  phone: string;
-  isVip: boolean;
-  visitsCount: number;
-  lastVisitAt: string | null;
-  lastVisitLabel: string;
-  totalSpend: Money;
-  notes: string | null;
-  createdAt: string;
-}
-
-export interface CustomersResponse {
-  data: AdminCustomer[];
-  meta: { shown: number; total: number };
-}
-
-/** One (store, customer) record behind a merged platform customer row. */
-export interface PlatformCustomerMembership {
-  storeId: string;
-  customerId: string;
-  storeName: string;
-}
-
-/** A customer aggregated across stores (same phone across stores = one row). */
-export interface PlatformCustomer {
-  key: string; // digits-only phone; falls back to storeId:customerId when phone is missing
-  name: string;
-  phone: string;
-  isVip: boolean;
-  visitsCount: number; // summed across memberships
-  lastVisitAt: string | null;
-  lastVisitLabel: string;
-  totalSpend: Money | null; // summed only when all memberships share a currency; else the primary store's
-  notes: string | null;
-  createdAt: string | null; // earliest across memberships
-  memberships: PlatformCustomerMembership[];
-}
-
-/** GET /admin/businesses/:id/customers/:customerId/visits */
-export interface CustomerVisit {
+/** GET /admin/businesses/:id/visits. Never says whose visit it was (docs/admin-customer-data.md). */
+export interface VisitRow {
   id: string;
   serviceName: string | null;
   staffName: string | null;
   amount: Money;
   completedAt: string;
-}
-
-/** GET /admin/businesses/:id/visits */
-export interface VisitRow extends CustomerVisit {
-  customerId: string | null;
-  customerName: string;
   /**
    * The stylist's commission rate on the visit's own day, in basis points (2000 = 20%) — null when
    * no rate applied (none set yet, or no stylist). Optional: an API older than migration 0034.
@@ -722,43 +677,6 @@ export interface InquiriesResponse {
   to: string;
   data: InquiryRow[];
   meta: { shown: number; total: number; limit: number };
-}
-
-/** GET /admin/businesses/:id/appointments */
-export type AppointmentStatus =
-  | "pending"
-  | "confirmed"
-  | "checked_in"
-  | "completed"
-  | "cancelled"
-  | "no_show";
-
-export interface AppointmentRow {
-  id: string;
-  customerName: string;
-  customerPhone: string | null;
-  serviceName: string | null;
-  staffName: string | null;
-  scheduledStartAt: string;
-  status: AppointmentStatus;
-  source: "online" | "owner";
-}
-
-export interface AppointmentStats {
-  total: number;
-  byStatus: Record<"pending" | "confirmed" | "checkedIn" | "completed" | "cancelled" | "noShow", number>;
-  bySource: { online: number; owner: number };
-  noShowRate: number;
-  completionRate: number;
-  onlineShare: number;
-}
-
-export interface AppointmentsResponse {
-  from: string;
-  to: string;
-  data: AppointmentRow[];
-  stats: AppointmentStats;
-  meta: { shown: number; limit: number };
 }
 
 // ---- Platform admins (multi-admin logins + per-employee store scoping) ----

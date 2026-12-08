@@ -1,4 +1,5 @@
 import { many, transaction } from '../../db/pool';
+import { seal, sealPhone } from '../../domain/customer-data';
 import { Errors } from '../../domain/errors';
 import { normalizePhone } from '../../lib/phone';
 import { emitToOwners } from '../../realtime/emitters';
@@ -91,6 +92,7 @@ export async function bookByOwner(
       throw slotTaken();
     }
 
+    // As the database stores it: an existing customer's name and phone are copied over encrypted.
     let customer: { id: string | null; name: string; phone: string | null };
     if (input.customerId) {
       const [c] = await q('select id, name, phone from customer where id = $1 and business_id = $2', [
@@ -104,8 +106,8 @@ export async function bookByOwner(
       // no stray customer behind. A number already on the books is that customer, not a new one.
       customer = {
         id: await findOrCreateCustomer(businessId, input.customerName!, typedPhone),
-        name: input.customerName!,
-        phone: typedPhone,
+        name: seal(input.customerName!),
+        phone: sealPhone(typedPhone),
       };
     }
 

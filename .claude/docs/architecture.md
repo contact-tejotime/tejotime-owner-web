@@ -91,7 +91,8 @@ Handlers stay thin — they unwrap `req.principal` and delegate. All business ru
 ```
 backend/src/
   app.ts            middleware chain + router mounting (above)
-  server.ts         http server, initRealtime(), startScheduler(), SIGTERM/SIGINT shutdown
+  server.ts         checks ENCRYPTION_DATA_KEY, then http server, initRealtime(), startScheduler();
+                    SIGTERM/SIGINT shutdown
   config/
     env.ts          zod-validated environment, fail-fast exit(1) — the authoritative var catalog
     logger.ts       pino + global PII redaction
@@ -105,6 +106,7 @@ backend/src/
     errors.ts       AppError + Errors factory (the whole HTTP error catalog)
     permissions.ts  MODULES, ROLE_DEFAULTS, effectiveAccess — single source of truth
     money.ts
+    customer-data.ts  seal/unseal customer names and phones (lib/customer-crypto.ts + the env key)
   middleware/       authenticate, authorize, require-permission, validate, rate-limit,
                     request-id, error-handler
   modules/<name>/   <name>.routes.ts + <name>.service.ts (+ .schemas.ts)
@@ -116,7 +118,7 @@ backend/src/
   lib/              queue-engine.ts (pure), eta-notify.ts, time, phone, format, ttl-cache,
                     wacrm-*.ts (pure helpers ported from the CRM, with their upstream tests)
   integrations/     storage (S3), sms, email, whatsapp — provider seams
-  observability/    health.ts
+  observability/    health.ts, customer-data-key.ts (refuses to start with another database's key)
 ```
 
 **Module convention:** thin routes, fat services. A module is `routes` + `service`, plus

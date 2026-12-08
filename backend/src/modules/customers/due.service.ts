@@ -1,4 +1,5 @@
 import { exec, many, one } from '../../db/pool';
+import { unseal } from '../../domain/customer-data';
 import { Errors } from '../../domain/errors';
 import {
   compareDue,
@@ -72,7 +73,32 @@ export interface DueListDTO {
 }
 
 /** Digits only, so '+91 98…' and '9198…' compare equal (stored numbers have both forms). */
-const DIGITS = (col: string) => `regexp_replace(coalesce(${col}, ''), '[^0-9]', '', 'g')`;
+const digits = (phone: string) => phone.replace(/\D/g, '');
+
+/**
+ * The numbers already coming in: a live booking from `dayStart` on, an open series, or a place in
+ * today's queue. The list's own query leaves those customers out by id; this catches the same person
+ * under a row with no customer id. By number here and not in SQL, because numbers are encrypted.
+ */
+async function phonesComingIn(businessId: string, dayStart: string, today: string): Promise<Set<string>> {
+  const rows = await many<{ phone: string }>(
+    `select a.customer_phone as phone from appointment a
+      where a.business_id = $1 and a.customer_phone is not null
+        and a.status in ('pending', 'confirmed')
+        and a.cancel_reason is distinct from 'superseded'
+        and a.scheduled_start_at >= $2
+     union
+     select sr.customer_phone from appointment_series sr
+      where sr.business_id = $1 and sr.status in ('active', 'paused')
+     union
+     select q.customer_phone from queue_entry q
+      where q.business_id = $1 and q.customer_phone is not null
+        and q.token_day = $3::date
+        and q.status in ('waiting', 'in_service')`,
+    [businessId, dayStart, today],
+  );
+  return new Set(rows.map((r) => digits(unseal(r.phone))).filter(Boolean));
+}
 
 async function storeZone(businessId: string): Promise<string> {
   const b = await one<{ timezone: string }>('select timezone from business where id = $1', [businessId]);
@@ -157,6 +183,7 @@ export async function listDue(businessId: string, seat: string | null, now: Date
   const dayStart = occurrenceStart(today, '00:00', tz).toISOString();
   const since = new Date(now.getTime() - LOOKBACK_DAYS * 86_400_000).toISOString();
 
+  const comingIn = await phonesComingIn(businessId, dayStart, today);
   const rows = await many(
     `with visit_days as (
        select distinct v.customer_id, (v.completed_at at time zone b.timezone)::date as d
@@ -199,18 +226,18 @@ export async function listDue(businessId: string, seat: string | null, now: Date
                  and a.status in ('pending', 'confirmed')
                  and a.cancel_reason is distinct from 'superseded'
                  and a.scheduled_start_at >= $4
-                 and (a.customer_id = c.id or ${DIGITS('a.customer_phone')} = ${DIGITS('c.phone')}))
+                 and a.customer_id = c.id)
         and not exists (
               select 1 from appointment_series sr
                where sr.business_id = $1
                  and sr.status in ('active', 'paused')
-                 and (sr.customer_id = c.id or ${DIGITS('sr.customer_phone')} = ${DIGITS('c.phone')}))
+                 and sr.customer_id = c.id)
         and not exists (
               select 1 from queue_entry q
                where q.business_id = $1
                  and q.token_day = $5::date
                  and q.status in ('waiting', 'in_service')
-                 and (q.customer_id = c.id or ${DIGITS('q.customer_phone')} = ${DIGITS('c.phone')}))`,
+                 and q.customer_id = c.id)`,
     [businessId, since, seat, dayStart, today],
   );
 
@@ -218,6 +245,8 @@ export async function listDue(businessId: string, seat: string | null, now: Date
   const visible: Built[] = [];
   const hidden: Built[] = [];
   for (const r of rows) {
+    const phone = unseal(r.phone as string);
+    if (comingIn.has(digits(phone))) continue;
     const rhythm = rhythmOf(r.days as string[]);
     if (!rhythm) continue;
     const timing = dueTiming(rhythm, today);
@@ -229,8 +258,8 @@ export async function listDue(businessId: string, seat: string | null, now: Date
     const hiddenReason = followupHides(state, rhythm.lastVisit, today);
     const row: Built = {
       customerId: r.id,
-      name: r.name,
-      phone: r.phone,
+      name: unseal(r.name as string),
+      phone,
       isVip: !!r.is_vip,
       visitsCount: Number(r.visits_count ?? 0),
       status: timing.status,

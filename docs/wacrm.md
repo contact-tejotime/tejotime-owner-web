@@ -490,8 +490,8 @@ The rest of the rules:
   has no WhatsApp token or phone number id. `other_server` means it was created by a server with a
   different `WHATSAPP_TEST_TO`.
 
-**Cost** (client, 2026-12-03): what Meta charges for the messages, in **US dollars, with 18% GST on
-top**. Display only: nothing is billed from it.
+**Cost** (client, 2026-12-03; **rupees** since 2026-12-08, it was US dollars): what Meta charges for
+the messages, in **rupees, with 18% GST on top**. Display only: nothing is billed from it.
 - **Where it shows:**
   - **Send step (Review & Send):** "Meta charges (estimate)" in the Summary, and the total in the
     confirm dialog. It prices every store the broadcast will reach, as if every message is delivered.
@@ -506,23 +506,28 @@ top**. Display only: nothing is billed from it.
 
   | Market (calling code) | Marketing | Utility | Authentication |
   |---|---|---|---|
-  | India (91) | $0.0118 | $0.0014 | $0.0014 |
-  | North America (1) | $0.025 | $0.0034 | not set |
+  | India (91) | ₹0.8631 | ₹0.115 | ₹0.115 |
+  | North America (1) | ₹1.8313 | ₹0.2491 | ₹0.2491 |
 
-  - **Where they come from:** Meta's USD rate card effective 2026-10-01, as WhatsApp partners quote it
-    (looked up 2026-12-03). Meta's own card is a download that could not be read from here, so
-    **check these in WhatsApp Manager** and correct that file.
-  - **Due to change:** Meta has announced lower India USD rates from 2027-01-01. From the same date
-    Meta bills Indian businesses in rupees only, so a dollar figure is then a conversion.
+  - **Where they come from:** Meta's own INR list rates effective 2026-10-01, the "INR list rates"
+    download on Meta's pricing page (read 2026-12-08). They are Meta's rupee prices, not dollars
+    converted at an exchange rate.
+  - **Due to change on 2027-01-01:** Meta's INR card keeps India and raises North America to ₹2.3993
+    Marketing and ₹0.3263 Utility and Authentication. Update that file then.
+  - **Meta's deadline:** Meta's pricing page says businesses whose Sold-To country is India must move
+    every WhatsApp account to INR billing by **2026-12-31**, or Meta stops delivering their messages
+    from 2027-01-01. It is set on Meta's side, not here.
   - **Unpriced messages:** a country with no row, or a rate left `null`, is counted and shown as
     "not included", never guessed.
-  - **Not the same estimate as WhatsApp Messaging's,** which prices in rupees (₹0.8631, `WHATSAPP_COST`).
+  - **WhatsApp Messaging's estimate** is separate (`WHATSAPP_COST`): ₹0.8631 for every template,
+    which is the India Marketing rate here.
 - **The category** is saved with the broadcast when it is sent (`filters_used.category`), because Meta
   prices a message at its category and a template's category can change later. A broadcast sent
   before that was kept uses the template's current category, and an unknown one is priced as
   Marketing, the dearest.
 - **The pieces:**
-  - `lib/whatsapp-cost.ts`: the arithmetic, which is pure and rounds to a hundredth of a cent.
+  - `lib/whatsapp-cost.ts`: the arithmetic, which is pure and rounds to the paisa, so the lines + GST
+    shown always add up to the total. The rate itself keeps its part-paise (₹0.8631).
   - `POST /broadcasts/audience` with `template_id`: answers `cost`.
   - Every broadcast DTO: has `cost`, worked out when read from `delivered_by_market` in
     `BROADCAST_SELECT`.
@@ -672,8 +677,10 @@ The CRM used Supabase Realtime. WACRM **polls**:
     button's hover is `--primary-hover` (it only worked on links before).
   - **Charts:** the dashboard's message volume is blue then teal, as in the admin charts.
   - **Kept on purpose:** colours that mark a category or a status (the Marketing template's purple,
-    broadcast statuses, flow node types), the pipeline stage colours (stored data), and the
-    WhatsApp-style dark chat preview.
+    broadcast statuses, flow node types) and the pipeline stage colours (stored data).
+  - **The broadcast wizard's message preview** (Personalize step) was a fixed dark green box. Since
+    2026-12-08 (client) it uses theme colours, so it follows the light/dark switch. Its bubble is the
+    same as a sent message in the Inbox.
 
 ### 11.2 Access, routing and the proxy
 

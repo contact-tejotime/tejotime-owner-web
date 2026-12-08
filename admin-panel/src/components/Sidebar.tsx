@@ -24,7 +24,7 @@ function ago(iso: string): string {
 
 /** One store row in the Stores / Demo stores groups; highlighted on its hub tabs too. */
 function StoreLink({ store: s, pathname, demo = false }: { store: StoreListItem; pathname: string; demo?: boolean }) {
-  // Store links stay highlighted on hub tabs (/stores/[id]/customers etc).
+  // Store links stay highlighted on hub tabs (/stores/[id]/visits etc).
   const base = `/stores/${s.id}`;
   const active = pathname === base || pathname.startsWith(`${base}/`);
   return (
@@ -127,14 +127,6 @@ export function Sidebar({
           aria-current={pathname === "/stores" ? "page" : undefined}
         >
           <Icon name="building" size={NAV_ICON} className="nav-ic" /> {t.nav.allStores}
-        </Link>
-
-        <Link
-          href="/customers"
-          className={`nav-link ${pathname === "/customers" ? "active" : ""}`}
-          aria-current={pathname === "/customers" ? "page" : undefined}
-        >
-          <Icon name="users" size={NAV_ICON} className="nav-ic" /> {t.nav.customers}
         </Link>
 
         {isOwner && (

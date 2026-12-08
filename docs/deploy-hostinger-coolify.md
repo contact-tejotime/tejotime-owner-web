@@ -59,6 +59,10 @@ traffic — a backend ahead of its schema fails writes. The image keeps `db/` an
 this (see `backend/Dockerfile`); `tsx` is a dev dependency, so `npx --yes` fetches it at run time.
 After the first deploy, confirm in the Coolify deployment log that the migrate step ran.
 
+**`ENCRYPTION_DATA_KEY`** — the API refuses to start without it. Add it to each environment's API **before**
+deploying a version that needs it, with a copy kept outside the server:
+[customer-data-encryption.md](customer-data-encryption.md).
+
 **API token** — Coolify → *Keys & Tokens* → *API tokens* → create one with **deploy** permission
 (read + deploy is enough). The Coolify API must be reachable from GitHub's runners over HTTPS.
 

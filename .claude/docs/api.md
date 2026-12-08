@@ -384,11 +384,14 @@ password is stripped server-side — see [docs/admin-store-drafts.md](../../docs
 Admin management: `GET /admins` · `POST /admins` · `PATCH /admins/:id`.
 Stores: `GET /businesses` · `GET /businesses/:id` · `POST /businesses` · `PUT /businesses/:id` ·
 `POST /businesses/:id/owner/password` · `GET /businesses/:id/analytics` ·
-`GET /businesses/:id/customers` · `GET /businesses/:id/customers/:customerId/visits` ·
-`GET /businesses/:id/visits` (rows carry `rateBp` + `commission`) ·
+`GET /businesses/:id/visits` (rows carry `rateBp` + `commission`, never the customer) ·
 `GET /businesses/:id/commission` (read-only commission by stylist) ·
-staff on `POST` / `PUT /businesses` may carry optional `rateBp` (basis points; null = no rate; a change starts at `now()`; clearing a started rate is 400) ·
-`GET /businesses/:id/appointments`.
+staff on `POST` / `PUT /businesses` may carry optional `rateBp` (basis points; null = no rate; a change starts at `now()`; clearing a started rate is 400).
+
+**No admin endpoint returns a customer's name or phone** (2026-12-08): `/businesses/:id/customers`,
+`…/customers/:customerId/visits` and `/businesses/:id/appointments` were removed, and `/analytics/overview`
+gained `newCustomersByMonth` (`[{ month: "2026-12", count }]`) for the dashboard chart
+([docs/admin-customer-data.md](../../docs/admin-customer-data.md)).
 
 **A store's phone number is write-once.** It is the microsite address (`/{phone_full}`) and is
 baked into every printed QR code, so `PUT /businesses/:id` with a number different from the stored

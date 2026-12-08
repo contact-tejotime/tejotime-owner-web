@@ -270,7 +270,6 @@ const draftBodySchema = z
       .refine((d) => Buffer.byteLength(JSON.stringify(d), 'utf8') <= MAX_DRAFT_BYTES, 'Draft is too large'),
   })
   .strict();
-const customerVisitsParams = z.object({ id: z.string().uuid(), customerId: z.string().uuid() });
 
 const dateStr = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Expected YYYY-MM-DD');
 const dateRangeQuery = z.object({ from: dateStr.optional(), to: dateStr.optional() });
@@ -549,38 +548,6 @@ adminRouter.get(
 );
 
 adminRouter.get(
-  '/businesses/:id/customers',
-  limiters.ownerRead,
-  validate({
-    params: idParam,
-    query: z.object({
-      search: z.string().max(80).optional(),
-      limit: z.coerce.number().int().min(1).max(500).default(200),
-    }),
-  }),
-  requireStoreAccess,
-  asyncHandler(async (req: Request, res: Response) => {
-    res.json(
-      await analytics.listStoreCustomers(
-        req.params.id,
-        req.query.search as string | undefined,
-        Number(req.query.limit ?? 200),
-      ),
-    );
-  }),
-);
-
-adminRouter.get(
-  '/businesses/:id/customers/:customerId/visits',
-  limiters.ownerRead,
-  validate({ params: customerVisitsParams }),
-  requireStoreAccess,
-  asyncHandler(async (req: Request, res: Response) => {
-    res.json(await analytics.listCustomerVisits(req.params.id, req.params.customerId));
-  }),
-);
-
-adminRouter.get(
   '/businesses/:id/visits',
   limiters.ownerRead,
   validate({ params: idParam, query: dateRangeQuery }),
@@ -611,27 +578,6 @@ adminRouter.get(
         req.query.from as string | undefined,
         req.query.to as string | undefined,
       ),
-    );
-  }),
-);
-
-adminRouter.get(
-  '/businesses/:id/appointments',
-  limiters.ownerRead,
-  validate({
-    params: idParam,
-    query: dateRangeQuery.extend({
-      status: z.enum(['pending', 'confirmed', 'checked_in', 'completed', 'cancelled', 'no_show']).optional(),
-    }),
-  }),
-  requireStoreAccess,
-  asyncHandler(async (req: Request, res: Response) => {
-    res.json(
-      await analytics.listStoreAppointments(req.params.id, {
-        from: req.query.from as string | undefined,
-        to: req.query.to as string | undefined,
-        status: req.query.status as string | undefined,
-      }),
     );
   }),
 );

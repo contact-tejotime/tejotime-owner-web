@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { many, one } from '../../db/pool';
 import { env } from '../../config/env';
+import { seal, sealPhone, unseal } from '../../domain/customer-data';
 import { money } from '../../domain/money';
 import { Errors } from '../../domain/errors';
 import { normalizePhone } from '../../lib/phone';
@@ -12,14 +13,15 @@ import { requirePermission, scopeStaffId } from '../../middleware/require-permis
 import { validate } from '../../middleware/validate';
 import { limiters } from '../../middleware/rate-limit';
 import { getLivePlan } from '../subscription/subscription.service';
+import { findCustomerIdByPhone } from './customer.repo';
 import { followupSchema } from './due.schemas';
 import * as due from './due.service';
 
 function customerDTO(c: any, currency: string) {
   return {
     id: c.id,
-    name: c.name,
-    phone: c.phone,
+    name: unseal(c.name),
+    phone: unseal(c.phone),
     isVip: c.is_vip,
     visitsCount: c.visits_count,
     lastVisitAt: c.last_visit_at,
@@ -33,6 +35,20 @@ function customerDTO(c: any, currency: string) {
 async function businessCurrency(businessId: string): Promise<string> {
   const data = await one<{ currency: string }>('select currency from business where id = $1', [businessId]);
   return data?.currency ?? env.DEFAULT_CURRENCY;
+}
+
+/**
+ * The customer list's search: the term anywhere in the name or number, newest customers first.
+ *
+ * Names and phones are encrypted (docs/customer-data-encryption.md), so SQL can't look inside them:
+ * the store's customers are read and matched here. One store's book is small enough for that. The
+ * rows are returned as stored; customerDTO decrypts them, once.
+ */
+async function searchCustomers(businessId: string, search: string, limit: number) {
+  const term = search.toLowerCase();
+  const all = await many('select * from customer where business_id = $1 order by created_at desc', [businessId]);
+  const found = all.filter((c) => [c.name, c.phone].some((v: string) => unseal(v).toLowerCase().includes(term)));
+  return { rows: found.slice(0, limit), total: found.length };
 }
 
 export const customersRouter = Router();
@@ -60,30 +76,21 @@ customersRouter.get(
     const search = (req.query.search as string | undefined)?.replace(/[%,()]/g, ' ').trim();
     const limit = Number(req.query.limit ?? 100);
 
-    // Shared predicate so the count and the page stay in sync.
-    const where: string[] = ['business_id = $1'];
-    const filterParams: unknown[] = [businessId];
+    let rows: any[];
+    let totalN: number;
     if (search) {
-      filterParams.push(`%${search}%`);
-      where.push(`(name ilike $${filterParams.length} or phone ilike $${filterParams.length})`);
+      ({ rows, total: totalN } = await searchCustomers(businessId, search, limit));
+    } else {
+      const countRow = await one<{ count: number }>(
+        'select count(*)::int as count from customer where business_id = $1',
+        [businessId],
+      );
+      rows = await many('select * from customer where business_id = $1 order by created_at desc limit $2', [
+        businessId,
+        limit,
+      ]);
+      totalN = countRow?.count ?? rows.length;
     }
-    const whereSql = where.join(' and ');
-
-    const countRow = await one<{ count: number }>(
-      `select count(*)::int as count from customer where ${whereSql}`,
-      filterParams,
-    );
-    const total = countRow?.count;
-
-    const rows = await many(
-      `select * from customer
-        where ${whereSql}
-        order by created_at desc
-        limit $${filterParams.length + 1}`,
-      [...filterParams, limit],
-    );
-
-    const totalN = total ?? rows.length;
     const currency = await businessCurrency(businessId);
 
     res.json({
@@ -173,17 +180,21 @@ customersRouter.post(
   asyncHandler(async (req, res) => {
     const phone = normalizePhone(req.body.phone);
     if (!phone) throw Errors.validation('Invalid phone number', [{ field: 'phone', message: 'Invalid phone number' }]);
+    // Asked first as well as caught below: the unique index can't see that an encrypted number and the
+    // same one saved before encryption are one customer.
+    const exists = () => Errors.conflict('CUSTOMER_EXISTS', 'A customer with this phone already exists');
+    if (await findCustomerIdByPhone(req.principal!.businessId, phone)) throw exists();
     let data;
     try {
       data = await one(
         `insert into customer (business_id, name, phone, is_vip, notes)
          values ($1, $2, $3, $4, $5)
          returning *`,
-        [req.principal!.businessId, req.body.name, phone, req.body.isVip, req.body.notes ?? null],
+        [req.principal!.businessId, seal(req.body.name), sealPhone(phone), req.body.isVip, req.body.notes ?? null],
       );
     } catch (error: any) {
       if (/duplicate key|unique/i.test(error?.message ?? '')) {
-        throw Errors.conflict('CUSTOMER_EXISTS', 'A customer with this phone already exists');
+        throw exists();
       }
       throw error;
     }
@@ -209,7 +220,7 @@ customersRouter.patch(
     // Only the keys the caller actually sent are written — everything else stays put.
     const params: unknown[] = [new Date().toISOString()];
     const sets: string[] = ['updated_at = $1'];
-    if (req.body.name !== undefined) sets.push(`name = $${params.push(req.body.name)}`);
+    if (req.body.name !== undefined) sets.push(`name = $${params.push(seal(req.body.name))}`);
     if (req.body.isVip !== undefined) sets.push(`is_vip = $${params.push(req.body.isVip)}`);
     if (req.body.notes !== undefined) sets.push(`notes = $${params.push(req.body.notes)}`);
     const idParam = params.push(req.params.id);

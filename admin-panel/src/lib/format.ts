@@ -154,6 +154,22 @@ export function bucketByMonth(
   dates: (string | null | undefined)[],
   months = 12,
 ): { label: string; value: number }[] {
+  const counts = new Map<string, number>();
+  for (const iso of dates) {
+    if (!iso) continue;
+    const d = parseIso(iso);
+    if (Number.isNaN(d.getTime())) continue;
+    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return bucketMonthCounts([...counts].map(([month, count]) => ({ month, count })), months);
+}
+
+/** The same buckets from figures the API already counted by month ("YYYY-MM"). */
+export function bucketMonthCounts(
+  counts: { month: string; count: number }[],
+  months = 12,
+): { label: string; value: number }[] {
   const now = new Date();
   const buckets: { key: string; label: string; value: number }[] = [];
   for (let i = months - 1; i >= 0; i--) {
@@ -165,13 +181,9 @@ export function bucketByMonth(
     });
   }
   const byKey = new Map(buckets.map((b) => [b.key, b]));
-  for (const iso of dates) {
-    if (!iso) continue;
-    const d = parseIso(iso);
-    if (Number.isNaN(d.getTime())) continue;
-    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-    const bucket = byKey.get(key);
-    if (bucket) bucket.value += 1;
+  for (const { month, count } of counts) {
+    const bucket = byKey.get(month);
+    if (bucket) bucket.value += count;
   }
   return buckets.map(({ label, value }) => ({ label, value }));
 }

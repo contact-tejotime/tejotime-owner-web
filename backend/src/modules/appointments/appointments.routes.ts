@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { one } from '../../db/pool';
+import { unseal } from '../../domain/customer-data';
 import { Errors } from '../../domain/errors';
 import { asyncHandler } from '../../http/async-handler';
 import { authenticate } from '../../middleware/authenticate';
@@ -259,7 +260,7 @@ appointmentsRouter.get(
     if (!data) throw Errors.notFound('Appointment not found');
     res.json({
       id: data.id,
-      customerName: data.customer_name,
+      customerName: unseal(data.customer_name),
       serviceName: data.service_name,
       staffId: data.staff_id,
       scheduledStartAt: data.scheduled_start_at,

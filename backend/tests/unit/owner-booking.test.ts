@@ -72,7 +72,7 @@ async function fake(sql: string, p: unknown[] = []): Promise<Row[]> {
   if (sql.includes('select id, name, phone from customer where id = $1 and business_id = $2')) {
     return S(0) === RIYA ? [{ id: RIYA, name: 'Riya Shah', phone: '+919876543210' }] : [];
   }
-  if (sql.includes('select id from customer where business_id = $1 and phone = $2')) return [];
+  if (sql.includes('select id from customer where business_id = $1 and phone = any($2::text[])')) return [];
   if (sql.includes('insert into customer')) {
     h.customersCreated.push(p);
     return [{ id: 'new-customer' }];

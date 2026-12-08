@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { exec, many, one } from '../../db/pool';
+import { unseal } from '../../domain/customer-data';
 import { asyncHandler } from '../../http/async-handler';
 import { authenticate } from '../../middleware/authenticate';
 import { validate } from '../../middleware/validate';
@@ -32,7 +33,7 @@ notificationsRouter.get(
       data: data.map((n) => ({
         id: n.id,
         template: n.template,
-        body: n.body,
+        body: unseal(n.body),
         channel: n.channel,
         status: n.status,
         readAt: n.read_at,

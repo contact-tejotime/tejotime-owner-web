@@ -105,7 +105,7 @@ export function Icon({
   );
 }
 
-/** Search magnifier — shared by the dashboard, customers and reports search boxes. */
+/** Search magnifier — the reports search box. */
 export function SearchIcon({ size = 14 }: { size?: number }) {
   return <Icon name="search" size={size} strokeWidth={2.2} />;
 }
