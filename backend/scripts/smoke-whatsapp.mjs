@@ -300,7 +300,10 @@ async function main() {
   ok(e.status === 201, 'another +91 customer checks in with the box ticked');
   await waitForRows('queue_entry_id', e.json.ticketId, 1);
   const forgedStop = await webhook({ messages: [{ from: eve.slice(1), type: 'text', text: { body: 'STOP' } }] }, { secret: 'not-the-app-secret' });
-  const optOut = async () => (await db.query('select sms_opt_out_at from customer where business_id = $1 and phone = $2', [store.id, eve])).rows[0]?.sms_opt_out_at;
+  // Through the ticket, not by number: numbers are encrypted in the database.
+  const optOut = async () =>
+    (await db.query('select c.sms_opt_out_at from customer c join queue_entry q on q.customer_id = c.id where q.id = $1', [e.json.ticketId]))
+      .rows[0]?.sms_opt_out_at;
   ok(forgedStop === 401 && !(await optOut()), 'a forged STOP → 401, and the customer is still opted in');
   ok((await webhook({ messages: [{ from: eve.slice(1), type: 'text', text: { body: 'Stop' } }] })) === 200, 'the customer replies "Stop" on WhatsApp');
   ok(!!(await optOut()), 'the customer is opted out');

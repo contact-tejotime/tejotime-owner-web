@@ -1,6 +1,7 @@
 import { env, whatsappCountryCodes } from '../../config/env';
 import { logger } from '../../config/logger';
 import { exec, many, one } from '../../db/pool';
+import { phoneMatches, seal, sealPhone, unseal } from '../../domain/customer-data';
 import { smsSender } from '../../integrations/sms';
 import { whatsappSender } from '../../integrations/whatsapp';
 import { isSmsCountryAllowed } from '../../lib/sms-country';
@@ -21,7 +22,17 @@ import { waParamsBookingConfirmed, waParamsReminder, waParamsReview } from '../.
  * post-visit review request. Every send goes through `recordSmsNotification`, which is the one
  * place that decides whether a provider is called at all — Twilio SMS, or WhatsApp for a number
  * in WHATSAPP_COUNTRY_CODES (docs/whatsapp-india.md).
+ *
+ * Names and numbers are encrypted in the database (docs/customer-data-encryption.md): each message
+ * below decrypts the row it read, and `recordSmsNotification` encrypts what it stores.
  */
+
+/** A row's customer, readable. */
+function readable<T extends { customer_name: string; customer_phone: string | null }>(row: T): T;
+function readable<T extends { customer_name: string; customer_phone: string | null }>(row: T | null): T | null;
+function readable<T extends { customer_name: string; customer_phone: string | null }>(row: T | null): T | null {
+  return row && { ...row, customer_name: unseal(row.customer_name), customer_phone: unseal(row.customer_phone) };
+}
 
 export interface SmsNotificationInput {
   businessId: string;
@@ -59,8 +70,8 @@ export async function recordSmsNotification(input: SmsNotificationInput): Promis
   if (phone) {
     try {
       const customer = await one<{ sms_opt_out_at: string | null }>(
-        'select sms_opt_out_at from customer where business_id = $1 and phone = $2',
-        [input.businessId, phone],
+        'select sms_opt_out_at from customer where business_id = $1 and phone = any($2::text[])',
+        [input.businessId, phoneMatches(phone)],
       );
       optedOutAt = customer?.sms_opt_out_at ?? null;
     } catch {
@@ -84,7 +95,15 @@ export async function recordSmsNotification(input: SmsNotificationInput): Promis
          (business_id, queue_entry_id, appointment_id, channel, template, to_address, body, status, sent_at)
        values ($1, $2, $3, $4, $5, $6, $7, 'queued', null)
        returning id`,
-      [input.businessId, input.queueEntryId ?? null, input.appointmentId ?? null, channel, input.template, phone, input.body],
+      [
+        input.businessId,
+        input.queueEntryId ?? null,
+        input.appointmentId ?? null,
+        channel,
+        input.template,
+        sealPhone(phone),
+        seal(input.body),
+      ],
     );
   } catch (err) {
     logger.warn({ err, template: input.template }, 'notification insert failed');
@@ -138,7 +157,7 @@ export function manageUrl(phoneFull: string | null | undefined, seriesToken: str
  * is the regular's advance notice of their next date, which a 15-minute reminder cannot be.
  */
 export async function sendBookingConfirmation(businessId: string, appointmentId: string): Promise<void> {
-  const a = await one<{
+  const a = readable(await one<{
     customer_name: string;
     customer_phone: string | null;
     sms_opt_in: boolean;
@@ -155,7 +174,7 @@ export async function sendBookingConfirmation(businessId: string, appointmentId:
        left join appointment_series s on s.id = a.series_id
       where a.id = $1 and a.business_id = $2`,
     [appointmentId, businessId],
-  );
+  ));
   if (!a || a.sms_opt_in !== true) return;
   const { date, time } = smsDateTime(a.scheduled_start_at, a.timezone);
   const link = manageUrl(a.phone_full, a.manage_token);
@@ -201,7 +220,8 @@ export async function appointmentReminderSweep(now = new Date()): Promise<number
   );
 
   let sent = 0;
-  for (const a of rows) {
+  for (const row of rows) {
+    const a = readable(row);
     if (!isReminderDue({ startAt: a.scheduled_start_at, createdAt: a.created_at, now })) continue;
     const claimed = await exec(
       'update appointment set reminder_sent_at = now() where id = $1 and reminder_sent_at is null',
@@ -224,7 +244,7 @@ export async function appointmentReminderSweep(now = new Date()): Promise<number
 
 /** The queue entry + store fields both check-in texts need. */
 async function loadCheckInEntry(businessId: string, entryId: string) {
-  return one<{
+  const entry = await one<{
     customer_name: string;
     customer_phone: string | null;
     sms_opt_in: boolean;
@@ -239,6 +259,7 @@ async function loadCheckInEntry(businessId: string, entryId: string) {
       where q.id = $1 and q.business_id = $2`,
     [entryId, businessId],
   );
+  return readable(entry);
 }
 
 /**
@@ -288,7 +309,7 @@ export async function sendWaitlistReminder(businessId: string, entryId: string):
  * Google review link. One-shot via the thank_you_sent_at claim (0028).
  */
 export async function sendReviewRequest(businessId: string, entryId: string): Promise<void> {
-  const e = await one<{
+  const e = readable(await one<{
     customer_name: string;
     customer_phone: string | null;
     review_sms_opt_in: boolean;
@@ -302,7 +323,7 @@ export async function sendReviewRequest(businessId: string, entryId: string): Pr
        from queue_entry q join business b on b.id = q.business_id
       where q.id = $1 and q.business_id = $2`,
     [entryId, businessId],
-  );
+  ));
   const reviewUrl = e?.google_review_url?.trim();
   if (!e || e.review_sms_opt_in !== true || !e.customer_phone || !reviewUrl || e.thank_you_sent_at) return;
   const claimed = await exec(

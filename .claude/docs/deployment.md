@@ -117,7 +117,10 @@ dashboard**):
 
 **Required, no default:** `DATABASE_URL`, `S3_ENDPOINT`, `S3_ACCESS_KEY_ID`,
 `S3_SECRET_ACCESS_KEY`, `S3_BUCKET`, `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`,
-`CUSTOMER_TOKEN_SECRET`, `TICKET_URL_HMAC_SECRET`. Secrets are `min(16)`.
+`CUSTOMER_TOKEN_SECRET`, `TICKET_URL_HMAC_SECRET`. Secrets are `min(16)`. Also `ENCRYPTION_DATA_KEY`, which
+encrypts customers' names and phones: the API won't start without it or with another database's key, and
+losing it loses them ([docs/customer-data-encryption.md](../../docs/customer-data-encryption.md) has the
+go-live steps).
 
 **Tunables:** `JWT_ACCESS_TTL` 900 · `JWT_REFRESH_TTL` 2592000 · `JWT_ADMIN_TTL` 43200 ·
 `ETA_NOTIFY_MINUTES` 15 · `TICKET_ABANDON_HOURS` 4 ·

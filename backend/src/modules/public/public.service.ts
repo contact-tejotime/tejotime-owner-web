@@ -6,6 +6,7 @@ import { computeSlots, isBookable } from '../../lib/booking-slots';
 import { Errors } from '../../domain/errors';
 import { servicePricing } from '../../domain/money';
 import { normalizePhone } from '../../lib/phone';
+import { phoneMatches, seal, sealPhone } from '../../domain/customer-data';
 import * as rec from '../../lib/recurrence';
 import { dayjs } from '../../lib/time';
 import { createTtlCache } from '../../lib/ttl-cache';
@@ -452,8 +453,8 @@ export async function joinQueue(
 
   const result = await callRpc<{ id: string; token: string }>('queue_add', {
     p_business_id: b.id,
-    p_name: input.name,
-    p_phone: phone,
+    p_name: seal(input.name),
+    p_phone: sealPhone(phone),
     p_service_id: svc?.id ?? null,
     p_staff_id: staffId,
     p_position: 'end',
@@ -596,8 +597,8 @@ export async function bookSlot(
       [
         b.id,
         customerId,
-        input.name,
-        phone,
+        seal(input.name),
+        sealPhone(phone),
         svc?.id ?? null,
         combinedServiceName(svcs),
         staffId,
@@ -645,7 +646,7 @@ export async function bookSlot(
   if (reviewSmsOptIn && customerId) await recordReviewSmsOptIn(b.id, customerId);
 
   emitToOwners(b.id, 'appointment:created', {
-    appointment: { id: data.id, customerName: data.customer_name, serviceName: data.service_name, scheduledStartAt: data.scheduled_start_at, status: data.status },
+    appointment: { id: data.id, customerName: input.name, serviceName: data.service_name, scheduledStartAt: data.scheduled_start_at, status: data.status },
   });
   // Message 1. After the rows are written (the body reads them back), and never able to fail a
   // booking the customer has already been told succeeded. For a series this is the ONLY text at
@@ -824,21 +825,21 @@ export async function lookupAppointments(slug: string, input: { phone: string })
          from appointment a
          left join staff s on s.id = a.staff_id
         where a.business_id = $1
-          and a.customer_phone = $2
+          and a.customer_phone = any($2::text[])
           and a.status in ('pending', 'confirmed')
           and a.scheduled_start_at >= $3
         order by a.scheduled_start_at
         limit 20`,
-      [b.id, phone, startOfToday],
+      [b.id, phoneMatches(phone), startOfToday],
     ),
     many(
       `select id, manage_token, status
          from appointment_series
         where business_id = $1
-          and customer_phone = $2
+          and customer_phone = any($2::text[])
           and status in ('active', 'paused')
         order by created_at desc`,
-      [b.id, phone],
+      [b.id, phoneMatches(phone)],
     ),
   ]);
   return {
@@ -948,12 +949,12 @@ async function findActiveTicketByPhone(business: any, rawPhone: string) {
   const entry = await one(
     `select * from queue_entry
       where business_id = $1
-        and customer_phone = $2
+        and customer_phone = any($2::text[])
         and token_day = $3
         and status in ('waiting', 'in_service')
       order by joined_at
       limit 1`,
-    [business.id, phone, today],
+    [business.id, phoneMatches(phone), today],
   );
   if (!entry) return null;
   return ticketDetailFromEntry(entry, false);

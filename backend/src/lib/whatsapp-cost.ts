@@ -1,7 +1,7 @@
 import { WHATSAPP_PRICING, type PricingMarket, type TemplateCategory } from '../config/whatsapp-pricing';
 
 /**
- * Meta's charge for a set of WhatsApp template messages, in US dollars, plus GST: the cost on
+ * Meta's charge for a set of WhatsApp template messages, in rupees, plus GST: the cost on
  * WACRM's Send step and broadcast history (docs/wacrm.md §8, "Cost"). Pure, so it is unit-tested
  * on its own (tests/unit/whatsapp-cost.test.ts). Display only.
  */
@@ -12,12 +12,14 @@ export interface CostLine {
   /** The Meta market, e.g. "India". */
   market: string;
   messages: number;
-  rateUsd: number;
-  amountUsd: number;
+  /** Rupees per message, e.g. 0.8631. Never rounded. */
+  rateInr: number;
+  /** Rounded to the paisa. */
+  amountInr: number;
 }
 
 export interface MessageCost {
-  currency: 'USD';
+  currency: 'INR';
   category: TemplateCategory;
   /** 'estimate': every message that will be sent. 'delivered': only those delivered so far. */
   basis: 'estimate' | 'delivered';
@@ -26,16 +28,20 @@ export interface MessageCost {
   lines: CostLine[];
   /** Messages to a country with no rate here, or a category whose rate is not confirmed. */
   unpriced: number;
-  subtotalUsd: number;
+  /** The lines' total. `totalInr` is exactly this plus `gstInr`, so what is shown adds up. */
+  subtotalInr: number;
   gstPercent: number;
-  gstUsd: number;
-  totalUsd: number;
+  gstInr: number;
+  totalInr: number;
   /** When the rate card took effect, e.g. "2026-10-01". */
   rateCard: string;
 }
 
-/** Rounded to a hundredth of a cent: one India utility message is $0.0014. */
-const round = (n: number) => Math.round(n * 10_000) / 10_000;
+/**
+ * Rounded to the paisa. The toFixed clears the floating-point tail first: 5 × ₹0.115 is 57.49999…
+ * paise to a computer, and would round down from what is really 57.5.
+ */
+const round = (n: number) => Math.round(Number((n * 100).toFixed(4))) / 100;
 
 /**
  * A template's category: WACRM stores TitleCase, Meta sends UPPERCASE. Anything else (unknown, or
@@ -66,7 +72,8 @@ export function costOfCounts(
   const lines: CostLine[] = [];
   let unpriced = 0;
   let messages = 0;
-  let subtotal = 0;
+  let exact = 0; // unrounded, for the GST
+  let subtotal = 0; // of the rounded lines
   for (const [id, raw] of Object.entries(countsByMarket)) {
     const count = Math.max(0, Math.floor(Number(raw) || 0));
     if (!count) continue;
@@ -77,26 +84,28 @@ export function costOfCounts(
       unpriced += count;
       continue;
     }
-    subtotal += count * rate;
-    lines.push({ market: market.name, messages: count, rateUsd: rate, amountUsd: round(count * rate) });
+    const amount = round(count * rate);
+    exact += count * rate;
+    subtotal += amount;
+    lines.push({ market: market.name, messages: count, rateInr: rate, amountInr: amount });
   }
   // In the rate card's order, so India comes first however the counts arrived.
   lines.sort(
     (a, b) =>
       pricing.markets.findIndex((m) => m.name === a.market) - pricing.markets.findIndex((m) => m.name === b.market),
   );
-  const gst = (subtotal * pricing.gstPercent) / 100;
+  const gst = round((exact * pricing.gstPercent) / 100);
   return {
-    currency: 'USD',
+    currency: pricing.currency,
     category,
     basis,
     messages,
     lines,
     unpriced,
-    subtotalUsd: round(subtotal),
+    subtotalInr: round(subtotal),
     gstPercent: pricing.gstPercent,
-    gstUsd: round(gst),
-    totalUsd: round(subtotal + gst),
+    gstInr: gst,
+    totalInr: round(subtotal + gst),
     rateCard: pricing.rateCard,
   };
 }

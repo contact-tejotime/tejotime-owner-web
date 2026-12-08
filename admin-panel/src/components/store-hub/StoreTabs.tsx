@@ -6,7 +6,6 @@ import { t } from "@/i18n";
 
 const TABS = [
   { segment: "", label: t.storeHub.tabOverview },
-  { segment: "customers", label: t.storeHub.tabCustomers },
   { segment: "visits", label: t.storeHub.tabVisits },
   { segment: "settings", label: t.storeHub.tabSettings },
 ];

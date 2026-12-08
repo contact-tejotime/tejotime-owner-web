@@ -17,7 +17,7 @@ import { Radio, Plus, Loader2 } from 'lucide-react';
 import { useCan } from '@wacrm/hooks/use-can';
 import { GatedButton } from '@wacrm/components/ui/gated-button';
 import { getBroadcastStatus } from '@wacrm/lib/broadcast-status';
-import { formatUsd } from '@wacrm/components/broadcasts/cost-breakdown';
+import { formatInr } from '@wacrm/components/broadcasts/cost-breakdown';
 import { useTranslations } from 'next-intl';
 
 /**
@@ -265,9 +265,9 @@ export default function BroadcastsPage() {
                         color="bg-blue-500"
                       />
                     </TableCell>
-                    {/* Meta's charge so far: delivered messages, in US dollars with GST. A draft has none. */}
+                    {/* Meta's charge so far: delivered messages, in rupees with GST. A draft has none. */}
                     <TableCell className="hidden text-right text-muted-foreground tabular-nums md:table-cell">
-                      {broadcast.cost ? formatUsd(broadcast.cost.totalUsd) : '—'}
+                      {broadcast.cost ? formatInr(broadcast.cost.totalInr) : '—'}
                     </TableCell>
                     <TableCell>
                       <span

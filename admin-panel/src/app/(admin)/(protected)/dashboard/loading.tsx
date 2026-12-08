@@ -8,7 +8,6 @@ export default function DashboardLoading() {
     <div className="wrap">
       <PageHeadSkeleton />
       <div className="toolbar-row">
-        <Skeleton width={420} height={40} radius={10} style={{ maxWidth: "100%" }} />
         <Skeleton width={120} height={38} radius={8} />
       </div>
       <KpiGridSkeleton count={4} />

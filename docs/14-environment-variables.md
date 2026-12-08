@@ -57,6 +57,7 @@ Each app ships committed crib sheets (placeholders only). Copy `.env.local.examp
 | `OTP_LENGTH` | `4` | matches `OTPInput` (default 4) |
 | `OTP_MAX_ATTEMPTS` | `5` | |
 | `TICKET_URL_HMAC_SECRET` | — | signed public ticket URLs |
+| `ENCRYPTION_DATA_KEY` | — | encrypts customer names and phones; 32 bytes in base64, one per database, never changed ([customer-data-encryption.md](./customer-data-encryption.md)) |
 | `CORS_ALLOWED_ORIGINS` | `https://tejotime.com,https://*.tejotime.com` | web origins |
 
 ### Plan / feature config

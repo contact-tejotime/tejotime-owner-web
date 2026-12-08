@@ -172,7 +172,7 @@ Source: `services[]` + `SERVICES[]`. Note microsite has extra services (Beard tr
 | notes | text | marketing "notes" feature |
 | created_at | timestamptz | ordering for "latest N" free-plan gating |
 
-Constraint: `UNIQUE(business_id, phone)`. Indexes: `INDEX(business_id, created_at DESC)`, trigram index on `name`/`phone` for search (FR-E2).
+Constraint: `UNIQUE(business_id, phone)`. Index: `INDEX(business_id, created_at DESC)`. `name` and `phone` are encrypted ([customer-data-encryption.md](./customer-data-encryption.md)), so search (FR-E2) runs in the API, not in SQL.
 
 ### 3.9 `queue_entry` (the live queue + public tickets)
 | Column | Type | Notes |

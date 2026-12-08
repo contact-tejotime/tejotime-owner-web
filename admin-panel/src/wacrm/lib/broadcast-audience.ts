@@ -65,7 +65,7 @@ export async function listAudienceStores(config: AudienceConfig): Promise<Audien
 
 /**
  * The Send step's numbers: how many stores it will reach and what Meta would charge if every
- * message were delivered, at the template's category, in US dollars with GST. `cost` is null when
+ * message were delivered, at the template's category, in rupees with GST. `cost` is null when
  * the template has gone (the estimate is only a guide).
  */
 export function estimateBroadcast(

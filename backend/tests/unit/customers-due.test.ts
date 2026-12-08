@@ -1,6 +1,7 @@
 import express from 'express';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createCustomerCrypto } from '../../src/lib/customer-crypto';
 
 /**
  * "Due to come back" — `GET /customers/due` and `PUT|DELETE /customers/:id/followup` — through the
@@ -26,6 +27,7 @@ type Row = Record<string, any>;
 
 const h = vi.hoisted(() => ({
   dueRows: [] as Row[],
+  comingIn: [] as Row[],
   seats: [] as unknown[],
   upserts: [] as unknown[][],
   deletes: [] as unknown[][],
@@ -48,6 +50,8 @@ function dueRow(n: number, name: string, days: string[], over: Row = {}): Row {
 async function fake(sql: string, p: unknown[] = []): Promise<Row[]> {
   if (sql.includes('select timezone from business')) return [{ timezone: 'Asia/Kolkata' }];
   if (sql.includes('from user_permission')) return h.staffPerms;
+  // The numbers with a booking, an open series or a place in today's queue.
+  if (sql.includes('select a.customer_phone as phone from appointment a')) return h.comingIn;
   if (sql.includes('with visit_days as')) {
     h.seats.push(p[2]);
     const seat = p[2] as string | null;
@@ -154,6 +158,7 @@ describe('customers — the "Due to come back" call list', { timeout: 30_000 }, 
         outcome: 'call_later', snooze_until: '2026-11-30', about_last_visit: '2026-09-11', followup_updated_at: new Date(),
       }),
     ];
+    h.comingIn = [];
     h.seats = [];
     h.upserts = [];
     h.deletes = [];
@@ -214,6 +219,27 @@ describe('customers — the "Due to come back" call list', { timeout: 30_000 }, 
         ['Gita', 'snoozed'],
       ]);
       expect(h.seats).toEqual([null]);
+    });
+
+    it('leaves out a number that is already coming in, however it was written down', async () => {
+      // Bina (+91 98765 43220) booked without being linked to her customer record.
+      h.comingIn = [{ phone: '91 98765-43220' }];
+      const res = await getDue();
+      expect(res.body.data.map((r: Row) => r.name)).toEqual(['Asha', 'Hema', 'Chitra']);
+    });
+
+    it('reads encrypted customers: real names and numbers, and the same people left out', async () => {
+      const key = Buffer.alloc(32, 7);
+      process.env.ENCRYPTION_DATA_KEY = key.toString('base64');
+      const c = createCustomerCrypto(key);
+      h.dueRows = h.dueRows.map((r) => ({ ...r, name: c.seal(r.name), phone: c.sealPhone(r.phone) }));
+      h.comingIn = [{ phone: c.sealPhone('919876543220') }, { phone: '+919876543280' }];
+      const res = await getDue();
+      expect(res.body.data.map((r: Row) => [r.name, r.phone])).toEqual([
+        ['Asha', '+919876543210'],
+        ['Chitra', '+919876543230'],
+      ]);
+      expect(res.body.hidden.map((r: Row) => r.name)).toEqual(['Farah', 'Gita']);
     });
 
     it('describes each row for the screens', async () => {

@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import { z } from 'zod';
+import { parseCustomerDataKey } from '../lib/customer-crypto';
 import { DEFAULT_SMS_COUNTRY_CODES, DEFAULT_WHATSAPP_COUNTRY_CODES, parseCountryCodes } from '../lib/sms-country';
 
 /**
@@ -55,6 +56,17 @@ const schema = z.object({
   CUSTOMER_TOKEN_SECRET: z.string().min(16),
   TICKET_URL_HMAC_SECRET: z.string().min(16),
   PASSWORD_PEPPER: z.string().default(''),
+  /**
+   * Encrypts customer names and phones in the database (docs/customer-data-encryption.md): 32 random
+   * bytes in base64, one key per environment. Unlike the secrets above it can never be replaced by a
+   * new one: lose it and every customer's name and number is lost with it. Required, so that a server
+   * without it can't quietly save customers in clear; only unit tests run blank (see the end).
+   */
+  ENCRYPTION_DATA_KEY: z
+    .string()
+    .trim()
+    .default('')
+    .refine((v) => v === '' || parseCustomerDataKey(v) !== null, { message: '32 random bytes in base64' }),
 
   // FREE_PLAN_CUSTOMER_LIMIT is gone (2026-10-28): no plan cuts the customer list any more. A
   // value still set in a deployment is simply ignored (z.object strips unknown keys).
@@ -228,6 +240,14 @@ const schema = z.object({
   OTP_TTL_SECONDS: z.coerce.number().int().positive().default(300),
   OTP_MAX_ATTEMPTS: z.coerce.number().int().positive().default(5),
   OTP_PEPPER: z.string().default(''),
+}).superRefine((v, ctx) => {
+  if (v.ENCRYPTION_DATA_KEY === '' && v.NODE_ENV !== 'test') {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['ENCRYPTION_DATA_KEY'],
+      message: 'Required: the key of the database DATABASE_URL points at (docs/customer-data-encryption.md)',
+    });
+  }
 });
 
 const parsed = schema.safeParse(process.env);

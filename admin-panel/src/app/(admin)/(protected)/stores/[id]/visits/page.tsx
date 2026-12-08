@@ -137,7 +137,6 @@ export default async function StoreVisitsPage({
             <thead>
               <tr>
                 <th>{t.storeVisits.colWhen}</th>
-                <th>{t.storeVisits.colCustomer}</th>
                 <th>{t.storeVisits.colService}</th>
                 <th>{t.storeVisits.colStaff}</th>
                 <th className="num">{t.storeVisits.colAmount}</th>
@@ -148,7 +147,7 @@ export default async function StoreVisitsPage({
             <tbody>
               {visits.data.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="empty-note">
+                  <td colSpan={6} className="empty-note">
                     {t.storeVisits.emptyPeriod}
                   </td>
                 </tr>
@@ -156,8 +155,7 @@ export default async function StoreVisitsPage({
               {visits.data.map((v) => (
                 <tr key={v.id}>
                   <td>{formatDateTime(v.completedAt)}</td>
-                  <td className="nm">{v.customerName}</td>
-                  <td>{v.serviceName || t.common.unknown}</td>
+                  <td className="nm">{v.serviceName || t.common.unknown}</td>
                   <td>{v.staffName || t.common.dash}</td>
                   <td className="num">{formatMoney(v.amount)}</td>
                   <td className="num">{formatRate(v.rateBp)}</td>

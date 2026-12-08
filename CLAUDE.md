@@ -134,7 +134,8 @@ app.ts             express app: helmet → cors → json → requestId → pino-
 server.ts          http server + initRealtime() + startScheduler() + SIGTERM/SIGINT shutdown
 config/            env.ts (zod-validated, fail-fast), logger.ts (pino + redaction), constants.ts
 db/                pool.ts (many/one/exec/transaction), rpc.ts (callRpc), ssl.ts
-domain/            enums.ts, errors.ts (AppError + Errors factory), permissions.ts, money.ts
+domain/            enums.ts, errors.ts (AppError + Errors factory), permissions.ts, money.ts,
+                   customer-data.ts (encrypts customer names and phones, §5)
 middleware/        authenticate, authorize, require-permission, validate, rate-limit,
                    request-id, error-handler
 modules/<name>/    <name>.routes.ts + <name>.service.ts (+ .schemas.ts) — thin routes, fat services
@@ -142,7 +143,7 @@ realtime/          io.ts (namespaces + handshake auth), emitters.ts
 jobs/scheduler.ts  in-process node-cron
 lib/               queue-engine.ts (pure ETA/seat math), eta-notify.ts, time, phone, format, ttl-cache
 integrations/      storage (S3), sms, email  — provider "seams"
-observability/     health.ts (/healthz liveness, /readyz db-readiness)
+observability/     health.ts (/healthz liveness, /readyz db-readiness), customer-data-key.ts (start-up check)
 ```
 
 ---
@@ -183,7 +184,8 @@ observability/     health.ts (/healthz liveness, /readyz db-readiness)
   `GET /appointments/slots?date&serviceIds&staffId` + `POST /appointments`. Each is registered
   **before** its router's `/:id`, whose uuid check would otherwise answer 400.
 - Admin surface (`/admin/*`) is gated by a separate admin JWT and re-checks the `admins` row on
-  **every** request, so a demotion/deactivation bites immediately.
+  **every** request, so a demotion/deactivation bites immediately. It returns **no customer's name or
+  phone** (client 2026-12-08, [docs/admin-customer-data.md](docs/admin-customer-data.md)): counts only.
 - **WhatsApp Messaging** (`/admin/whatsapp/*`, [docs/whatsapp-marketing.md](docs/whatsapp-marketing.md),
   2026-12-01): the platform owner sends approved Meta templates to STORES.
   - Owner-only: `requireOwner` on the whole router, 403 for an employee. The admin panel's
@@ -211,10 +213,11 @@ observability/     health.ts (/healthz liveness, /readyz db-readiness)
   - **Broadcasts** are `whatsapp_batch` rows with `source='wacrm'`, sent by WhatsApp Messaging's
     background sender with the same exclusions. WhatsApp Messaging's Failed list and retry cover
     `source='messaging'` only.
-  - **A broadcast's cost** is Meta's charge in **US dollars plus 18% GST** (2026-12-03): an estimate
-    on the Send step, and on **delivered** messages only in the history. The rates, by country and
-    template category, live only in `backend/src/config/whatsapp-pricing.ts`. They are partner-quoted,
-    not read from Meta's own card, so check and correct them there ([docs/wacrm.md](docs/wacrm.md) §8).
+  - **A broadcast's cost** is Meta's charge in **rupees plus 18% GST** (2026-12-03, rupees since
+    2026-12-08): an estimate on the Send step, and on **delivered** messages only in the history. The
+    rates, by country and template category, live only in `backend/src/config/whatsapp-pricing.ts`.
+    They are Meta's own INR list rates of 2026-10-01; North America's rise on 2027-01-01
+    ([docs/wacrm.md](docs/wacrm.md) §8).
   - **Auto-reply** (0049, 0051, client 2026-12-03/04, [docs/wacrm.md](docs/wacrm.md) §6a): one fixed
     text from Settings → Inbox, sent to a store **straight after its message** by default, or once
     **nobody has replied within the wait**. It is never sent for a store message that came **within the
@@ -353,6 +356,20 @@ from the currency most of its deals used, and `fk_wacrm_deal_pipeline_currency`,
 `wacrm_deal (pipeline_id, currency)` to `wacrm_pipeline (id, currency)` with `ON UPDATE CASCADE`. A
 deal in another currency than its pipeline was relabelled, its written amount kept.
 
+0052 drops `customer`'s two trigram indexes: they can't search encrypted text.
+
+**Customer names and phones are encrypted** (client 2026-12-08,
+[docs/customer-data-encryption.md](docs/customer-data-encryption.md)):
+- **Where:** `customer.name` / `phone`; `customer_name` / `customer_phone` on `appointment`, `queue_entry`
+  and `appointment_series`; `notification.body` / `to_address`. Stored as `enc1:…`, with the key
+  `ENCRYPTION_DATA_KEY`.
+- **In code** (`domain/customer-data.ts`): `seal` / `sealPhone` what a person typed where it is saved, and
+  `unseal` **once** where a row becomes a response, event or message. Copying a row's value to another table
+  copies it scrambled.
+- **In SQL** these columns allow only equality on a phone: `phone = any(phoneMatches(phone))`. Never search,
+  sort or take digits of them in a query.
+- **Rows from before** hold plain text and still work. `npm run encrypt:customers -- --apply` converts them.
+
 Notable constraints and conventions:
 - UUID PKs (`gen_random_uuid()`); `pgcrypto` + `pg_trgm` extensions.
 - Money: `*_paise` integers. Enums mirror `domain/enums.ts` exactly.
@@ -362,7 +379,7 @@ Notable constraints and conventions:
 - `uq_app_user_staff` — a chair backs at most one login.
 - `business.phone_full` is a **generated column** (`country_code || phone_number`), uniquely
   indexed — it is the microsite's by-phone lookup key.
-- Trigram GIN indexes on `customer.name` / `customer.phone` for search.
+- Customer search decrypts the store's own list and filters it in code (0052 dropped the trigram indexes).
 
 ### Queue operations live in plpgsql
 
@@ -839,7 +856,9 @@ Real `.env*` files are gitignored; **secrets live only in the Railway dashboard*
 
 Required (no default): `DATABASE_URL`, `S3_ENDPOINT`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`,
 `S3_BUCKET`, `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `CUSTOMER_TOKEN_SECRET`,
-`TICKET_URL_HMAC_SECRET` (secrets are `min(16)`).
+`TICKET_URL_HMAC_SECRET` (secrets are `min(16)`), and `ENCRYPTION_DATA_KEY` (32 bytes in base64; only
+`NODE_ENV=test` may leave it blank). **`ENCRYPTION_DATA_KEY` must be the key of the database in
+`DATABASE_URL`**, or the API refuses to start; losing it loses every customer's name and phone.
 
 Tunables: `JWT_ACCESS_TTL` 900, `JWT_REFRESH_TTL` 2592000, `JWT_ADMIN_TTL` 43200,
 `ETA_NOTIFY_MINUTES` 15, `TICKET_ABANDON_HOURS` 4,
@@ -990,8 +1009,9 @@ Checklist for any owner-facing change:
 
 ### 12.1 What exists today
 
-- `backend/tests/unit/` — **70 vitest files, 1017 tests** (2026-12-04), run with `npm test` in `backend/`
-  (`vitest run`; there is **no `vitest.config.*`** — it runs on defaults).
+- `backend/tests/unit/` — **72 vitest files, 1055 tests** (2026-12-08), run with `npm test` in `backend/`
+  (`vitest run`; `vitest.config.mts` only blanks `ENCRYPTION_DATA_KEY`, so tests see customers in plain text
+  whatever `backend/.env` holds).
   Ten cover **pure functions** (`queue-engine`, `eta-notify`, `ttl-cache`, `sms`,
   `service-pricing`, `chat-faq`, `chat-platform`, `open-status` — the microsite's open/closed + next-opening arithmetic, clock frozen with
   `vi.setSystemTime`, no DB — and `category-content` + `amenities` for store-autofill-from-name).
@@ -1110,6 +1130,12 @@ Checklist for any owner-facing change:
     `SMOKE_DATABASE_URL`, to backdate three visits) proves the HTTP surface: list, hide/undo,
     "call back on" validation, slots → book → off the list, 409 on a taken slot, staff 403s, and
     (its cleanup) the owner's Cancel. Re-runnable; two logins.
+  `backend/scripts/smoke-customer-encryption.mjs` proves customer names and phones are encrypted
+  ([docs/customer-data-encryption.md](docs/customer-data-encryption.md)): every way of saving a customer
+  leaves nothing readable in any table, the owner and the customer still see and find everything, the admin
+  API has no names, and `encrypt:customers` converts the database there and back. Running API + seeded
+  throwaway DB it also reads and writes (`SMOKE_DATABASE_URL`, and the API's own `ENCRYPTION_DATA_KEY`);
+  fresh-API rule (9 public writes); re-runnable.
   `backend/scripts/smoke-demo-stores.mjs` is the other odd one out: it needs **no seed** and runs
   against a deployed environment (`SMOKE_BASE_URL`, optional `SMOKE_WEB_URL`) after
   `provision-demo-stores.mjs` has created the nine homepage industry stores through the admin API.
