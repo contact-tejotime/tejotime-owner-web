@@ -1,3 +1,4 @@
+import { unseal } from '../../domain/customer-data';
 import { pgDate } from './booking.repo';
 
 /**
@@ -10,8 +11,8 @@ import { pgDate } from './booking.repo';
 export function apptDTO(a: any) {
   return {
     id: a.id,
-    customerName: a.customer_name,
-    customerPhone: a.customer_phone,
+    customerName: unseal(a.customer_name),
+    customerPhone: unseal(a.customer_phone),
     serviceId: a.service_id,
     serviceName: a.service_name,
     staffId: a.staff_id,

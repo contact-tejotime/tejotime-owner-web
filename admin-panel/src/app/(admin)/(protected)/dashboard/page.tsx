@@ -1,10 +1,9 @@
 import Link from "next/link";
 import BarList from "@/components/BarList";
-import GlobalSearch from "@/components/GlobalSearch";
 import KpiCard from "@/components/KpiCard";
 import { CountBarChart } from "@/components/charts/lazy";
-import { bucketByMonth, formatAmount, formatCount, formatDate, isOlderThanDays } from "@/lib/format";
-import { getPlatformOverview, listBusinessesWithMetrics, listPlatformCustomers } from "@/lib/server-api";
+import { bucketByMonth, bucketMonthCounts, formatAmount, formatCount, formatDate, isOlderThanDays } from "@/lib/format";
+import { getPlatformOverview, listBusinessesWithMetrics } from "@/lib/server-api";
 import { PREMIUM_PLAN_PRICE_INR } from "@/lib/static-data";
 import { t, format } from "@/i18n";
 
@@ -13,11 +12,7 @@ export const dynamic = "force-dynamic";
 const QUIET_DAYS = 30;
 
 export default async function PlatformDashboardPage() {
-  const [overview, storesWithMetrics, { customers }] = await Promise.all([
-    getPlatformOverview(),
-    listBusinessesWithMetrics(),
-    listPlatformCustomers(),
-  ]);
+  const [overview, storesWithMetrics] = await Promise.all([getPlatformOverview(), listBusinessesWithMetrics()]);
 
   if (!overview) {
     return (
@@ -51,7 +46,6 @@ export default async function PlatformDashboardPage() {
       </div>
 
       <div className="toolbar-row">
-        <GlobalSearch />
         <Link href="/" className="btn-primary">
           {t.dashboard.createStore}
         </Link>
@@ -89,7 +83,7 @@ export default async function PlatformDashboardPage() {
         </div>
         <div className="chart-card" style={{ marginBottom: 0 }}>
           <h2>{t.dashboard.newCustomers}</h2>
-          <CountBarChart data={bucketByMonth(customers.map((c) => c.createdAt))} name={t.dashboard.newCustomersSeries} />
+          <CountBarChart data={bucketMonthCounts(overview.newCustomersByMonth ?? [])} name={t.dashboard.newCustomersSeries} />
         </div>
       </div>
 

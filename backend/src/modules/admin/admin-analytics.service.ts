@@ -4,7 +4,7 @@ import { env } from '../../config/env';
 import { isDemoStorePhone } from '../../domain/demo-stores';
 import { money } from '../../domain/money';
 import { Errors } from '../../domain/errors';
-import { businessDayRange, dayjs, lastVisitLabel } from '../../lib/time';
+import { businessDayRange, dayjs } from '../../lib/time';
 import { summary as commissionSummary } from '../commission/commission.service';
 
 /**
@@ -93,6 +93,7 @@ function emptyOverview(tz: string) {
     date: todayDate(tz),
     stores: { total: 0, active: 0, inactive: 0 },
     totalCustomers: 0,
+    newCustomersByMonth: [] as { month: string; count: number }[],
     today: { visits: 0, onlineBookings: 0 },
     storesByCity: [] as { city: string | null; count: number }[],
     storesByCategory: [] as { category: string | null; count: number }[],
@@ -168,6 +169,16 @@ export async function getPlatformOverview(allowedIds: string[] | null = null) {
   );
   const onlineBookings = bookingsRow?.count ?? 0;
 
+  // New customers a month for the dashboard chart, a number used at several stores counted once, in
+  // the month it first appeared. Grouping on the encrypted phone works: one number, one value.
+  const newCustomersByMonth = await many<{ month: string; count: number }>(
+    `select to_char(first_at at time zone $2, 'YYYY-MM') as month, count(*)::int as count
+       from (select min(created_at) as first_at from customer where business_id = any($1::uuid[]) group by phone) c
+      group by 1
+      order by 1`,
+    [[...visibleIds], tz],
+  );
+
   // admin_store_metrics() covers every store on the platform (minus /demo-store), so drop the
   // homepage demo stores — and, for an employee, anything outside their scope — before a single
   // figure is summed.
@@ -200,6 +211,7 @@ export async function getPlatformOverview(allowedIds: string[] | null = null) {
       inactive: businesses.length - activeCount,
     },
     totalCustomers,
+    newCustomersByMonth,
     today: {
       visits: todayVisits,
       onlineBookings: onlineBookings ?? 0,
@@ -301,80 +313,6 @@ export async function getStoreAnalytics(id: string, range: '30d' | '90d') {
   };
 }
 
-// ---------------------------------------------------------------------------
-// Customers — GET /admin/businesses/:id/customers[?search=&limit=]
-// ---------------------------------------------------------------------------
-
-export async function listStoreCustomers(id: string, search: string | undefined, limit: number) {
-  const biz = await getBusinessLite(id);
-  const cleanSearch = search?.replace(/[%,()]/g, ' ').trim();
-
-  // One shared predicate so the count and the page can never drift apart.
-  const params: unknown[] = [id];
-  let searchFilter = '';
-  if (cleanSearch) {
-    params.push(`%${cleanSearch}%`);
-    searchFilter = ` and (name ilike $${params.length} or phone ilike $${params.length})`;
-  }
-  const where = `where business_id = $1${searchFilter}`;
-
-  const [totalRow, rows] = await Promise.all([
-    one<{ count: number }>(`select count(*)::int as count from customer ${where}`, params),
-    many(`select * from customer ${where} order by created_at desc limit ${limit}`, params),
-  ]);
-  const total = totalRow?.count;
-  return {
-    data: rows.map((c) => ({
-      id: c.id,
-      name: c.name,
-      phone: c.phone,
-      isVip: c.is_vip,
-      visitsCount: c.visits_count,
-      lastVisitAt: c.last_visit_at,
-      lastVisitLabel: lastVisitLabel(c.last_visit_at, biz.timezone),
-      totalSpend: money(Number(c.total_spend_paise ?? 0), biz.currency),
-      notes: c.notes ?? null,
-      createdAt: c.created_at,
-    })),
-    meta: { shown: rows.length, total: total ?? rows.length },
-  };
-}
-
-// ---------------------------------------------------------------------------
-// Customer visit history — GET /admin/businesses/:id/customers/:customerId/visits
-// ---------------------------------------------------------------------------
-
-export async function listCustomerVisits(id: string, customerId: string) {
-  const biz = await getBusinessLite(id);
-  const customer = await one('select id from customer where id = $1 and business_id = $2', [customerId, id]);
-  if (!customer) throw Errors.notFound('Customer not found');
-
-  const [visits, staffNames] = await Promise.all([
-    many(
-      `select * from visit
-        where business_id = $1 and customer_id = $2
-        order by completed_at desc
-        limit 100`,
-      [id, customerId],
-    ),
-    getStaffNames(id),
-  ]);
-
-  return {
-    data: (visits ?? []).map((v) => ({
-      id: v.id,
-      serviceName: v.service_name ?? null,
-      staffName: staffNames.get(v.staff_id) ?? null,
-      amount: money(Number(v.amount_paise ?? 0), biz.currency),
-      // "Paid by" (0042) and a refunded card payment (0043). A refunded visit stays in the history
-      // so the record is complete; it just no longer counts as money taken.
-      paymentMethod: v.payment_method ?? null,
-      refunded: v.refunded_at != null,
-      completedAt: v.completed_at,
-    })),
-  };
-}
-
 async function getStaffNames(businessId: string): Promise<Map<string, string>> {
   const rows = await many('select id, name from staff where business_id = $1', [businessId]);
   return new Map(rows.map((s) => [s.id, s.name]));
@@ -416,14 +354,6 @@ export async function listStoreVisits(id: string, from: string | undefined, to: 
     ),
   ]);
 
-  // Resolve customer names in one query; visits with no CRM record are walk-ins.
-  const customerIds = [...new Set(rows.map((v) => v.customer_id).filter(Boolean))];
-  const customerNames = new Map<string, string>();
-  if (customerIds.length > 0) {
-    const customers = await many('select id, name from customer where id = any($1::uuid[])', [customerIds]);
-    for (const c of customers) customerNames.set(c.id, c.name);
-  }
-
   // Summary comes from the SQL aggregate so it covers the full range even when
   // the row list is truncated at LIST_LIMIT.
   const summaryVisits = (dailyRows ?? []).reduce((sum, r) => sum + Number(r.visits ?? 0), 0);
@@ -433,10 +363,10 @@ export async function listStoreVisits(id: string, from: string | undefined, to: 
   return {
     from: fromDate,
     to: toDate,
+    // Never whose visit it was: an admin sees a store's figures, not its customers
+    // (docs/admin-customer-data.md).
     data: rows.map((v) => ({
       id: v.visit_id,
-      customerId: v.customer_id ?? null,
-      customerName: (v.customer_id && customerNames.get(v.customer_id)) || 'Walk-in',
       serviceName: v.service_name ?? null,
       staffName: staffNames.get(v.staff_id) ?? null,
       amount: money(Number(v.amount_paise ?? 0), biz.currency),
@@ -478,96 +408,4 @@ export async function getStoreCommission(id: string, from: string | undefined, t
   if (spanDays > 366) throw Errors.validation('Date range too large (max 366 days)');
 
   return commissionSummary(id, { range: 'custom', from: fromDate, to: toDate }, null);
-}
-
-// ---------------------------------------------------------------------------
-// Bookings — GET /admin/businesses/:id/appointments[?from=&to=&status=]
-// ---------------------------------------------------------------------------
-
-export async function listStoreAppointments(
-  id: string,
-  opts: { from?: string; to?: string; status?: string },
-) {
-  const biz = await getBusinessLite(id);
-  const tz = biz.timezone;
-
-  // Default window covers recent history plus the upcoming week.
-  const fromDate = opts.from ?? dayjs().tz(tz).subtract(30, 'day').format('YYYY-MM-DD');
-  const toDate = opts.to ?? dayjs().tz(tz).add(7, 'day').format('YYYY-MM-DD');
-  const spanDays = dayjs(toDate).diff(dayjs(fromDate), 'day');
-  if (spanDays < 0) throw Errors.validation('`from` must be on or before `to`');
-  if (spanDays > 366) throw Errors.validation('Date range too large (max 366 days)');
-
-  const startIso = businessDayRange(tz, fromDate).startIso;
-  const endIso = businessDayRange(tz, toDate).endIso;
-
-  const params: unknown[] = [id, startIso, endIso];
-  let statusFilter = '';
-  if (opts.status) {
-    params.push(opts.status);
-    statusFilter = ` and status = $${params.length}`;
-  }
-
-  const [rows, statRows, staffNames] = await Promise.all([
-    many(
-      `select * from appointment
-        where business_id = $1 and scheduled_start_at >= $2 and scheduled_start_at <= $3${statusFilter}
-          and cancel_reason is distinct from 'superseded'
-        order by scheduled_start_at desc
-        limit ${LIST_LIMIT}`,
-      params,
-    ),
-    callRpc<any[]>('admin_appointment_stats', { p_business_id: id, p_start: startIso, p_end: endIso }),
-    getStaffNames(id),
-  ]);
-
-  const byStatus = { pending: 0, confirmed: 0, checkedIn: 0, completed: 0, cancelled: 0, noShow: 0 };
-  const bySource = { online: 0, owner: 0 };
-  const statusKey: Record<string, keyof typeof byStatus> = {
-    pending: 'pending',
-    confirmed: 'confirmed',
-    checked_in: 'checkedIn',
-    completed: 'completed',
-    cancelled: 'cancelled',
-    no_show: 'noShow',
-  };
-  for (const r of statRows ?? []) {
-    const cnt = Number(r.cnt ?? 0);
-    const key = statusKey[r.status];
-    if (key) byStatus[key] += cnt;
-    if (r.source === 'online') bySource.online += cnt;
-    else if (r.source === 'owner') bySource.owner += cnt;
-  }
-  const total = Object.values(byStatus).reduce((a, b) => a + b, 0);
-
-  // Rate definitions:
-  //  - noShowRate: no-shows as a share of appointments that reached their slot
-  //    (completed + checked-in + no-show) — cancelled and still-open ones excluded.
-  //  - completionRate: appointments that arrived (completed + checked-in) over all booked.
-  //  - onlineShare: microsite bookings over all booked.
-  const arrived = byStatus.completed + byStatus.checkedIn;
-
-  return {
-    from: fromDate,
-    to: toDate,
-    data: rows.map((a) => ({
-      id: a.id,
-      customerName: a.customer_name,
-      customerPhone: a.customer_phone ?? null,
-      serviceName: a.service_name ?? null,
-      staffName: staffNames.get(a.staff_id) ?? null,
-      scheduledStartAt: a.scheduled_start_at,
-      status: a.status,
-      source: a.source,
-    })),
-    stats: {
-      total,
-      byStatus,
-      bySource,
-      noShowRate: ratio(byStatus.noShow, arrived + byStatus.noShow),
-      completionRate: ratio(arrived, total),
-      onlineShare: ratio(bySource.online, total),
-    },
-    meta: { shown: rows.length, limit: LIST_LIMIT },
-  };
 }

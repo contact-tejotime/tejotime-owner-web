@@ -50,6 +50,7 @@ const placeholders: Record<string, string> = {
   JWT_REFRESH_SECRET: 'smoke-refresh-secret-xxxx',
   CUSTOMER_TOKEN_SECRET: 'smoke-customer-secret-xxxx',
   TICKET_URL_HMAC_SECRET: 'smoke-ticket-secret-xxxxx',
+  ENCRYPTION_DATA_KEY: Buffer.alloc(32, 'smoke').toString('base64'),
 };
 for (const [k, v] of Object.entries(placeholders)) process.env[k] = process.env[k] ?? v;
 

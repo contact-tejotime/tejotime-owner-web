@@ -4,7 +4,7 @@ PostgreSQL, **raw SQL, no ORM**. `backend/src/db/pool.ts` is the only runtime da
 point (`many` / `one` / `exec` / `transaction`). Concurrency-sensitive queue work runs in
 `plpgsql` functions called through `db/rpc.ts`.
 
-Extensions: `pgcrypto` (for `gen_random_uuid()`), `pg_trgm` (customer search).
+Extensions: `pgcrypto` (for `gen_random_uuid()`), `pg_trgm` (unused since 0052).
 Conventions: UUID primary keys, `timestamptz` in UTC, money as **integer paise** (`*_paise`).
 
 ---
@@ -61,6 +61,7 @@ written to be **idempotent / re-runnable**.
 | 0048 | `wacrm.sql` | WACRM, the WhatsApp CRM in the admin panel. **17 new `wacrm_*` tables** (§3 "WACRM tables"). `whatsapp_batch` gains `source` (`messaging` \| `wacrm`, default `messaging`), `name`, `template_id` → `wacrm_template`, `template_language`, `template_variables` jsonb, `header_media_key`, `scheduled_at`, and its status check widens to `draft` / `scheduled` (**a draft has no `whatsapp_message` rows**). New index on `business` `coalesce(nullif(whatsapp_phone,''), phone_full)` (inbound lookup, contact search). No triggers: every WACRM write sets `updated_at = now()` itself, because the admin panel polls on it. Additive and re-runnable ([docs/wacrm.md](../../docs/wacrm.md)) |
 | 0049 | `wacrm_auto_reply.sql` | WACRM's auto-reply: `wacrm_settings.auto_reply_enabled` / `auto_reply_text` (≤ 1024 characters; `ck_wacrm_settings_auto_reply_on`: on only with words) and `wacrm_conversation.last_auto_reply_at`, its claim ([docs/wacrm.md](../../docs/wacrm.md) §6a). Since 2026-12-04 the reply goes within seconds unless we wrote to the store within `reply_target_minutes` (0048), and the claim holds the answered message's `last_inbound_at`, not the send time; there is no daily limit |
 | 0050 | `wacrm_pipeline_currency.sql` | Each WACRM pipeline has its own currency: `wacrm_pipeline.currency` (ISO 4217, `ck_wacrm_pipeline_currency`), backfilled from the currency most of its deals used (ties to the newest), else the default currency, else INR. Deals in another currency are relabelled with the written amount kept (`value_minor` re-scaled only where the decimals differ). `uq_wacrm_pipeline_id_currency` + `fk_wacrm_deal_pipeline_currency` (`wacrm_deal (pipeline_id, currency)` → `wacrm_pipeline (id, currency)`, `ON UPDATE CASCADE`) hold a deal's currency equal to its pipeline's ([docs/wacrm.md](../../docs/wacrm.md) §9a) |
+| 0052 | `customer_encryption.sql` | drops `idx_customer_name_trgm` and `idx_customer_phone_trgm`, useless on encrypted text. Encrypts nothing itself ([docs/customer-data-encryption.md](../../docs/customer-data-encryption.md)) |
 
 > **`0016` is duplicated** across two independent files. Ordering relies on the filename sort, which
 > is deterministic. **Use a strictly increasing prefix from 0025 onward.**
@@ -191,7 +192,12 @@ made now and checked in later, so check-in has to be able to rebuild those extra
 `id`, `business_id`, `name`, `phone`, `email`, `is_vip`, `visits_count`, `total_spend_paise`
 `bigint`, `last_visit_at`, `notes`, `sms_opt_in_at`, `sms_opt_out_at` (0027). Unique on `(business_id, phone)`.
 
-Indexes: `(business_id, created_at desc)`, plus **trigram GIN** on `name` and `phone` for search.
+Index: `(business_id, created_at desc)`. The trigram indexes went in 0052.
+
+**Encrypted** (`enc1:…`, [docs/customer-data-encryption.md](../../docs/customer-data-encryption.md)): `name`
+and `phone` here, `customer_name` / `customer_phone` on `queue_entry`, `appointment` and
+`appointment_series`, and `notification.body` / `to_address`. One phone always encrypts to the same value, so
+equality and the unique rules work; nothing else does in SQL.
 
 ### `customer_followup` — what a "Due to come back" call achieved (0045)
 

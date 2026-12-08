@@ -1,5 +1,6 @@
 import { exec, many, one } from '../../db/pool';
 import { env } from '../../config/env';
+import { unseal } from '../../domain/customer-data';
 import { Errors } from '../../domain/errors';
 import { money } from '../../domain/money';
 import { Principal } from '../../http/types';
@@ -293,7 +294,7 @@ export async function visits(
       localTime: r.local_time,
       serviceName: r.service_name ?? null,
       // Who sat in the chair is customer data: left out for a login without the customer book.
-      customerName: opts.includeCustomerName ? (r.customer_name ?? null) : undefined,
+      customerName: opts.includeCustomerName ? unseal(r.customer_name) : undefined,
       amount: m(Number(r.amount_paise)),
       rateBp: r.rate_bp ?? null,
       commission: r.commission_paise == null ? null : m(Number(r.commission_paise)),

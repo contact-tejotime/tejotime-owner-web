@@ -2,6 +2,7 @@ import { exec, many, one } from '../../db/pool';
 import { money, servicePricing } from '../../domain/money';
 import { callRpc } from '../../db/rpc';
 import { SERVICE_EXTRAS, VISITOR_TYPE_CATEGORIES } from '../../config/constants';
+import { seal, sealPhone, unseal } from '../../domain/customer-data';
 import { AppError, Errors } from '../../domain/errors';
 import { isUsStore, PaymentMethod, paymentMethodsFor } from '../../domain/enums';
 import { normalizePhone } from '../../lib/phone';
@@ -240,12 +241,13 @@ export async function getEntryDetail(businessId: string, entryId: string, viewer
   }
   const row = await one('select * from queue_entry where business_id = $1 and id = $2', [businessId, entryId]);
   if (!row) throw Errors.notFound('Queue entry not found');
+  const name = unseal(row.customer_name as string);
   return {
     ...billing,
     extras,
     id: row.id,
-    name: row.customer_name,
-    initials: initials(row.customer_name),
+    name,
+    initials: initials(name),
     status: row.status,
     service: row.service_name,
     source: row.source,
@@ -439,8 +441,8 @@ export async function addWalkIn(businessId: string, input: AddWalkInInput) {
 
   const result = await callRpc<{ id: string; token: string; staff_id: string }>('queue_add', {
     p_business_id: businessId,
-    p_name: input.name,
-    p_phone: phone,
+    p_name: seal(input.name),
+    p_phone: sealPhone(phone),
     p_service_id: picked[0]?.id ?? null,
     p_staff_id: staffId,
     p_position: input.position,
@@ -551,12 +553,14 @@ export async function checkout(businessId: string, entryId: string, input: Check
 export async function afterCheckout(
   businessId: string,
   entryId: string,
-  r: { staff_id: string | null; promoted: unknown; visit_id: string },
+  r: { staff_id: string | null; promoted: { id: string; name: string } | null; visit_id: string },
 ) {
+  // Straight from plpgsql, so the next customer's name is still as stored.
+  const promoted = r.promoted && { ...r.promoted, name: unseal(r.promoted.name) };
   emitToOwners(businessId, 'queue:entry.completed', {
     entryId,
     seatId: r.staff_id,
-    promoted: r.promoted,
+    promoted,
     visitId: r.visit_id,
   });
   // The finished entry drops out of the active set, so broadcastQueue can no
@@ -567,7 +571,7 @@ export async function afterCheckout(
   await sendReviewRequest(businessId, entryId).catch(() => undefined);
   await broadcastQueue(businessId);
   const view = await getQueueView(businessId, { view: 'grouped' });
-  return { promoted: r.promoted, ...view };
+  return { promoted, ...view };
 }
 
 export async function noShow(businessId: string, entryId: string) {

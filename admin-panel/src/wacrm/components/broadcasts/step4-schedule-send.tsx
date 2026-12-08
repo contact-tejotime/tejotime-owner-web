@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { estimateBroadcast, type AudienceConfig } from '@wacrm/lib/broadcast-audience';
 import { BroadcastCost, MessageTemplate } from '@wacrm/types';
-import { CostBreakdown, formatUsd } from './cost-breakdown';
+import { CostBreakdown, formatInr } from './cost-breakdown';
 import { Button } from '@wacrm/components/ui/button';
 import { Input } from '@wacrm/components/ui/input';
 import {
@@ -189,7 +189,7 @@ export function Step4ScheduleSend({
                   ),
                 })}
                 {cost && cost.lines.length > 0 && (
-                  <span className="mt-2 block">{tCost('confirmLine', { total: formatUsd(cost.totalUsd) })}</span>
+                  <span className="mt-2 block">{tCost('confirmLine', { total: formatInr(cost.totalInr) })}</span>
                 )}
               </DialogDescription>
             </DialogHeader>

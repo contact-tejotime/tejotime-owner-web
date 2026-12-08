@@ -1,6 +1,6 @@
 # Current work
 
-**Last updated:** 2026-12-04 · branch `paypal`.
+**Last updated:** 2026-12-08 · branch `paypal`.
 
 This is the living document. Update it when the state of play changes; the other five docs describe
 the system as designed, this one describes where it actually is.
@@ -8,6 +8,61 @@ the system as designed, this one describes where it actually is.
 ---
 
 ## 1. What is in flight
+
+### Customer names and phones are encrypted (2026-12-08, uncommitted on `paypal`)
+
+- **What (client, 2026-12-08):** after a store worried about leaks, names and phones are encrypted in all five
+  tables that hold them, and the admin panel and its API show neither. Write-ups:
+  docs/customer-data-encryption.md (with the go-live steps) and docs/admin-customer-data.md.
+- **Needs a new secret, `ENCRYPTION_DATA_KEY`.** The API does not start without it, so **local backends stop
+  starting** until it is in `backend/.env`. Nobody has made a key yet, and preprod and production hold plain
+  text until the steps in the doc are followed.
+- **Verified (run, 2026-12-08, throwaway local database):**
+  - `npm test`: 72 files, 1055 passed. Backend lint is clean; `tsc` shows only the 4 old errors.
+  - `smoke-customer-encryption.mjs`: 67 passed, twice running.
+  - The existing scripts, with encryption on: rest, socket, selfservice, my-appointments, recurring,
+    recurring-edit, booking-guards, book-appointment, due-list, checkin-sms, whatsapp (both modes),
+    checkout-addons, commission, card-payments, tips, payment-method, and the database ones (due-list,
+    no-overlap, recurring-sweep, wacrm-webhook, seatless, commission). All passed.
+  - admin-panel eslint has no errors; `tsc` has none outside the stale generated `.next`.
+  - **Not run:** the admin panel in a browser, and `next build`.
+- **Left alone:** the server logs still show customers' numbers (docs/customer-data-encryption.md, "Known gaps").
+
+### Admin panel: the Customer tabs are gone (2026-12-08, uncommitted on `paypal`)
+
+- **What (client, 2026-12-08):** remove the customer lists from the admin panel, after a store worried its
+  customers' data could leak. Write-up, and what an admin can still see: docs/admin-customer-data.md.
+- **How:** removed the sidebar's Customers page, each store's Customers tab, Reports' Customer tab, and the
+  dashboard search box that opened the page. The names left in Visits and Reports, and the backend's
+  endpoints, went with the encryption above.
+- **Verified (run, 2026-12-08):**
+  - `tsc` (without `.next`, whose generated `validator.ts` was corrupt), eslint (0 errors), `check:wacrm`.
+  - The panel on `next dev` against a stub API: the removed pages are 404, the rest load, and three
+    screens were looked at in headless Chrome.
+  - **Not run:** `next build`. No automated test: the admin panel has no test runner.
+- **To ship:** deploy the admin panel.
+
+### WACRM broadcasts: cost in rupees, preview follows the theme (2026-12-08, uncommitted on `paypal`)
+
+- **What (client, 2026-12-08):** show Meta's charges in rupees, and stop the wizard's message preview
+  being dark in light mode. Write-up: docs/wacrm.md §8 "Cost" and §11.1.
+- **Rupees:** the rates in `backend/src/config/whatsapp-pricing.ts` are now Meta's own INR list rates of
+  2026-10-01, read from Meta's download, not converted dollars. Amounts round to the paisa, so the lines
+  + GST add up to the total.
+  - The cost DTO's fields are renamed `*Usd` → `*Inr`, so **the backend and the admin panel must deploy
+    together**. No migration.
+- **Preview:** `step3-personalize.tsx` had a hardcoded `#0e1a12`. It now uses theme colours and the
+  Inbox's sent bubble.
+- **Verified (run, 2026-12-08):**
+  - `npm test`: 1019 of 1020. The one failure was `wacrm-routes`' 403 matrix hitting its 60 s timeout
+    under load; that file passes on its own.
+  - `smoke-wacrm.mjs` on a throwaway database: 152 passed, 0 failed.
+  - The real wizard and history in headless Chrome, light and dark.
+  - admin-panel `tsc` and eslint (no errors), `check:wacrm`.
+- **Still to do:**
+  - **By 2026-12-31 (Meta, not code):** Meta's pricing page says businesses whose Sold-To country is
+    India must move their WhatsApp accounts to INR billing, or Meta stops delivering from 2027-01-01.
+  - **On 2027-01-01:** raise the North America rates (docs/wacrm.md §8).
 
 ### WACRM auto-reply goes right away, with a gap instead of 24 hours (2026-12-04, uncommitted on `paypal`)
 

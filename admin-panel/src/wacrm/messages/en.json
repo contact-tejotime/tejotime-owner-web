@@ -1078,8 +1078,8 @@
       "gst": "GST {percent}%",
       "total": "Total",
       "unpriced": "{count, plural, =1 {# message is} other {# messages are}} to a country with no rate here, so not included.",
-      "noteEstimate": "If every message is delivered. Meta charges each delivered {category} message by the store's country. Rates: Meta's USD rate card of {date}.",
-      "noteDelivered": "Meta charges only delivered messages. {category} rates from Meta's USD rate card of {date}.",
+      "noteEstimate": "If every message is delivered. Meta charges each delivered {category} message by the store's country. Rates: Meta's INR rate card of {date}.",
+      "noteDelivered": "Meta charges only delivered messages. {category} rates from Meta's INR rate card of {date}.",
       "nothingDelivered": "Nothing delivered yet, so nothing charged.",
       "confirmLine": "Estimated cost: {total} with GST.",
       "testMode": "Test mode: every message goes to the test number, so its country's rate is used."

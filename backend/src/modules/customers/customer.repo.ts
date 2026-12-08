@@ -1,4 +1,5 @@
 import { exec, one } from '../../db/pool';
+import { phoneMatches, seal, sealPhone } from '../../domain/customer-data';
 import { normalizePhone } from '../../lib/phone';
 
 /** Find a customer by phone within a business, or create a lightweight record. */
@@ -10,26 +11,30 @@ export async function findOrCreateCustomer(
   const phone = phoneRaw ? normalizePhone(phoneRaw) : null;
   if (!phone) return null;
 
-  const existing = await one<{ id: string }>(
-    'select id from customer where business_id = $1 and phone = $2',
-    [businessId, phone],
-  );
-  if (existing) return existing.id;
+  const existing = await findCustomerIdByPhone(businessId, phone);
+  if (existing) return existing;
 
+  // Encrypted before the try: its catch means "someone else just inserted them", nothing else.
+  const row = [businessId, seal(name), sealPhone(phone)];
   try {
     const created = await one<{ id: string }>(
       'insert into customer (business_id, name, phone) values ($1, $2, $3) returning id',
-      [businessId, name, phone],
+      row,
     );
     return created?.id ?? null;
   } catch {
     // Unique race — re-select.
-    const retry = await one<{ id: string }>(
-      'select id from customer where business_id = $1 and phone = $2',
-      [businessId, phone],
-    );
-    return retry?.id ?? null;
+    return findCustomerIdByPhone(businessId, phone);
   }
+}
+
+/** A store's customer with this (normalised) number. Matches a row saved before encryption too. */
+export async function findCustomerIdByPhone(businessId: string, phone: string): Promise<string | null> {
+  const row = await one<{ id: string }>(
+    'select id from customer where business_id = $1 and phone = any($2::text[])',
+    [businessId, phoneMatches(phone)],
+  );
+  return row?.id ?? null;
 }
 
 /**

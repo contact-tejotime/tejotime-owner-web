@@ -686,7 +686,7 @@ describe('WACRM routes', { timeout: 60_000 }, () => {
       expect(transaction).not.toHaveBeenCalled();
     });
 
-    // The cost (client, 2026-12-03, docs/wacrm.md §8): Meta's USD rate per delivered message, by the
+    // The cost (client, 2026-12-03, docs/wacrm.md §8): Meta's INR rate per delivered message, by the
     // number's country and the template's category, plus 18% GST.
     it('the Send step’s estimate: the stores that will get it, at the template’s rate, plus GST', async () => {
       const PIA = '55555555-5555-4555-8555-555555555555';
@@ -701,16 +701,16 @@ describe('WACRM routes', { timeout: 60_000 }, () => {
       expect(res.status).toBe(200);
       expect(res.body.count).toBe(2);
       expect(res.body.cost).toMatchObject({
-        currency: 'USD',
+        currency: 'INR',
         category: 'Marketing',
         basis: 'estimate',
         messages: 2,
-        lines: [{ market: 'India', messages: 2, rateUsd: 0.0118, amountUsd: 0.0236 }],
+        lines: [{ market: 'India', messages: 2, rateInr: 0.8631, amountInr: 1.73 }],
         unpriced: 0,
-        subtotalUsd: 0.0236,
+        subtotalInr: 1.73,
         gstPercent: 18,
-        gstUsd: 0.0042,
-        totalUsd: 0.0278,
+        gstInr: 0.31,
+        totalInr: 2.04,
       });
       expect(one.mock.calls[0][0]).toMatch(/select category from wacrm_template where id = \$1/);
       expect(one.mock.calls[0][1]).toEqual([TEMPLATE_ID]);
@@ -732,7 +732,7 @@ describe('WACRM routes', { timeout: 60_000 }, () => {
       many.mockResolvedValueOnce([storeRow(ASHA, 'Asha Salon', '919800000001'), storeRow(ZED, 'Zed Salon', '919800000003')]);
       one.mockResolvedValueOnce({ category: 'Utility' });
       const res = await call('post', '/broadcasts/audience', { audience: { type: 'all' }, template_id: TEMPLATE_ID }, { WHATSAPP_TEST_TO: '+1 415 555 0199' });
-      expect(res.body.cost.lines).toEqual([{ market: 'North America', messages: 2, rateUsd: 0.0034, amountUsd: 0.0068 }]);
+      expect(res.body.cost.lines).toEqual([{ market: 'North America', messages: 2, rateInr: 0.2491, amountInr: 0.5 }]);
     });
 
     const broadcastRowFixture = (over: Record<string, unknown> = {}) => ({
@@ -772,11 +772,11 @@ describe('WACRM routes', { timeout: 60_000 }, () => {
         category: 'Utility', // kept at send time; the template has since become Marketing
         basis: 'delivered',
         messages: 4,
-        lines: [{ market: 'India', messages: 3, rateUsd: 0.0014, amountUsd: 0.0042 }],
+        lines: [{ market: 'India', messages: 3, rateInr: 0.115, amountInr: 0.35 }],
         unpriced: 1, // a country with no rate
-        subtotalUsd: 0.0042,
-        gstUsd: 0.0008,
-        totalUsd: 0.005,
+        subtotalInr: 0.35,
+        gstInr: 0.06,
+        totalInr: 0.41,
       });
       const sql = String(one.mock.calls[0][0]);
       expect(sql).toMatch(/jsonb_object_agg/);
@@ -789,7 +789,7 @@ describe('WACRM routes', { timeout: 60_000 }, () => {
     it('history: a broadcast sent before the category was kept uses the template’s; a draft has no cost; test mode is the test number', async () => {
       one.mockResolvedValueOnce(broadcastRowFixture({ delivered_by_market: { IN: 2 } }));
       const old = await call('get', `/broadcasts/${UUID}`);
-      expect(old.body.broadcast.cost).toMatchObject({ category: 'Marketing', subtotalUsd: 0.0236, totalUsd: 0.0278 });
+      expect(old.body.broadcast.cost).toMatchObject({ category: 'Marketing', subtotalInr: 1.73, totalInr: 2.04 });
 
       one.mockResolvedValueOnce(broadcastRowFixture({ status: 'draft', delivered_by_market: {} }));
       const draft = await call('get', `/broadcasts/${UUID}`);
@@ -797,7 +797,7 @@ describe('WACRM routes', { timeout: 60_000 }, () => {
 
       one.mockResolvedValueOnce(broadcastRowFixture({ test_to: '14155550199', delivered_by_market: { IN: 2 } }));
       const test = await call('get', `/broadcasts/${UUID}`);
-      expect(test.body.broadcast.cost.lines).toEqual([{ market: 'North America', messages: 2, rateUsd: 0.025, amountUsd: 0.05 }]);
+      expect(test.body.broadcast.cost.lines).toEqual([{ market: 'North America', messages: 2, rateInr: 1.8313, amountInr: 3.66 }]);
     });
 
     it('a sent broadcast is never deleted: its messages are the stores’ history (409)', async () => {

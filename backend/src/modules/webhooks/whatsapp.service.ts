@@ -2,6 +2,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { env } from '../../config/env';
 import { logger } from '../../config/logger';
 import { exec } from '../../db/pool';
+import { phoneMatches } from '../../domain/customer-data';
 import {
   applyMarketingReply,
   applyMarketingStatus,
@@ -144,8 +145,8 @@ async function applyOptOut(from: string): Promise<void> {
   if (!digits) return;
   const count = await exec(
     `update customer set sms_opt_out_at = now(), updated_at = now()
-      where phone = $1 and sms_opt_out_at is null`,
-    [`+${digits}`],
+      where phone = any($1::text[]) and sms_opt_out_at is null`,
+    [phoneMatches(`+${digits}`)],
   );
   logger.info({ optedOut: count }, 'WhatsApp STOP recorded');
 }

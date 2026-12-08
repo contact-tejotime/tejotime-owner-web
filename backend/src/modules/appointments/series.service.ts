@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { BOOKING_WINDOW_DAYS } from '../../config/constants';
 import { logger } from '../../config/logger';
 import { many, one, transaction } from '../../db/pool';
+import { phoneMatches, seal, sealPhone, unseal } from '../../domain/customer-data';
 import { AppError, Errors } from '../../domain/errors';
 import * as rec from '../../lib/recurrence';
 import { emitToOwners } from '../../realtime/emitters';
@@ -59,6 +60,7 @@ export interface SeriesRow {
   id: string;
   business_id: string;
   customer_id: string | null;
+  /** Both encrypted, as stored: copied into each visit as they are, decrypted only by the DTOs. */
   customer_name: string;
   customer_phone: string;
   staff_id: string | null;
@@ -145,9 +147,9 @@ async function loadSeriesServices(q: Query, seriesId: string, businessId: string
 export async function assertNoOpenSeries(q: Query, businessId: string, phone: string): Promise<void> {
   const [row] = await q(
     `select 1 from appointment_series
-      where business_id = $1 and customer_phone = $2 and status in ('active', 'paused')
+      where business_id = $1 and customer_phone = any($2::text[]) and status in ('active', 'paused')
       limit 1`,
-    [businessId, phone],
+    [businessId, phoneMatches(phone)],
   );
   if (row) {
     throw Errors.conflict(
@@ -384,8 +386,8 @@ export async function startSeriesForBooking(
     [
       b.id,
       input.customerId,
-      input.customerName,
-      input.customerPhone,
+      seal(input.customerName),
+      sealPhone(input.customerPhone),
       input.staffId,
       !!input.staffId,
       input.visitorType,
@@ -500,8 +502,8 @@ export function seriesDTO(s: any) {
   return {
     id: s.id,
     customerId: s.customer_id,
-    customerName: s.customer_name,
-    customerPhone: s.customer_phone,
+    customerName: unseal(s.customer_name as string),
+    customerPhone: unseal(s.customer_phone as string),
     staffId: s.staff_id,
     staffName: s.staff_name ?? null,
     // True when a stylist was chosen. With `staffId` null it means that stylist has gone.
@@ -528,8 +530,8 @@ function issueDTO(i: any) {
   return {
     id: i.id,
     seriesId: i.series_id,
-    customerName: i.customer_name,
-    customerPhone: i.customer_phone,
+    customerName: unseal(i.customer_name as string),
+    customerPhone: unseal(i.customer_phone as string),
     staffId: i.staff_id ?? null,
     staffName: i.staff_name ?? null,
     serviceName: i.service_name ?? null,
@@ -574,10 +576,14 @@ export async function listSeries(
   }
   const rows = await many(
     `${OWNER_SERIES_SELECT} where ${where.join(' and ')}
-      order by (s.status = 'active') desc, lower(s.customer_name), s.created_at`,
+      order by s.created_at`,
     params,
   );
-  return { data: rows.map(seriesDTO) };
+  // Active first, then by name — here rather than in SQL, because names are encrypted.
+  const rank = (s: { status: string }) => (s.status === 'active' ? 0 : 1);
+  const data = rows.map(seriesDTO);
+  data.sort((a, b) => rank(a) - rank(b) || a.customerName.toLowerCase().localeCompare(b.customerName.toLowerCase()));
+  return { data };
 }
 
 export async function getSeries(businessId: string, id: string, now: Date = new Date()) {

@@ -169,7 +169,7 @@ describe('WhatsApp webhook', { timeout: 30_000 }, () => {
       expect(runs[0][0]).toMatch(/^update customer set sms_opt_out_at = now\(\)/);
       // No business_id: the customer messaged TejoTime's one number, not a store's.
       expect(runs[0][0]).not.toMatch(/business_id/);
-      expect(runs[0][1]).toEqual(['+919824470182']);
+      expect(runs[0][1]).toEqual([['+919824470182']]);
     });
 
     it("also takes UNSUBSCRIBE and the marketing template's Stop promotions button", async () => {
@@ -180,7 +180,7 @@ describe('WhatsApp webhook', { timeout: 30_000 }, () => {
         ],
       });
       await post(body, sign(JSON.stringify(body)));
-      expect(customerRuns().map((r) => r[1])).toEqual([['+919824470182'], ['+919000000001']]);
+      expect(customerRuns().map((r) => r[1])).toEqual([[['+919824470182']], [['+919000000001']]]);
     });
 
     it('ignores any other message', async () => {

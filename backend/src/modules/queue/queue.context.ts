@@ -1,5 +1,6 @@
 import { many } from '../../db/pool';
 import { ColorToken } from '../../config/constants';
+import { unseal } from '../../domain/customer-data';
 import { EngineEntry, EngineService, EngineStaff } from '../../lib/queue-engine';
 import { QueueSource, QueueStatus } from '../../domain/enums';
 
@@ -63,7 +64,7 @@ export async function loadQueueContext(businessId: string): Promise<QueueContext
   }));
   const engineEntries: EngineEntry[] = entries.map((e) => ({
     id: e.id,
-    name: e.customer_name,
+    name: unseal(e.customer_name),
     service: e.service_name ?? '',
     status: e.status,
     staffId: e.staff_id,

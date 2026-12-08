@@ -6,20 +6,21 @@ import type { BroadcastCost } from '@wacrm/types';
 import { cn } from '@wacrm/lib/utils';
 
 /**
- * Meta's charge for a broadcast, in US dollars with GST (client, 2026-12-03; docs/wacrm.md §8,
- * "Cost"). The backend works it out (lib/whatsapp-cost.ts); this only shows it. Used on the Send
+ * Meta's charge for a broadcast, in rupees with GST (client, 2026-12-03, rupees since 2026-12-08;
+ * docs/wacrm.md §8, "Cost"). The backend works it out (lib/whatsapp-cost.ts); this only shows it. Used on the Send
  * step (an estimate for every message) and on a broadcast's page (its delivered messages).
  */
 
-/** US dollars. Under $1 keeps up to 4 decimals: one message is about a cent. */
-export function formatUsd(amount: number): string {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: 2,
-    maximumFractionDigits: amount !== 0 && Math.abs(amount) < 1 ? 4 : 2,
-  }).format(amount);
-}
+const inr = (amount: number, maximumFractionDigits: number) =>
+  new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 2, maximumFractionDigits }).format(
+    amount,
+  );
+
+/** Rupees and paise: "₹1.09". The server's amounts are already rounded to the paisa. */
+export const formatInr = (amount: number): string => inr(amount, 2);
+
+/** Meta's rate per message, with its part-paise: "₹0.8631". */
+const formatRate = (rate: number): string => inr(rate, 4);
 
 /** "2026-10-01" as "1 Oct 2026", read as a calendar date (no time zone shift). */
 function rateCardDate(iso: string): string {
@@ -51,7 +52,7 @@ export function CostBreakdown({ cost, loading, embedded, testMode, className }: 
         {loading ? (
           <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
         ) : cost ? (
-          <p className="text-base font-semibold tabular-nums text-foreground">{formatUsd(cost.totalUsd)}</p>
+          <p className="text-base font-semibold tabular-nums text-foreground">{formatInr(cost.totalInr)}</p>
         ) : (
           <p className="text-sm text-muted-foreground">—</p>
         )}
@@ -64,18 +65,18 @@ export function CostBreakdown({ cost, loading, embedded, testMode, className }: 
               {cost.lines.map((line) => (
                 <div key={line.market} className="flex justify-between gap-3">
                   <dt className="text-muted-foreground">
-                    {t('line', { market: line.market, count: line.messages, rate: formatUsd(line.rateUsd) })}
+                    {t('line', { market: line.market, count: line.messages, rate: formatRate(line.rateInr) })}
                   </dt>
-                  <dd className="tabular-nums text-foreground">{formatUsd(line.amountUsd)}</dd>
+                  <dd className="tabular-nums text-foreground">{formatInr(line.amountInr)}</dd>
                 </div>
               ))}
               <div className="flex justify-between gap-3">
                 <dt className="text-muted-foreground">{t('gst', { percent: cost.gstPercent })}</dt>
-                <dd className="tabular-nums text-foreground">{formatUsd(cost.gstUsd)}</dd>
+                <dd className="tabular-nums text-foreground">{formatInr(cost.gstInr)}</dd>
               </div>
               <div className="flex justify-between gap-3 border-t border-border pt-1 font-medium">
                 <dt className="text-foreground">{t('total')}</dt>
-                <dd className="tabular-nums text-foreground">{formatUsd(cost.totalUsd)}</dd>
+                <dd className="tabular-nums text-foreground">{formatInr(cost.totalInr)}</dd>
               </div>
             </dl>
           ) : (
