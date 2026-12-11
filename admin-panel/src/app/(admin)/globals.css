@@ -3119,17 +3119,6 @@ a.btn-ghost {
   color: var(--text-strong);
   background: var(--gray-100);
 }
-.mc-code-block {
-  display: block;
-  margin-top: 8px;
-  padding: 8px 10px;
-  background: #fff;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  font-size: 12px;
-  word-break: break-all;
-  user-select: all;
-}
 .mc-pre {
   margin: 6px 0 0;
   padding: 8px 10px;
@@ -3391,123 +3380,6 @@ a.btn-ghost {
   margin-top: 2px;
 }
 
-/* Mailbox tracking options (MailboxTracking): an option box holds its radio and, once chosen, its controls */
-.mc-track-option {
-  flex-direction: column;
-  align-items: stretch;
-  gap: 10px;
-  cursor: default;
-}
-.mc-track-head {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  margin: 0;
-  color: var(--text-body);
-  font-size: 14px;
-  font-weight: 400;
-  cursor: pointer;
-}
-.mc-track-head input {
-  width: auto;
-  margin-top: 3px;
-}
-.mc-track-head .hint {
-  display: block;
-  margin-top: 2px;
-}
-.mc-track-body {
-  display: grid;
-  gap: 8px;
-  padding-left: 26px;
-}
-.mc-track-body .hint {
-  margin: 0;
-}
-.mc-track-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-.mc-track-row input {
-  flex: 1 1 240px;
-  width: auto;
-  min-width: 0;
-  background: #fff;
-}
-.mc-track-status {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  font-size: 13px;
-  overflow-wrap: anywhere;
-}
-.mc-track-status:empty {
-  display: none;
-}
-.mc-track-info summary {
-  color: var(--text-muted);
-  font-size: 13px;
-  cursor: pointer;
-}
-.mc-track-info p {
-  margin: 6px 0 0;
-  color: var(--text-body);
-  font-size: 13px;
-}
-.mc-track-legacy {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.mc-reuse {
-  margin-bottom: 10px;
-}
-.mc-reuse-panel {
-  display: grid;
-  gap: 8px;
-  margin-top: 8px;
-}
-.mc-reuse-list {
-  display: grid;
-  gap: 6px;
-  max-height: 260px;
-  margin: 0;
-  padding: 0;
-  overflow-y: auto;
-  list-style: none;
-}
-.mc-reuse-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 10px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-}
-.mc-reuse-what {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-.mc-reuse-what b,
-.mc-reuse-what span {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.mc-reuse-what b {
-  color: var(--text-strong);
-  font-size: 13.5px;
-}
-.mc-reuse-what span {
-  color: var(--text-muted);
-}
-
 /* Modal (McModal): .confirm-overlay + .confirm-card with a header, a scrolling body and a footer */
 .confirm-card.mc-modal {
   display: flex;
@@ -3546,9 +3418,6 @@ a.btn-ghost {
   padding: 12px 20px 16px;
   border-top: 1px solid var(--border-subtle);
   flex-wrap: wrap;
-}
-.mc-foot-left {
-  margin-right: auto;
 }
 
 /* Diagnose report */
