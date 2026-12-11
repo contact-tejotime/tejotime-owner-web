@@ -98,6 +98,19 @@ Once Hostinger serves all four domains, disconnect the GitHub repo from the Rail
 turn their auto-deploy off) so merges stop deploying there as well. The `railway.toml` files are
 then unused; they are left in place until Railway is shut down.
 
+## One-off scripts
+
+Open the API app's **Terminal** in Coolify. It has that environment's variables, so a script run
+there acts on that environment's database and bucket. `/app` is `backend/` itself: there is no
+`cd backend`.
+
+The API image holds only `dist/`, `db/`, `src/` and the scripts the backend `Dockerfile` copies one
+by one. Today that is `scripts/wacrm-template-image.ts` with `scripts/assets/`
+([wacrm.md](wacrm.md), "A template's own header image"). Any other script answers
+`ERR_MODULE_NOT_FOUND` there: add a `COPY` line for it and deploy first. The smoke scripts are left
+out on purpose. They are written for throwaway databases, and in the container they would find the
+environment's real `DATABASE_URL`.
+
 ## When a deploy fails
 
 - **CI job red** — nothing was deployed; fix and push again.

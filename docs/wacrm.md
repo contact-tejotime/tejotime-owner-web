@@ -819,9 +819,15 @@ until then.
     WhatsApp Manager and synced has none: the sample image Meta keeps for its review can't be sent
     with a message.
   - **Giving a synced template one:** run
-    `cd backend && npx tsx scripts/wacrm-template-image.ts <template> … [--file <jpg|png>] --apply`
+    `npx tsx scripts/wacrm-template-image.ts <template> … [--file <jpg|png>] --apply`
     (without `--apply` it only shows the plan). It stores the file and points the templates at it.
     Nothing goes to Meta, and the templates are not resubmitted. A sync keeps the key.
+    - **Where to run it:** on Coolify, in the API container's terminal, which has that environment's
+      `DATABASE_URL` and bucket. There `/app` is `backend/` itself, so there is no `cd backend`. From
+      a checkout, run it in `backend/` with a `.env` for the environment it should change.
+    - **In the image since 2026-12-11:** the backend `Dockerfile` copies this script and
+      `scripts/assets`. Before that, production answered `ERR_MODULE_NOT_FOUND`, because the image had
+      no `scripts/` at all. The smoke scripts are still left out, on purpose.
   - **Done on preprod 2026-12-11:** `tejotime_intro` and `tejotime_intro_v2` got the "What is
     TejoTime?" poster (`backend/scripts/assets/tejotime-intro-header.jpg`, 1080 × 1920 JPEG, the
     script's default file). **Production needs the same command once**, after its templates are

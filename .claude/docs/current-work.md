@@ -9,7 +9,49 @@ the system as designed, this one describes where it actually is.
 
 ## 1. What is in flight
 
-### MailCRM: AI, email verification and notification emails off the panel (2026-12-11, uncommitted on `paypal`)
+### Unit tests without stray 404s; the restore message says who can (2026-12-11, on `paypal`)
+
+- **What (owner, 2026-12-11):** "fix it", for two loose ends:
+  - the API-key form's Backups text (the entry below);
+  - the flaky collision in the backend unit tests ("Flaky unit runs", two entries below).
+- **The restore message** (backend `backup.routes.ts`, `api-keys.ts`):
+  - On the four restore paths (staging a stored copy, and the three restore steps) an API key gets
+    403 `FORBIDDEN` "Only the owner, signed in, can restore a backup; an API key cannot do it".
+  - It used to say "Restoring a backup is done from the panel". The panel has had no restore screen
+    since the Settings entry two below.
+  - The key form's Backups area followed. Its write line is now "Change backup settings, run a
+    backup, delete copies (not restore: only the owner, signed in, can restore)". It said
+    "restoring needs the panel".
+  - Nothing else changes: the same paths are closed to keys, and the owner's own sign-in restores.
+- **The stray 404s:**
+  - **Cause (macOS):** supertest listens on all interfaces, at a port the OS picks. The OS can hand
+    it a port another test file's `127.0.0.1` stand-in holds, and the stand-in then answers.
+  - **Fix:** `backend/tests/setup/loopback-servers.ts`, a setup file in `vitest.config.mts`.
+    - Every server a test starts without a host listens on `127.0.0.1`. There the OS never hands
+      out a port another `127.0.0.1` listener holds.
+    - It wraps Node's `net.Server#_listen2`, a bind that happens at once, so supertest still reads
+      its port straight after `listen`.
+    - It fails the run if a later Node drops `_listen2`.
+  - **Regression test:** `backend/tests/unit/test-servers.test.ts`, 3 tests.
+- **Tests (run 2026-12-11):**
+  - **`test-servers.test.ts`:** without the setup file, 2 of 3 fail (the listen binds `::`, and no
+    `EADDRINUSE` comes). With it, 3/3 pass.
+  - **Under load:** a helper process held 1,000 ports on `127.0.0.1` and kept listening on more.
+    - With the setup file, 3 full runs passed 1384/1384.
+    - Without it, 3 runs alternated with those each had 3 or 4 stray answers: 11 in all, in 10 files.
+      The regression test's two designed failures are not counted.
+  - **`mailcrm-api.test.ts`:** it checks the 403's message on all four paths. It failed on the old
+    message, and the file passes 13/13.
+  - **E2E:** `smoke-mailcrm-ops.mjs` now checks the same four paths for the exact message. It used to
+    check for "panel".
+    - On a throwaway Docker Postgres it passed 72/72.
+    - Against the code just before (`f6e1b73`, same database and settings): 68 passed, 4 failed, the
+      four restore checks.
+  - **Whole suite:** 89 files, 1384 tests, both with `backend/.env` and without one (as in CI).
+  - **Other checks:** `tsc` shows only the 4 known errors. ESLint on the changed files is clean; it
+    ignores `scripts/`.
+
+### MailCRM: AI, email verification and notification emails off the panel (2026-12-11, on `paypal`)
 
 - **What (owner, later on 2026-12-11):** with screenshots of Settings → Features and Notifications →
   Preferences, "remove AI feature, Email verification, Email notifications".
@@ -66,11 +108,11 @@ the system as designed, this one describes where it actually is.
     - **E2E:** `smoke-mailcrm-campaigns.mjs` gained the check (Verify all while off → 409 naming the
       route): 202/202, on its own throwaway database and API.
   - **Not run:** the n8n tests. The node is unchanged, and none of its tests reads this message.
-- **Not changed, worth knowing:** the API-key form's Backups row still says "restoring needs the
-  panel". That hasn't been true since the backup screen went (the entry below). It is backend text,
-  in `api-keys.ts`.
+- **The API-key form's Backups row** said "restoring needs the panel". That stopped being true when
+  the backup screen went (the entry below). It is backend text, in `api-keys.ts`, and was fixed the
+  same day (the entry above).
 
-### MailCRM Settings: five sections off the screen; the verification key from env (2026-12-11, uncommitted on `paypal`)
+### MailCRM Settings: five sections off the screen; the verification key from env (2026-12-11, on `paypal`)
 
 - **What (owner, 2026-12-11):** "remove unused Webhooks, MCP, Dev, Backups, encryption, Known IPs;
   enable verification".
@@ -145,7 +187,7 @@ the system as designed, this one describes where it actually is.
   - **Admin panel:** `tsc`, eslint on MailCRM and `npm run build` pass. The build passed again
     after the CSS cleanup, and `npm run check:wacrm` passes.
   - **Not covered:** no browser test of the Settings screens.
-- **Flaky unit runs (not from this change, not fixed):**
+- **Flaky unit runs (not from this change; fixed the same day, see the first entry):**
   - **What:** 1 of 3 full runs, and 4 of 6 runs of the 14 MailCRM files alone, had a supertest
     request answered 404 on a random route (`login-rate-limit`, `mailcrm-routes`, `mailcrm-api`).
     Every file passes alone.
@@ -155,7 +197,8 @@ the system as designed, this one describes where it actually is.
     - Once the port counter wraps, an all-interfaces listen is handed a port a loopback stand-in
       already holds. It got all 200 such ports in one test run.
     - The loopback socket then answers requests to `127.0.0.1:<port>`.
-  - **Fix (not done):** every test server listens on `127.0.0.1` explicitly.
+  - **Fix (done 2026-12-11, the first entry):** every server a test starts listens on `127.0.0.1`
+    (`backend/tests/setup/loopback-servers.ts`).
 - **CSS:** what only the removed screens used is gone from `admin-panel/src/app/(admin)/globals.css`.
   - That is 36 rules, plus two selectors (`.mc-webhook form > …`) taken out of a rule still in
     use.
@@ -164,7 +207,7 @@ the system as designed, this one describes where it actually is.
   - Each class was checked for no use anywhere in `admin-panel/src`, including class names built
     at runtime.
 
-### MailCRM: the Unibox is called Inbox (2026-12-11, uncommitted on `paypal`)
+### MailCRM: the Unibox is called Inbox (2026-12-11, on `paypal`)
 
 - **What (owner, 2026-12-11):** everything a person reads says "Inbox":
   - the tab and the page, now at `/mailcrm/inbox` (moved from `mailcrm/unibox/`). `next.config.ts`
@@ -183,7 +226,7 @@ the system as designed, this one describes where it actually is.
   - n8n: `npm test`;
   - a browser check against a throwaway API: 34/34 (docs/mailcrm.md §11).
 
-### MailCRM: mail scanners' opens and clicks are not counted (2026-12-11, uncommitted on `paypal`)
+### MailCRM: mail scanners' opens and clicks are not counted (2026-12-11, on `paypal`)
 
 - **Why (owner's live test):** a "Link clicked" notification arrived for a link nobody clicked.
   - It was Zoho, MailCRM's own mail provider: it follows every link in a message that lands in the
@@ -210,7 +253,7 @@ the system as designed, this one describes where it actually is.
     5 failed; with the fix, 29/29.
   - The whole backend suite: 88 files, 1380 tests passed.
 
-### MailCRM: Start button; tracking links on the app address only (2026-12-11, uncommitted on `paypal`)
+### MailCRM: Start button; tracking links on the app address only (2026-12-11, on `paypal`)
 
 - **Start (owner, 2026-12-11):** adding leads used to queue and send them at once.
   - The panel now creates a campaign paused, shown as "Not started" (`paused && emailsSent === 0`).
@@ -236,7 +279,7 @@ the system as designed, this one describes where it actually is.
 - **Tried for real once:** a Gmail open, click and reply through a public tunnel to a local API
   (docs/mailcrm.md §14).
 
-### MailCRM: AI provider from env, no "Email sent" notifications (2026-12-11, uncommitted on `paypal`)
+### MailCRM: AI provider from env, no "Email sent" notifications (2026-12-11, on `paypal`)
 
 - **What (owner, 2026-12-11):**
   - Settings → Features → AI takes its provider from the env already in use: Groq, with
@@ -264,7 +307,7 @@ the system as designed, this one describes where it actually is.
 - **Not done:** no real Groq call was made (the smoke ran with the key blank on purpose). "Email
   sent" notifications already in the database were left alone.
 
-### WACRM Campaigns: a date and time for each batch (2026-12-11, uncommitted on `paypal`)
+### WACRM Campaigns: a date and time for each batch (2026-12-11, on `paypal`)
 
 - **What (client, 2026-12-11):** the Batches step lists every batch (its number, store count and, under
   Show stores, exactly which stores), and each batch gets its own date and time, editable after creation
@@ -309,7 +352,7 @@ the system as designed, this one describes where it actually is.
   file. The one campaign there had the old auto-send off, so the backfill gave it no times: its
   Batches 2–3 are by hand until a time is set. Production was not touched (it needs 0053–0059).
 
-### WACRM Campaigns: one template to many stores, a batch at a time (2026-12-11, uncommitted on `paypal`)
+### WACRM Campaigns: one template to many stores, a batch at a time (2026-12-11, on `paypal`)
 
 - **What (client, 2026-12-11):**
   - A new **Campaigns** item right under Broadcasts in WACRM, which leaves Broadcasts unchanged.
@@ -362,7 +405,7 @@ the system as designed, this one describes where it actually is.
 - **Left as is:** the History badge's tooltip still reads "A WACRM broadcast" for a campaign send. Its
   text is in `admin-panel/src/i18n/en.json`, which was being edited for MailCRM at the same time.
 
-### Customer names and phones are encrypted (2026-12-08, uncommitted on `paypal`)
+### Customer names and phones are encrypted (2026-12-08, on `paypal`)
 
 - **What (client, 2026-12-08):** after a store worried about leaks, names and phones are encrypted in all five
   tables that hold them, and the admin panel and its API show neither. Write-ups:
@@ -381,7 +424,7 @@ the system as designed, this one describes where it actually is.
   - **Not run:** the admin panel in a browser, and `next build`.
 - **Left alone:** the server logs still show customers' numbers (docs/customer-data-encryption.md, "Known gaps").
 
-### Admin panel: the Customer tabs are gone (2026-12-08, uncommitted on `paypal`)
+### Admin panel: the Customer tabs are gone (2026-12-08, on `paypal`)
 
 - **What (client, 2026-12-08):** remove the customer lists from the admin panel, after a store worried its
   customers' data could leak. Write-up, and what an admin can still see: docs/admin-customer-data.md.
@@ -395,7 +438,7 @@ the system as designed, this one describes where it actually is.
   - **Not run:** `next build`. No automated test: the admin panel has no test runner.
 - **To ship:** deploy the admin panel.
 
-### WACRM broadcasts: cost in rupees, preview follows the theme (2026-12-08, uncommitted on `paypal`)
+### WACRM broadcasts: cost in rupees, preview follows the theme (2026-12-08, on `paypal`)
 
 - **What (client, 2026-12-08):** show Meta's charges in rupees, and stop the wizard's message preview
   being dark in light mode. Write-up: docs/wacrm.md §8 "Cost" and §11.1.
@@ -417,7 +460,7 @@ the system as designed, this one describes where it actually is.
     India must move their WhatsApp accounts to INR billing, or Meta stops delivering from 2027-01-01.
   - **On 2027-01-01:** raise the North America rates (docs/wacrm.md §8).
 
-### WACRM auto-reply goes right away, with a gap instead of 24 hours (2026-12-04, uncommitted on `paypal`)
+### WACRM auto-reply goes right away, with a gap instead of 24 hours (2026-12-04, on `paypal`)
 
 - **What (client, 2026-12-04):** replace the 24-hour limit with this scenario, at 5 minutes: chat till
   4:40, then 4:45 → auto-reply at once, 4:46 → none, 4:50 → auto-reply at once.
@@ -451,7 +494,7 @@ the system as designed, this one describes where it actually is.
   - Not clicked through in a browser or on a real WhatsApp number.
 - **To ship:** deploy the backend and the admin panel. No migration.
 
-### Login limit counts wrong passwords only (2026-12-04, uncommitted on `paypal`)
+### Login limit counts wrong passwords only (2026-12-04, on `paypal`)
 
 - **What (client, 2026-12-04):** the admin panel's sign-in said "Too many requests". The client's
   rule: "only apply on wrong password, 10 attempts per 5 minutes per key". Write-up:
@@ -477,7 +520,7 @@ the system as designed, this one describes where it actually is.
 - **To ship:** deploy the backend. No migration is needed. Restarting the API also clears any 429
   already showing.
 
-### WACRM wears the admin panel's colours (2026-12-04, uncommitted on `paypal`)
+### WACRM wears the admin panel's colours (2026-12-04, on `paypal`)
 
 - **What (client, 2026-12-04):** "match the theme with our admin-panel". WACRM had the CRM's violet
   accent, grey surfaces and a purple "WACRM" chat icon. Now its light mode is the admin panel's slate
@@ -576,7 +619,7 @@ the system as designed, this one describes where it actually is.
   - **It runs on:** TejoTime's backend, Postgres, stores and the one WhatsApp webhook. There is no
     Supabase.
   - **Screens:** full screen, with its own sidebar and dark theme.
-- **Phase 1 (uncommitted on `paypal`):**
+- **Phase 1 (on `paypal`):**
   - **Dashboard, Inbox, Notifications, Pipelines.**
   - **Contacts:** the stores, read-only. Name = the super owner, Company = the store, Phone = its
     WhatsApp number. No demo stores.
