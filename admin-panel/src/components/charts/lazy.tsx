@@ -16,3 +16,4 @@ export const CountBarChart = dynamic(() => import("./CountBarChart"), { ssr: fal
 export const RevenueTrendChart = dynamic(() => import("./RevenueTrendChart"), { ssr: false, loading: fallback });
 export const VisitsBarChart = dynamic(() => import("./VisitsBarChart"), { ssr: false, loading: fallback });
 export const SourcePie = dynamic(() => import("./SourcePie"), { ssr: false, loading: fallback });
+export const McActivityChart = dynamic(() => import("./McActivityChart"), { ssr: false, loading: fallback });

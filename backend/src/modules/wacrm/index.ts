@@ -12,6 +12,7 @@ import './inbox.routes';
 import './events.routes';
 import './pipelines.routes';
 import './broadcasts.routes';
+import './campaigns.routes';
 import './dashboard.routes';
 
 export { wacrmRouter };

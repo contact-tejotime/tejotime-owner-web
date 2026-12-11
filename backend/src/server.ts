@@ -5,6 +5,7 @@ import { logger } from './config/logger';
 import { initRealtime } from './realtime/io';
 import { startScheduler } from './jobs/scheduler';
 import { startMarketingWorker, stopMarketingWorker } from './modules/whatsapp-marketing/marketing-worker';
+import { startMailcrm, stopMailcrm } from './modules/mailcrm';
 import { customerDataKeyFits } from './observability/customer-data-key';
 
 const app = createApp();
@@ -22,6 +23,8 @@ customerDataKeyFits().then((fits) => {
   // WhatsApp Messaging's background sender (docs/whatsapp-marketing.md): in-process like the cron
   // jobs, so it relies on the single replica too.
   startMarketingWorker();
+  // MailCRM's job runner, sender and mailbox sync (docs/mailcrm.md), same single-replica rule.
+  void startMailcrm();
 
   httpServer.listen(env.PORT, () => {
     logger.info(`TejoTime API listening on :${env.PORT} (${env.NODE_ENV})`);
@@ -32,6 +35,7 @@ function shutdown(signal: string) {
   logger.info(`${signal} received — shutting down`);
   // No new send starts; one already on its way finishes or is failed as "interrupted" on restart.
   stopMarketingWorker();
+  void stopMailcrm();
   httpServer.close(() => process.exit(0));
   setTimeout(() => process.exit(1), 10_000).unref();
 }

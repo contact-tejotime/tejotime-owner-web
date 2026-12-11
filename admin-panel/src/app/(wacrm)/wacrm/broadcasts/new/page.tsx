@@ -33,11 +33,12 @@ export default function NewBroadcastPage() {
 
   const [currentStep, setCurrentStep] = useState(0);
   const [template, setTemplate] = useState<MessageTemplate | null>(null);
-  // Contacts are stores, so there is no CSV audience.
+  // Contacts are stores, so there is no CSV audience; numbers that are not stores are typed in.
   const [audience, setAudience] = useState<AudienceConfig>({ type: 'all' });
   const [variables, setVariables] = useState<
-    Record<string, { type: 'static' | 'field'; value: string }>
+    Record<string, { type: 'static' | 'field'; value: string; fallback?: string }>
   >({});
+  const hasTypedNumbers = (audience.typedNumbers?.length ?? 0) > 0;
   const [headerMediaUrl, setHeaderMediaUrl] = useState('');
   const [name, setName] = useState('');
 
@@ -50,7 +51,10 @@ export default function NewBroadcastPage() {
         name: name.trim(),
         template_id: template!.id,
         audience,
-        variables,
+        // A fallback only matters to typed numbers: without them it is not sent at all.
+        variables: hasTypedNumbers
+          ? variables
+          : Object.fromEntries(Object.entries(variables).map(([k, { type, value }]) => [k, { type, value }])),
         headerMediaUrl: headerMediaUrl.trim() || null,
         requestId,
       },
@@ -174,6 +178,7 @@ export default function NewBroadcastPage() {
           {currentStep === 2 && template && (
             <Step3Personalize
               template={template}
+              hasTypedNumbers={hasTypedNumbers}
               variables={variables}
               onUpdate={setVariables}
               headerMediaUrl={headerMediaUrl}

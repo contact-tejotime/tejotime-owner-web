@@ -2,8 +2,8 @@
 
 Express 4, TypeScript. Versioned prefix **`/api/v1`** (`config/constants.ts` `API_PREFIX`).
 107 endpoints across 16 routers, as last counted. Since then WACRM, the admin panel's WhatsApp CRM
-(2026-12-02), adds 72 more under `/admin/wacrm`, listed in
-[docs/wacrm.md](../../docs/wacrm.md) §12.
+(2026-12-02), adds 72 more under `/admin/wacrm`, and its Campaigns (2026-12-11) another 16, all listed
+in [docs/wacrm.md](../../docs/wacrm.md) §12.
 
 Unversioned and outside auth: `GET /healthz`, `GET /readyz`, `GET /media/*`.
 
@@ -424,6 +424,10 @@ everywhere.
 - **WACRM broadcasts in WhatsApp Messaging** (0048):
   - `GET /batches` also lists WACRM broadcasts: rows carry `source` (`messaging` | `wacrm`) and
     `name`, and drafts and scheduled broadcasts are left out.
+  - Since 0058 it lists WACRM campaign sends too: `source` `wacrm_campaign`, `name`
+    "<campaign> · Batch N", and `campaignId`. `POST /batches/:id/cancel` refuses one with 409
+    `CAMPAIGN_SEND`; it is paused or cancelled from the campaign
+    ([docs/wacrm.md](../../docs/wacrm.md) §8a).
   - The Failed endpoints (`/failed`, `/failed/count`, `/failed/retry`) see `source='messaging'` only.
     A WACRM failure is retried from WACRM, which can render its own templates.
 
@@ -435,7 +439,10 @@ in the admin panel.
   `/presence`), dashboard, contacts (**the stores, read-only**; a demo store is 404), tags / custom
   fields / notes / quick replies, inbox (`/conversations…`, `/send`, `/react`, `/notifications`),
   media (`/uploads/sign`, `/media/*`, `/media/meta/:mediaId`), pipelines / stages / deals,
-  broadcasts, and Meta templates.
+  broadcasts, Meta templates, and **campaigns** (`/campaigns…`, 2026-12-11, §8a there: batches of N
+  sent one at a time within `WHATSAPP_DAILY_CAP`, each at its own date and time or by hand, set on
+  create (`schedule`) and edited with `PATCH /campaigns/:id/schedule` (0059), plus pause, resume,
+  cancel and retry; `PATCH /campaigns/:id` takes the name only).
 - **Responses use the CRM's snake_case row shapes.** This is the one exception to the API's
   camelCase DTOs, so the ported screens run unchanged.
 - **Errors** are the normal envelope. The admin panel's BFF reshapes them into the CRM's
@@ -444,7 +451,10 @@ in the admin panel.
   - 409 `TEMPLATE_PROTECTED` (a template TejoTime itself sends);
   - 409 `BROADCAST_SENT` (a sent broadcast is never deleted);
   - 409 `AUDIENCE_TOO_LARGE` (over 5,000 stores);
-  - 409 `STAGE_HAS_DEALS`.
+  - 409 `STAGE_HAS_DEALS`;
+  - Campaigns: 409 `NOT_NEXT_BATCH` (batches go in order), `DAILY_LIMIT` (`details`: `remaining`,
+    `needed`, `cap`), `NO_NEXT_BATCH`, `NOTHING_TO_SEND`, `NOTHING_TO_RETRY`, `CAMPAIGN_PAUSED`,
+    `CAMPAIGN_CANCELLED`, `CAMPAIGN_NOT_PAUSED`.
 
 The admin router **re-checks the `admins` row on every request**, so a demotion or deactivation
 bites immediately rather than at token expiry.

@@ -15,15 +15,15 @@ const BACKEND = process.env.BACKEND_API_BASE_URL ?? "http://localhost:8080/api/v
 
 /**
  * Platform-owner-only PAGES answered with a real 403 for anyone else: WhatsApp Messaging
- * (docs/whatsapp-marketing.md, which asks for exactly that) and WACRM (docs/wacrm.md, whose root
- * layout repeats the check).
+ * (docs/whatsapp-marketing.md, which asks for exactly that), WACRM (docs/wacrm.md, whose root
+ * layout repeats the check) and MailCRM (docs/mailcrm.md, whose layout repeats it too).
  *
  * The pages also call notFound() for a non-owner, but `(protected)/loading.tsx` streams the shell
  * first, so by then the status is already sent: that arrives as a 200 "not found" page (as
  * Team/Billing still do). Only the proxy runs before anything streams. The data was never at risk
  * either way — every /admin/whatsapp endpoint 403s an employee — this is the page's status code.
  */
-const OWNER_ONLY_PAGES = ["/whatsapp", "/wacrm"];
+const OWNER_ONLY_PAGES = ["/whatsapp", "/wacrm", "/mailcrm"];
 
 const FORBIDDEN_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>No access</title></head><body style="font-family:system-ui,sans-serif;max-width:480px;margin:80px auto;padding:0 20px;color:#0f172a"><h1 style="font-size:22px">You don't have access to this page</h1><p style="color:#64748b">Only the platform owner can use this page.</p><p><a href="/dashboard" style="color:#2563eb">Go to the dashboard</a></p></body></html>`;
 

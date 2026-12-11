@@ -45,6 +45,8 @@ export function Step4ScheduleSend({
   const [showConfirm, setShowConfirm] = useState(false);
   const [cost, setCost] = useState<BroadcastCost | null>(null);
   const [estimatedReach, setEstimatedReach] = useState<number>(0);
+  // Of the reach, the typed numbers that are not stores (each typed store counts as a store).
+  const [typedReach, setTypedReach] = useState<number>(0);
   const [loadingReach, setLoadingReach] = useState(true);
 
   useEffect(() => {
@@ -55,9 +57,11 @@ export function Step4ScheduleSend({
         // and what Meta would charge for them at this template's category (client, 2026-12-03).
         const estimate = await estimateBroadcast(audience, template.id);
         setEstimatedReach(estimate.count);
+        setTypedReach((estimate.typed ?? []).filter((v) => v.status === 'ok').length);
         setCost(estimate.cost);
       } catch {
         setEstimatedReach(0);
+        setTypedReach(0);
         setCost(null);
       } finally {
         setLoadingReach(false);
@@ -69,9 +73,18 @@ export function Step4ScheduleSend({
 
   // Stores ticked one by one in the Audience step's list are a pick, not "All contacts". The
   // wizard has no other audience (client, 2026-12-03: no tags or custom fields).
-  const audienceLabel = audience.contactIds
+  const typedCount = audience.typedNumbers?.length ?? 0;
+  const storesLabel = audience.contactIds
     ? t('scheduleSend.audienceSelected', { count: audience.contactIds.length })
     : t('scheduleSend.audienceAll');
+  const typedLabel = t('scheduleSend.audienceTyped', { count: typedCount });
+  // Typed numbers (2026-12-10) with no store ticked are the whole audience.
+  const audienceLabel =
+    typedCount === 0
+      ? storesLabel
+      : audience.contactIds?.length === 0
+        ? typedLabel
+        : t('scheduleSend.audienceStoresAndTyped', { stores: storesLabel, typed: typedLabel });
 
   return (
     <div className="space-y-6">
@@ -188,6 +201,11 @@ export function Step4ScheduleSend({
                     <span className="font-medium text-popover-foreground">{chunks}</span>
                   ),
                 })}
+                {typedCount > 0 && (
+                  <span className="mt-2 block">
+                    {t('scheduleSend.confirmSplit', { stores: estimatedReach - typedReach, typed: typedReach })}
+                  </span>
+                )}
                 {cost && cost.lines.length > 0 && (
                   <span className="mt-2 block">{tCost('confirmLine', { total: formatInr(cost.totalInr) })}</span>
                 )}

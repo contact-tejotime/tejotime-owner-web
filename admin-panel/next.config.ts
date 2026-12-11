@@ -20,6 +20,12 @@ const nextConfig: NextConfig = {
     // own Tailwind CSS) — so an unmatched URL has no layout to render in: app/global-not-found.tsx.
     globalNotFound: true,
   },
+  // MailCRM's Inbox lived at /mailcrm/unibox (Quickly's name) until the owner renamed it on 2026-12-11
+  // (docs/mailcrm.md §1). Old bookmarks and links land on the new page; the query (?thread=) is kept.
+  // Not permanent, so a browser doesn't remember it if the name ever changes again.
+  async redirects() {
+    return [{ source: "/mailcrm/unibox", destination: "/mailcrm/inbox", permanent: false }];
+  },
 };
 
 export default nextConfig;

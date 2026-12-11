@@ -77,11 +77,17 @@ export async function applyMarketingStatus(s: WaStatusLike): Promise<number> {
         where wamid = $1 and status <> 'replied'`,
       [s.id, when, code, message],
     );
-    // Meta telling us the store turned our marketing off is a Stop in all but name.
+    // Meta telling us the store turned our marketing off is a Stop in all but name. The same for
+    // a number typed into a WACRM broadcast (a prospect).
     if (MARKETING_STOPPED_CODES.has(code)) {
       await exec(
         `update business set whatsapp_opted_out = true
           where id = (select business_id from whatsapp_message where wamid = $1) and not whatsapp_opted_out`,
+        [s.id],
+      );
+      await exec(
+        `update wacrm_prospect set opted_out = true
+          where id = (select prospect_id from whatsapp_message where wamid = $1) and not opted_out`,
         [s.id],
       );
     }
@@ -149,12 +155,19 @@ export function replyParts(m: WaMessageLike): { text: string | null; payload: st
  * none. Typed text with no context is matched to the latest marketing message to that number in
  * the last 30 days.
  */
-async function repliedMessage(contextId: string | undefined, from: string): Promise<{ id: string; business_id: string } | null> {
+/** A message of ours: to a store, or to a typed number (a prospect). Exactly one id is set. */
+interface RepliedRow {
+  id: string;
+  business_id: string | null;
+  prospect_id: string | null;
+}
+
+async function repliedMessage(contextId: string | undefined, from: string): Promise<RepliedRow | null> {
   if (contextId) {
-    return one<{ id: string; business_id: string }>('select id, business_id from whatsapp_message where wamid = $1', [contextId]);
+    return one<RepliedRow>('select id, business_id, prospect_id from whatsapp_message where wamid = $1', [contextId]);
   }
-  return one<{ id: string; business_id: string }>(
-    `select id, business_id from whatsapp_message
+  return one<RepliedRow>(
+    `select id, business_id, prospect_id from whatsapp_message
       where phone = $1 and wamid is not null and status in ('sent', 'delivered', 'read', 'replied')
         and coalesce(sent_at, created_at) >= now() - interval '30 days'
       order by created_at desc
@@ -178,6 +191,7 @@ export async function applyMarketingReply(m: WaMessageLike): Promise<void> {
         where not whatsapp_opted_out and coalesce(nullif(whatsapp_phone, ''), phone_full) = $1`,
       [from],
     );
+    await exec('update wacrm_prospect set opted_out = true where not opted_out and phone = $1', [from]);
   }
 
   const row = await repliedMessage(m.context?.id, from);
@@ -197,7 +211,16 @@ export async function applyMarketingReply(m: WaMessageLike): Promise<void> {
       where id = $1`,
     [row.id, at(m.timestamp), said],
   );
-  if (intent === 'interested') {
+  if (row.prospect_id) {
+    // A typed number: what it said is kept on the message (the broadcast's recipient list) and
+    // on its prospect, so a Stop holds for later broadcasts. Its replies are not an inbox chat.
+    if (intent === 'interested') {
+      await exec('update wacrm_prospect set interested = true where id = $1', [row.prospect_id]);
+    } else if (intent === 'stop') {
+      // In test mode the reply comes from the test number, not the prospect's: opt out the one messaged.
+      await exec('update wacrm_prospect set opted_out = true where id = $1 and not opted_out', [row.prospect_id]);
+    }
+  } else if (intent === 'interested') {
     await exec('update business set whatsapp_interested = true where id = $1', [row.business_id]);
   } else if (intent === 'stop') {
     // The store the message went to, even if its number has since changed.

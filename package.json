@@ -22,6 +22,7 @@
     "test:open-intent": "cd backend && npx tsx ../frontend/src/components/microsite/__tests__/open-intent-check.ts",
     "test:wacrm-events": "cd backend && npx tsx ../admin-panel/src/wacrm/realtime/__tests__/dedupe-check.ts",
     "test:wacrm-dates": "cd backend && npx tsx ../admin-panel/src/wacrm/lib/__tests__/date-only-check.ts",
+    "test:wacrm-campaigns": "cd backend && npx tsx ../admin-panel/src/wacrm/lib/__tests__/campaign-batches-check.ts",
     "test:family": "cd backend && npx tsx ../frontend/src/lib/__tests__/store-family-check.ts",
     "test:import-diff": "cd backend && npx tsx ../admin-panel/src/lib/__tests__/import-diff-check.ts",
     "test:draft": "cd backend && npx tsx --tsconfig ../admin-panel/tsconfig.json ../admin-panel/src/lib/__tests__/draft-check.ts",

@@ -27,7 +27,7 @@
 // (the live preprod DB). The admin login defaults to the demo admin `npm run migrate` gives a throwaway
 // database (919399385943 / admin456): SMOKE_ADMIN_MOBILE, SMOKE_ADMIN_PASSWORD.
 //
-// It spends 3 admin logins and 8 of the admin's 30 broadcast sends an hour (whatsappBatchCreate),
+// It spends 3 admin logins and 10 of the admin's 30 broadcast sends an hour (whatsappBatchCreate),
 // creates 2 admins and 11 stores of its own (in a city unique to the run, so it is re-runnable) and
 // leaves them behind. It makes no public writes. It leaves the auto-reply switched off, with no wait
 // and the default 5-minute gap. It takes a few minutes: the auto-reply's section runs on the real clock.
@@ -53,6 +53,9 @@
 //     funnel from webhook statuses; draft → send, and a sent broadcast refusing delete;
 //   - the wizard's store tick list: every store of the audience with why it can't be messaged; only the
 //     ticked stores counted and sent to; nothing ticked is nobody (EMPTY_AUDIENCE), never everyone;
+//   - typed numbers (0054): judged (a repeat, an invalid one, a store's own number), refused without a
+//     value for typed numbers, sent with it; the new number kept as a prospect and marked on the
+//     recipient list; its Stop is kept there, opens no inbox chat, and leaves it out next time;
 //   - a deal won shows on the dashboard; the activity feed lists the store's message;
 //   - each pipeline has its own currency (0050): made in yen, a code that is no currency refused; a
 //     deal is in its pipeline's currency whatever an older form sends; the dashboard's won value is
@@ -576,6 +579,69 @@ async function main() {
   const pickTo = sent.slice(sentBeforePick).map((s) => s.body.to);
   ok(pickTo.length === 1 && pickTo[0] === B.phone, `only B gets it (${pickTo.join(', ') || 'nobody'})`);
 
+  // Typed numbers (2026-12-10, docs/wacrm.md §8): numbers that are not stores, for a first-time ad.
+  // +91 5… like the stores, offset so a typed number is never one of them.
+  const typedNational = (n) => `5${String((Number(run) * 10 + n + 500_000_000) % 1_000_000_000).padStart(9, '0')}`;
+  const T1 = `91${typedNational(1)}`;
+  const typedAudience = { type: 'all', contactIds: [], typedNumbers: [typedNational(1), `+${T1}`, '12345', B.phone.slice(2)] };
+  const typedPreview = (await cr('POST', '/broadcasts/audience', { token: owner, body: { audience: typedAudience } })).json;
+  const typedStatuses = (typedPreview.typed ?? []).map((v) => v.status).join();
+  ok(
+    typedStatuses === 'ok,duplicate,invalid,store' && typedPreview.count === 2 && typedPreview.typed?.[3]?.storeId === B.id,
+    `typed numbers: new, typed twice, invalid, and B's own number (${typedStatuses}; ${typedPreview.count} will get it)`,
+  );
+  const typedBare = await cr('POST', '/broadcasts', {
+    token: owner,
+    body: { mode: 'send', name: `Typed bare ${run}`, template_id: tpl?.id, audience: typedAudience, variables, requestId: randomUUID() },
+  });
+  ok(typedBare.status === 400, `the store name with no value for typed numbers is refused (${typedBare.status})`);
+  const sentBeforeTyped = sent.length;
+  const typedBc = await cr('POST', '/broadcasts', {
+    token: owner,
+    body: {
+      mode: 'send',
+      name: `Typed ${run}`,
+      template_id: tpl?.id,
+      audience: typedAudience,
+      variables: { 1: { type: 'field', value: 'company', fallback: 'there' } },
+      requestId: randomUUID(),
+    },
+  });
+  ok(typedBc.status === 201 && typedBc.json.broadcast?.total_recipients === 2, `with "there" for them it is queued for 2 (${typedBc.status})`);
+  await waitFor(async () => {
+    const b = (await cr('GET', `/broadcasts/${typedBc.json.broadcast?.id}`, { token: owner })).json.broadcast;
+    return b && b.status !== 'sending' ? b : null;
+  });
+  const typedText = (to) =>
+    sent
+      .slice(sentBeforeTyped)
+      .find((m) => m.body.to === to)
+      ?.body?.template?.components?.find((c) => c.type === 'body')?.parameters?.[0]?.text;
+  ok(typedText(T1) === 'there', `the typed number gets "there" (“${typedText(T1)}”)`);
+  ok(typedText(B.phone) === B.name, `B's number gets B's own name (“${typedText(B.phone)}”)`);
+  const prospect = (await q('select id, opted_out from wacrm_prospect where phone = $1', [T1]))[0];
+  ok(!!prospect && prospect.opted_out === false, 'the typed number is kept as a prospect');
+  const typedRecipients = async () =>
+    (await cr('GET', `/broadcasts/${typedBc.json.broadcast?.id}/recipients`, { token: owner })).json.recipients ?? [];
+  const typedRows = await typedRecipients();
+  ok(
+    typedRows.some((r) => r.typed_number && r.phone === `+${T1}` && r.contact === null) &&
+      typedRows.some((r) => !r.typed_number && r.contact_id === B.id),
+    'the recipient list marks the typed number, and B is B',
+  );
+  const typedWamid = (await q('select wamid from whatsapp_message where prospect_id = $1', [prospect?.id]))[0]?.wamid;
+  const convsBefore = (await q('select count(*)::int as n from wacrm_conversation'))[0].n;
+  await inbound(T1, { id: `wamid.in-${run}-typed-stop`, type: 'text', text: { body: 'STOP' }, context: { id: typedWamid } });
+  const stopped = await waitFor(async () => (await q('select opted_out from wacrm_prospect where id = $1', [prospect?.id]))[0]?.opted_out);
+  ok(stopped === true, 'its Stop opts the prospect out');
+  const typedReply = (await typedRecipients()).find((r) => r.typed_number);
+  ok(typedReply?.status === 'replied' && typedReply?.reply_text === 'STOP', `and shows on the recipient list (${typedReply?.status} “${typedReply?.reply_text}”)`);
+  ok((await q('select count(*)::int as n from wacrm_conversation'))[0].n === convsBefore, 'but opens no inbox conversation');
+  const typedAgain = (
+    await cr('POST', '/broadcasts/audience', { token: owner, body: { audience: { type: 'all', contactIds: [], typedNumbers: [typedNational(1)] } } })
+  ).json;
+  ok(typedAgain.typed?.[0]?.status === 'opted_out' && typedAgain.count === 0, 'the next broadcast leaves it out');
+
   const listed = (await cr('GET', '/broadcasts', { token: owner })).json.broadcasts ?? [];
   ok(listed.some((b) => b.id === bid) && listed.some((b) => b.id === did), 'both are listed');
   const history = (await call('GET', '/admin/whatsapp/batches', { token: owner })).json.data ?? [];
@@ -599,9 +665,9 @@ async function main() {
   const dash1 = (await cr('GET', '/dashboard?days=7&tz=Asia/Kolkata', { token: owner })).json;
   ok(dash1.kpis?.dealsWon === dash0.kpis?.dealsWon + 1 && dash1.kpis?.dealsWonValue === dash0.kpis?.dealsWonValue + 1500, `the dashboard counts it (${dash1.kpis?.dealsWonValue})`);
   ok(dash1.pipeline?.pipelines?.some((p) => p.id === pipe.json.pipeline?.id), 'and lists the pipeline');
-  // The newest broadcast made: the send to the ticked store, the last one above (the dashboard orders
+  // The newest broadcast made: the send to the typed numbers, the last one above (the dashboard orders
   // by when a broadcast was made, so a draft sent later is not the latest).
-  ok(dash1.campaigns?.latestBroadcast?.id === pickBc.json.broadcast?.id, 'the latest broadcast is the newest one made');
+  ok(dash1.campaigns?.latestBroadcast?.id === typedBc.json.broadcast?.id, 'the latest broadcast is the newest one made');
   ok(dash1.setup?.whatsappConnected === true && dash1.setup?.hasApprovedTemplate === true, 'setup: sending ready, a template approved');
   ok((await cr('GET', '/dashboard?days=5', { token: owner })).status === 400, 'only 1, 7, 30 or 90 days');
   const activity = (await cr('GET', '/dashboard/activity', { token: owner })).json;

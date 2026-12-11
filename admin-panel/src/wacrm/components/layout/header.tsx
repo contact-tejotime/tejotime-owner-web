@@ -25,6 +25,7 @@ const pageTitles: Record<string, string> = {
   "/wacrm/contacts": "contacts",
   "/wacrm/pipelines": "pipelines",
   "/wacrm/broadcasts": "broadcasts",
+  "/wacrm/campaigns": "campaigns",
   "/wacrm/automations": "automations",
   "/wacrm/settings": "settings",
 };

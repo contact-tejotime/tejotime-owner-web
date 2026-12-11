@@ -139,8 +139,13 @@ async function resolveStore(m: InboundMessage, from: string): Promise<Attributio
       [contextId],
     );
     if (viaInbox) return { businessId: viaInbox.business_id, how: 'context' };
-    const viaBatch = await one<{ business_id: string }>('select business_id from whatsapp_message where wamid = $1', [contextId]);
-    if (viaBatch) return { businessId: viaBatch.business_id, how: 'context' };
+    // A message to a typed number (business_id null, migration 0054) belongs to no store: its
+    // replies stay on the broadcast's recipient list (marketing-webhook.ts), never in the inbox.
+    const viaBatch = await one<{ business_id: string | null }>('select business_id from whatsapp_message where wamid = $1', [
+      contextId,
+    ]);
+    if (viaBatch?.business_id) return { businessId: viaBatch.business_id, how: 'context' };
+    if (viaBatch) return null;
   }
 
   // 2. In test mode every send went to WHATSAPP_TEST_TO, so a message from that number answers
@@ -156,7 +161,8 @@ async function resolveStore(m: InboundMessage, from: string): Promise<Attributio
          union all
          select m.business_id, coalesce(m.sent_at, m.created_at)
            from whatsapp_message m join whatsapp_batch b on b.id = m.batch_id
-          where b.test_to = $1 and m.wamid is not null and coalesce(m.sent_at, m.created_at) > now() - interval '24 hours'
+          where b.test_to = $1 and m.wamid is not null and m.business_id is not null
+            and coalesce(m.sent_at, m.created_at) > now() - interval '24 hours'
        ) x order by at desc limit 1`,
       [testTo],
     );

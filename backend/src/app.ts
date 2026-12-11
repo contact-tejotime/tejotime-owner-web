@@ -27,6 +27,7 @@ import { publicRouter } from './modules/public/public.routes';
 import { webhooksRouter } from './modules/webhooks/webhooks.routes';
 import { adminRouter } from './modules/admin/admin.routes';
 import { mediaRouter } from './modules/media/media.routes';
+import { mailcrmApiRouter, mailcrmPublicRouter } from './modules/mailcrm';
 
 export function createApp() {
   const app = express();
@@ -34,18 +35,17 @@ export function createApp() {
 
   app.use(helmet());
   app.use(cors({ origin: corsOrigins.length ? corsOrigins : true, credentials: true, maxAge: 86400 }));
-  app.use(
-    express.json({
-      limit: '1mb',
-      // The WhatsApp webhook's signature is over the exact bytes Meta sent, which re-serialising
-      // req.body would not reproduce. Kept for that one path only.
-      verify: (req, _res, buf) => {
-        if ((req as { originalUrl?: string }).originalUrl?.startsWith(`${API_PREFIX}/webhooks/whatsapp`)) {
-          (req as { rawBody?: Buffer }).rawBody = Buffer.from(buf)
-        }
-      },
-    }),
-  );
+  const jsonBody = express.json({
+    limit: '1mb',
+    // The WhatsApp webhook's signature is over the exact bytes Meta sent, which re-serialising
+    // req.body would not reproduce. Kept for that one path only.
+    verify: (req, _res, buf) => {
+      if ((req as { originalUrl?: string }).originalUrl?.startsWith(`${API_PREFIX}/webhooks/whatsapp`)) {
+        (req as { rawBody?: Buffer }).rawBody = Buffer.from(buf)
+      }
+    },
+  });
+  app.use(jsonBody);
   app.use(requestId);
   app.use(pinoHttp({ logger, customProps: (req) => ({ requestId: (req as any).requestId }) }))
   app.use(limiters.global);
@@ -72,9 +72,15 @@ export function createApp() {
   app.use(`${API_PREFIX}/notifications`, notificationsRouter);
   app.use(`${API_PREFIX}/subscription`, subscriptionRouter);
   app.use(`${API_PREFIX}/uploads`, uploadsRouter);
+  // MailCRM's tracking and unsubscribe pages: before the generic public router so its paths never
+  // fall through to it (docs/mailcrm.md §Public endpoints).
+  app.use(`${API_PREFIX}/public/mailcrm`, mailcrmPublicRouter);
   app.use(`${API_PREFIX}/public`, publicRouter);
   app.use(`${API_PREFIX}/webhooks`, webhooksRouter);
   app.use(`${API_PREFIX}/admin`, adminRouter);
+  // MailCRM's API for scripts, n8n and MCP clients: the panel's MailCRM routes behind an API key
+  // with scopes instead of an owner session (docs/mailcrm.md §API keys).
+  app.use(`${API_PREFIX}/mailcrm-api`, mailcrmApiRouter);
 
   app.use(notFoundHandler);
   app.use(errorHandler);

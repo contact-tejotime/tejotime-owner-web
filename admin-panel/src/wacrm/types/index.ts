@@ -564,6 +564,8 @@ export interface BroadcastRecipient {
    */
   template_params?: string[] | null;
   created_at: string;
+  /** A number typed into the wizard, not a store (2026-12-10): no contact behind it. */
+  typed_number?: boolean;
   contact?: Contact;
 }
 
@@ -804,4 +806,207 @@ export interface QuickReply {
   interactive_payload?: InteractiveMessagePayload | null;
   created_at: string;
   updated_at: string;
+}
+
+// ---- Campaigns (docs/wacrm.md "Campaigns") ----------------------------------------------------------
+// Hand-mirrored from backend/src/modules/wacrm/campaigns.service.ts: no compiler between them
+// (CLAUDE.md §16), so change both together.
+
+export type CampaignStatus = 'draft' | 'active' | 'paused' | 'completed' | 'cancelled';
+export type CampaignBatchStatus = 'pending' | 'scheduled' | 'sending' | 'done' | 'paused' | 'cancelled';
+export type CampaignRecipientStatus =
+  | 'pending'
+  | 'sending'
+  | 'sent'
+  | 'delivered'
+  | 'read'
+  | 'replied'
+  | 'failed'
+  | 'undeliverable'
+  | 'skipped'
+  | 'cancelled';
+/** Why a store is left out of a campaign: WhatsApp Messaging's five, plus "already got this template". */
+export type CampaignExclusion = 'opted_out' | 'invalid' | 'other_country' | 'duplicate' | 'demo' | 'already_received';
+
+export interface CampaignCounts {
+  recipients: number;
+  pending: number;
+  /** Pending, but held back until `held_until` (a retry waiting out Meta's 24 hours). */
+  held: number;
+  in_flight: number;
+  sent: number;
+  delivered: number;
+  read: number;
+  replied: number;
+  /** Includes Undeliverable. */
+  failed: number;
+  skipped: number;
+  cancelled: number;
+  opted_out: number;
+  interested: number;
+  held_until: string | null;
+  /** Pending + on its way: what is still to go. */
+  remaining: number;
+}
+
+export interface Campaign {
+  id: string;
+  name: string;
+  template_id: string | null;
+  template_name: string;
+  template_language: string;
+  template_category: string | null;
+  variables: Record<string, { type: 'static' | 'field' | 'custom_field'; value: string }>;
+  header_media_url: string | null;
+  batch_size: number;
+  total: number;
+  skip_already_received: boolean;
+  excluded: Record<CampaignExclusion, number>;
+  /** The zone batch times are written and shown in. */
+  timezone: string;
+  /** When the next batch goes by itself, while the campaign runs (may have passed: it goes within a minute). */
+  next_scheduled_at: string | null;
+  status: CampaignStatus;
+  counts: CampaignCounts;
+  batches_total: number;
+  batches_done: number;
+  created_by_name: string | null;
+  created_at: string;
+  updated_at: string;
+  completed_at: string | null;
+}
+
+export interface CampaignBatch {
+  id: string;
+  batch_no: number;
+  size: number;
+  /** Made by "Create retry batch". */
+  is_retry: boolean;
+  status: CampaignBatchStatus;
+  /** When it goes by itself; null = by hand ("Send now"). Batches still go in order. */
+  scheduled_at: string | null;
+  /** The same, as the local date ('YYYY-MM-DD') and time ('HH:MM') in the campaign's zone. */
+  scheduled_date: string | null;
+  scheduled_time: string | null;
+  started_at: string | null;
+  completed_at: string | null;
+  counts: CampaignCounts;
+}
+
+export interface CampaignDailyCap {
+  cap: number;
+  used: number;
+  remaining: number;
+}
+
+export interface CampaignDetail {
+  campaign: Campaign;
+  batches: CampaignBatch[];
+  /** "Send now" is offered on this batch only: batches go in order. */
+  next_batch_id: string | null;
+  daily_cap: CampaignDailyCap;
+  retry: { now: number; after: number; next_at: string | null; one_by_one: number };
+  /** 131048 (spam rate limit): WhatsApp is restricting the number. */
+  quality_alert: { count: number; since: string | null } | null;
+  /** Meta's charge so far: delivered messages, in rupees with GST. */
+  cost: BroadcastCost;
+  waiting: 'sending_off' | 'other_server' | null;
+}
+
+export type CampaignRetryReason =
+  | 'not_failed'
+  | 'delivered'
+  | 'max_attempts'
+  | 'undeliverable'
+  | 'wait_24h'
+  | 'quality'
+  | 'bad_number'
+  | 'bad_template'
+  | 'opted_out'
+  | 'maybe_delivered'
+  | 'throttled'
+  | 'retryable';
+
+export interface CampaignRecipient {
+  id: string;
+  batch_id: string;
+  batch_no: number;
+  /** The store. */
+  contact_id: string;
+  name: string;
+  phone: string;
+  status: CampaignRecipientStatus;
+  attempts: number;
+  sent_at: string | null;
+  delivered_at: string | null;
+  read_at: string | null;
+  replied_at: string | null;
+  failed_at: string | null;
+  error_code: string | null;
+  error_reason: string | null;
+  reply_text: string | null;
+  interested: boolean;
+  opted_out: boolean;
+  invalid: boolean;
+  /** A retry held back until then (Meta's 24 hours). */
+  not_before: string | null;
+  retry: {
+    kind: 'now' | 'after' | 'never';
+    at: string | null;
+    reason: CampaignRetryReason;
+    in_retry_all: boolean;
+    action: 'mark_invalid' | 'check_quality' | 'fix_template' | null;
+  };
+}
+
+export interface CampaignAudienceStore {
+  id: string;
+  name: string;
+  phone: string | null;
+  city: string | null;
+  area: string | null;
+  exclusion: CampaignExclusion | null;
+}
+
+export interface CampaignAudiencePreview {
+  count: number;
+  matched: number;
+  excluded: Record<CampaignExclusion, number>;
+  truncated: boolean;
+  daily_cap: number;
+  cost: BroadcastCost | null;
+  stores?: CampaignAudienceStore[];
+  /** With `withOrder`: the stores it reaches, in batch order (store i is in batch floor(i / size) + 1). */
+  order?: string[];
+}
+
+export interface CampaignPrefill {
+  name: string;
+  template_id: string | null;
+  template_name: string;
+  variables: Record<string, { type: 'static' | 'field'; value: string }>;
+  header_media_url: string | null;
+  skip_already_received: boolean;
+  batch_size: number;
+  timezone: string;
+  contact_ids: string[];
+}
+
+export interface CampaignQuota {
+  cap: number;
+  used: number;
+  remaining: number;
+  /** The batch's ready stores whose numbers are new in the last 24 hours. */
+  needed: number;
+  fits: boolean;
+  ready: number;
+}
+
+export interface CampaignSendResult {
+  sent: number;
+  skipped: number;
+  /** Ready stores left for later because of the daily cap. */
+  held: number;
+  moved?: number;
+  refused?: number;
 }

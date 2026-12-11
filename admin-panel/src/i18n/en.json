@@ -71,7 +71,8 @@
     "loggingOut": "Logging out…",
     "team": "Team",
     "whatsapp": "WhatsApp Messaging",
-    "wacrm": "WACRM"
+    "wacrm": "WACRM",
+    "mailcrm": "MailCRM"
   },
   "login": {
     "brand": "TejoTime Admin",
@@ -1143,6 +1144,7 @@
     "colFailed": "Failed",
     "colError": "Reason",
     "colReply": "Reply",
+    "typedNumber": "Typed number",
     "colTime": "Time",
     "colCode": "Code",
     "retryBadge": "Retry",
@@ -1231,5 +1233,1852 @@
       "Friday",
       "Saturday"
     ]
+  },
+  "mailcrm": {
+    "title": "MailCRM",
+    "subtitle": "Cold email from your Zoho Mail mailboxes: campaigns, follow-ups and replies in one place.",
+    "navBadgeTitle": "{replies} unread replies, {notifications} unread notifications",
+    "analytics": {
+      "rangeLabel": "Date range",
+      "from": "From",
+      "to": "To",
+      "presets": {
+        "last7": "Last 7 days",
+        "lastWeek": "Last week",
+        "last30": "Last 30 days",
+        "lastMonth": "Last month",
+        "last90": "Last 90 days",
+        "custom": "Custom"
+      },
+      "campaignsLabel": "Campaigns to include",
+      "pickerPlaceholder": "All campaigns. Search to pick some…",
+      "pickerFull": "{n} campaigns picked (the most at once)",
+      "searching": "Searching…",
+      "noMatches": "No campaign matches.",
+      "includedLabel": "Included campaigns",
+      "removeCampaign": "Remove {name}",
+      "clearCampaigns": "Clear",
+      "chartTitle": "Daily activity",
+      "chartLabel": "Daily emails sent, opens, clicks and replies from {from} to {to}",
+      "legendLabel": "Show or hide a line",
+      "zoomLabel": "Zoom",
+      "zoomIn": "Zoom in",
+      "zoomOut": "Zoom out",
+      "resetZoom": "Show the whole range",
+      "zoomHint": "Ctrl or ⌘ + scroll over the chart to zoom into the days around the pointer.",
+      "nothingInRange": "Nothing was sent in this range.",
+      "dailyFigures": "Daily figures",
+      "date": "Date",
+      "series": {
+        "sent": "Sent",
+        "totalOpens": "Opens",
+        "uniqueOpens": "Unique opens",
+        "totalClicks": "Clicks",
+        "uniqueClicks": "Unique clicks",
+        "totalReplies": "Replies"
+      },
+      "kpis": {
+        "sent": "Emails sent",
+        "sentSub": "{from} – {to}",
+        "replyRate": "Reply rate",
+        "replies": "{count} replies",
+        "repliesOne": "1 reply",
+        "clickRate": "Click rate",
+        "clicks": "{count} emails clicked",
+        "clicksOne": "1 email clicked"
+      },
+      "board": {
+        "title": "Campaigns",
+        "search": "Search campaigns",
+        "sortLabel": "Sort",
+        "sort": {
+          "sent": "Most sent",
+          "replies": "Most replies",
+          "clicks": "Most clicks",
+          "name": "Name"
+        },
+        "empty": "No campaigns yet.",
+        "noMatch": "No campaign matches the search.",
+        "count": "{count} campaigns",
+        "countOne": "1 campaign",
+        "cols": {
+          "campaign": "Campaign",
+          "leads": "Leads",
+          "sent": "Sent",
+          "pending": "Pending",
+          "progress": "Progress",
+          "replies": "Replies",
+          "replyRate": "Reply rate",
+          "openRate": "Open rate",
+          "clickRate": "Click rate"
+        }
+      },
+      "campaign": {
+        "leads": "Leads emailed",
+        "leadsSub": "{n} enrolled in all",
+        "sent": "Emails sent",
+        "sentSub": "{n} queued now",
+        "replies": "Replies",
+        "repliesSub": "All time: {bounced} bounced, {unsubscribed} unsubscribed",
+        "openRate": "Open rate",
+        "replyRate": "Reply rate",
+        "clickRate": "Click rate",
+        "notTracked": "Not tracked",
+        "tablesLabel": "Step figures or sent emails",
+        "tabs": {
+          "steps": "Step analytics",
+          "sent": "Sent emails"
+        }
+      },
+      "steps": {
+        "empty": "This campaign has no steps yet.",
+        "expand": "Variants",
+        "showVariants": "Show the variants of {step}",
+        "hideVariants": "Hide the variants of {step}",
+        "ab": "A/B: {count} variants",
+        "abOne": "A/B: 1 variant",
+        "ownVersion": "The step's own version",
+        "variantN": "Variant {n}",
+        "enabled": "Enabled",
+        "disabled": "Disabled",
+        "enableHint": "Send this variant again",
+        "disableHint": "Stop sending this variant",
+        "variantEnabled": "Variant enabled",
+        "variantDisabled": "Variant disabled",
+        "cols": {
+          "step": "Step",
+          "sent": "Sent",
+          "opens": "Opened",
+          "clicks": "Clicked",
+          "replies": "Replied",
+          "opportunities": "Opportunities"
+        }
+      },
+      "sent": {
+        "filterLabel": "Show",
+        "filters": {
+          "all": "All",
+          "opened": "Opened",
+          "clicked": "Clicked",
+          "replied": "Replied",
+          "interested": "Interested",
+          "not_opened": "Not opened",
+          "bounced": "Bounced",
+          "unsubscribed": "Unsubscribed"
+        },
+        "count": "{count} emails",
+        "countOne": "1 email",
+        "emptyAll": "No emails sent yet.",
+        "empty": "No emails match this filter.",
+        "range": "{first}–{last} of {total} emails",
+        "cols": {
+          "sent": "Sent",
+          "from": "From",
+          "lead": "Lead",
+          "step": "Step",
+          "subject": "Subject",
+          "opened": "Opened",
+          "clicked": "Clicked",
+          "replied": "Replied",
+          "variant": "Variant",
+          "status": "Status"
+        }
+      }
+    },
+    "events": {
+      "email.sent": "Email sent",
+      "email.opened": "Email opened",
+      "email.clicked": "Link clicked",
+      "email.bounced": "Email bounced",
+      "lead.replied": "Lead replied",
+      "lead.unsubscribed": "Lead unsubscribed",
+      "lead.status_changed": "Lead status changed",
+      "lead.interested": "Interested (AI)",
+      "lead.not_interested": "Not interested (AI)",
+      "lead.out_of_office": "Out of office (AI)",
+      "lead.wrong_person": "Wrong person (AI)",
+      "lead.auto_reply": "Auto-reply (AI)",
+      "lead.verification_changed": "Address check changed",
+      "daily_limit": "Daily limit reached",
+      "rate_limit": "Sending gap not yet passed",
+      "token_expired": "Mailbox login failed",
+      "inbox.send_failing": "Mailbox keeps failing to send",
+      "feature.error": "Feature error (AI or address checks)"
+    },
+    "notifications": {
+      "intro": "Replies, bounces, sending limits and other things that happened in MailCRM.",
+      "markAll": "Mark all as read",
+      "allRead": "All notifications marked as read",
+      "tabsLabel": "Notification views",
+      "tabs": {
+        "all": "All ({n})",
+        "unread": "Unread ({n})"
+      },
+      "search": "Search notifications",
+      "categoryLabel": "Kind",
+      "categories": {
+        "all": "All",
+        "email": "Email",
+        "lead": "Leads",
+        "system": "System"
+      },
+      "empty": {
+        "title": "No notifications",
+        "noMatchTitle": "No matching notifications",
+        "noMatch": "Try another search or kind.",
+        "caughtUp": "You're all caught up.",
+        "none": "Notifications appear here when something happens: a reply, a bounce, a mailbox at its daily limit."
+      },
+      "showing": "Showing {shown} of {total}",
+      "new": "New",
+      "dismiss": "Delete",
+      "dismissOne": "Delete the notification \"{title}\"",
+      "unreadTitle": "{n} unread notifications"
+    },
+    "health": {
+      "intro": "Whether everything MailCRM depends on is working, and where to fix what isn't.",
+      "unmuteAll": "Unmute all ({n})",
+      "fetchFailed": "Couldn't refresh the health data: {message}",
+      "overall": {
+        "error": {
+          "headline": "Action required",
+          "sub": "Something MailCRM needs isn't working."
+        },
+        "warning": {
+          "headline": "Warnings",
+          "sub": "Some things could be better."
+        },
+        "ok": {
+          "headline": "Everything looks good",
+          "sub": "Everything MailCRM checks is working."
+        },
+        "unknown": {
+          "headline": "Status unknown",
+          "sub": "The health data couldn't be read."
+        }
+      },
+      "issues": "{count} issues",
+      "issuesOne": "1 issue",
+      "checked": "Checked {ago}",
+      "refresh": "Refresh",
+      "checking": "Checking…",
+      "status": {
+        "error": "Error",
+        "warning": "Warning",
+        "ok": "Healthy",
+        "unknown": "Unknown",
+        "muted": "Muted"
+      },
+      "mute": "Mute this check: it stops counting towards the overall status",
+      "unmute": "Unmute this check",
+      "muteOne": "Mute {name}",
+      "unmuteOne": "Unmute {name}",
+      "mutedNote": "Muted: its issues are hidden",
+      "noIssues": "No issues",
+      "footer": "Health refreshes every 5 minutes and when you click Refresh. Mutes are kept in this browser only.",
+      "version": "Backend version {version}.",
+      "fixIt": "Fix it",
+      "openMailbox": "Open mailbox",
+      "openSettings": "Open Settings",
+      "mailboxes": "{count} mailboxes",
+      "mailboxOne": "1 mailbox",
+      "dotTitle": {
+        "error": "Health: action required",
+        "warning": "Health: warnings",
+        "ok": "Health: all good",
+        "unknown": "Health: unknown"
+      },
+      "badges": {
+        "healthy": "Healthy",
+        "failing": "Failing",
+        "notVerified": "Not checked yet",
+        "detached": "Not in env",
+        "paused": "Paused",
+        "active": "Active",
+        "syncing": "Syncing",
+        "firstSync": "First sync",
+        "on": "On",
+        "off": "Off",
+        "never": "Never"
+      },
+      "checks": {
+        "smtp": {
+          "label": "Sending (SMTP)",
+          "detail": "{mailboxes}, {healthy} healthy",
+          "detailNone": "No mailboxes",
+          "rowsTitle": "Mailboxes on {server}",
+          "imapOn": "reads replies (IMAP)",
+          "imapOff": "send only",
+          "none": "No mailbox can send: MAILCRM_MAILBOXES is empty.",
+          "noneFix": "Add the Zoho mailbox to MAILCRM_MAILBOXES in the backend's env file and restart the backend.",
+          "failing": "Sending fails for {name}.",
+          "failingWith": "Sending fails for {name}: {error}",
+          "failingFix": "Open the mailbox and run Diagnose for a step-by-step report and the fix.",
+          "unverified": "{name} hasn't been checked yet.",
+          "unverifiedFix": "Open the mailbox and run Diagnose to confirm it can send.",
+          "testFailed": "The last connection test failed for {name}.",
+          "testFailedWith": "The last connection test failed for {name}: {error}",
+          "testFailedFix": "Open the mailbox and run Diagnose to see which step fails."
+        },
+        "mailboxes": {
+          "label": "Mailbox status",
+          "detail": "{mailboxes}, {active} active",
+          "none": "No mailboxes",
+          "cap": "Up to {n} emails today",
+          "paused": "\"{name}\" is paused.",
+          "pausedFix": "Resume it in Settings → Mailbox when you're ready to send from it again.",
+          "detached": "\"{name}\" is no longer in MAILCRM_MAILBOXES, so its leads are paused.",
+          "detachedFix": "Add it back to MAILCRM_MAILBOXES, or move its campaigns to another mailbox."
+        },
+        "unibox": {
+          "label": "Inbox and replies",
+          "detail": "Reads the mailboxes every {n} min",
+          "detailOff": "Not reading mail",
+          "interval": "Checks for new mail",
+          "everyMin": "every {n} min",
+          "lastSync": "Last read {when}",
+          "neverSynced": "Not read yet",
+          "noImap": "IMAP isn't set up, so replies and bounces aren't picked up and the Inbox stays empty.",
+          "noImapFix": "Set MAILCRM_IMAP_HOST (and an IMAP login per mailbox, if it differs) in the backend's env file, then restart the backend.",
+          "failed": "Reading {email} failed: {error}",
+          "failedFix": "Open the mailbox and run Diagnose: it checks IMAP too.",
+          "initial": "The first read of the mailboxes is still running."
+        },
+        "settings": {
+          "label": "Active settings",
+          "detailNormal": "Sending normally",
+          "detailTest": "Test mode is on",
+          "detailTestTo": "All mail goes to MAILCRM_TEST_TO",
+          "mode": "MAILCRM_MODE",
+          "production": "production",
+          "development": "development",
+          "testModeRow": "Test mode",
+          "testMode": "Test mode is on: nothing is sent to real recipients.",
+          "testModeFix": "Turn test mode off from the banner at the top of MailCRM when you're ready to send for real.",
+          "testTo": "Every email goes to {to} instead of the lead (MAILCRM_TEST_TO).",
+          "testToFix": "Clear MAILCRM_TEST_TO in the backend's env file and restart the backend to send to the real recipients."
+        },
+        "engine": {
+          "label": "Scheduling engine",
+          "detailV2": "Standard planner",
+          "detailLegacy": "Fallback planner",
+          "legacy": "The fallback planner is in use.",
+          "legacyFix": "Review the queue check's incidents in Settings → Queue engine and switch back when they're resolved.",
+          "incidents": "{count} queue incidents are still open.",
+          "incidentsOne": "1 queue incident is still open.",
+          "incidentsFix": "See what the queue check found in Settings → Queue engine.",
+          "lastAudit": "Last queue check",
+          "repairs": "Repairs made",
+          "jobs": "Background jobs",
+          "jobsSub": "{queued} waiting, {running} running",
+          "failedDay": "{n} failed today"
+        }
+      }
+    },
+    "leadsPage": {
+      "tabsLabel": "Lead views",
+      "tabAll": "All leads",
+      "tabBad": "Bounced & invalid",
+      "export": "Export CSV",
+      "exportFiltered": "Export these leads",
+      "importRecovery": "Import recovery CSV",
+      "importHint": "A recovery CSV has id and email columns: each lead gets its new address and goes back into its campaigns.",
+      "badNote": "Fix the address in a row's New email box, then Save & recover: the lead gets the new address in every campaign and becomes active again. To clean addresses elsewhere, export these leads, then import a CSV with id,email columns.",
+      "search": "Search email or name",
+      "statusLabel": "Status",
+      "allStatuses": "All statuses",
+      "statusInvalid": "Invalid address",
+      "statusReplied": "Has a reply",
+      "interestLabel": "Interest",
+      "allInterest": "Any interest",
+      "noInterest": "No interest set",
+      "clearFilters": "Clear filters",
+      "selectedOne": "1 selected",
+      "selected": "{count} selected",
+      "delete": "Delete",
+      "enrollmentLabel": "Enrollment status to set",
+      "applyEnrollment": "Apply enrollment",
+      "reenroll": "Re-enroll (recover)",
+      "reenrollHint": "Bounced or invalid leads among the selected get the address in their New email box and go back into their campaigns.",
+      "clearSelection": "Clear selection",
+      "pageSelected": "All {n} leads on this page are selected.",
+      "selectAllMatching": "Select all {n} matching leads",
+      "allSelected": "{n} of {total} matching leads selected.",
+      "noMatch": "No lead matches this view.",
+      "empty": "No leads yet. Leads are added to a campaign on its Leads tab, by hand or from a CSV.",
+      "selectPage": "Select every lead on this page",
+      "selectLead": "Select {email}",
+      "cols": {
+        "email": "Email",
+        "name": "Name",
+        "status": "Enrollments",
+        "campaigns": "Campaigns",
+        "mailbox": "Sending mailbox",
+        "enrolled": "Enrolled",
+        "newEmail": "New email",
+        "actions": "Actions"
+      },
+      "sentFrom": "{campaign}: sent from {email}",
+      "newEmailFor": "New email for {email}",
+      "saveRecover": "Save & recover",
+      "activeOnly": "Active only",
+      "activeOnlyHint": "Keep the address and make the lead active again in every campaign",
+      "countOne": "1 lead",
+      "count": "{count} leads",
+      "reenrollNeedsRows": "Re-enroll needs a corrected address for each lead: select the leads one by one instead of selecting all.",
+      "reenrollNone": "Select bounced or invalid leads to re-enroll them with a corrected address.",
+      "reenrollNoEmail": "Enter an address for each selected lead.",
+      "deletedOne": "1 lead deleted.",
+      "deleted": "{count} leads deleted.",
+      "statusSetOne": "Enrollment changed on 1 campaign enrollment.",
+      "statusSet": "Enrollment changed on {count} campaign enrollments.",
+      "recoveredOne": "1 lead recovered.",
+      "recovered": "{count} leads recovered.",
+      "skippedOne": "1 skipped",
+      "skipped": "{count} skipped",
+      "skipReason": {
+        "not_found": "not found",
+        "empty_email": "no address",
+        "duplicate_email": "address used by another lead"
+      },
+      "needEmail": "Enter an email address.",
+      "recoveredLead": "{email} is back in its campaigns.",
+      "activeDone": "{email} is active again in every campaign.",
+      "csvTooBig": "That file is over 25 MB.",
+      "deleteTitleOne": "Delete 1 lead?",
+      "deleteTitle": "Delete {count} leads?",
+      "deleteBody": "They're removed from every campaign, with their email history, replies and notifications. This can't be undone.",
+      "deleteConfirm": "Delete",
+      "statusTitle": "Set enrollment to {status}?",
+      "statusBodyOne": "Every campaign the selected lead is in gets this status, and the send queue is rebuilt.",
+      "statusBody": "Every campaign the {count} selected leads are in gets this status, and the send queue is rebuilt.",
+      "statusConfirm": "Apply",
+      "reenrollTitleOne": "Re-enroll 1 lead?",
+      "reenrollTitle": "Re-enroll {count} leads?",
+      "reenrollBody": "Each lead gets the address in its New email box and becomes active again in every campaign.",
+      "reenrollConfirm": "Re-enroll",
+      "csvTitle": "Recover leads from this CSV?",
+      "csvBody": "{file} is read for lead ids and new addresses: id (or lead_id) and email columns, or those as the first two columns. Each lead found gets its new address and becomes active again in its campaigns.",
+      "csvConfirm": "Recover"
+    },
+    "lead": {
+      "providerHint": "The lead's mail provider, from its domain's MX records",
+      "added": "Added {when}",
+      "campaigns": "Campaigns",
+      "noCampaigns": "Not in any campaign.",
+      "engagement": "Opened {opened} · clicked {clicked} · replied {replied}",
+      "yes": "yes",
+      "no": "no",
+      "paused": "Paused",
+      "pausedByMailbox": "Paused with its mailbox",
+      "enrolled": "Enrolled {when}",
+      "sentFrom": "from {email}",
+      "customData": "Custom fields",
+      "noCustom": "No custom fields.",
+      "interactions": "Interactions",
+      "interactionsHint": "Campaign emails, mail between the lead and your mailboxes, and reply marks. The whole conversation is in the Inbox.",
+      "noInteractions": "No emails with this lead yet.",
+      "kindSent": "Sent",
+      "kindSentExternal": "Sent from mailbox",
+      "kindReply": "Reply",
+      "kindReceived": "Received",
+      "step": "Step {n}",
+      "uniboxShort": "Inbox ↗",
+      "openInUnibox": "Open in Inbox →",
+      "channel": "Channel",
+      "channelMailcrm": "MailCRM campaign",
+      "channelMailbox": "Mailbox",
+      "campaign": "Campaign",
+      "when": "When",
+      "message": "Message ID"
+    },
+    "unibox": {
+      "conversations": "Conversations",
+      "countOne": "1 conversation",
+      "count": "{count} conversations",
+      "show": "Show",
+      "leads": "Leads",
+      "all": "All mail",
+      "statusFilter": "Lead status",
+      "allStatuses": "Any lead status",
+      "replied": "Replied",
+      "syncNow": "Sync now",
+      "syncHint": "Read new mail from every mailbox now",
+      "syncStarted": "Reading the mailboxes. New mail appears as it arrives.",
+      "showOlder": "Show older",
+      "olderHint": "Read {days} more days back",
+      "olderStarted": "Reading {days} more days of mail from {scope}.",
+      "scopeAll": "every mailbox",
+      "imapOff": "Reading mail is off: MAILCRM_IMAP_HOST is empty in the backend's env file. Sent emails still show here; replies don't.",
+      "initialSync": "Reading the mailboxes for the first time. Conversations appear as they're found.",
+      "syncError": "{email} couldn't be read: {error}",
+      "empty": "No conversations yet.",
+      "emptyLeads": "No conversations with leads yet. Switch to All mail to see everything else.",
+      "unread": "Unread reply",
+      "navUnread": "{count} unread lead replies in the Inbox",
+      "loading": "Loading…",
+      "thread": "Conversation",
+      "pick": "Pick a conversation to read it.",
+      "threadLoading": "Loading the conversation…",
+      "inMailbox": "In {email}",
+      "openCampaign": "Open campaign",
+      "latestOnly": "Showing the latest 200 messages of this conversation.",
+      "to": "To: {list}",
+      "cc": "Cc: {list}",
+      "frameTitle": "Email from {from}",
+      "attachments": "Attachments",
+      "reply": "Reply",
+      "toLabel": "To",
+      "subjectLabel": "Subject",
+      "bodyLabel": "Message",
+      "includeQuote": "Quote {name}'s email under my reply",
+      "sendHint": "Ctrl+Enter sends · Esc closes",
+      "send": "Send",
+      "sent": "Reply sent.",
+      "needTo": "Enter who the reply goes to.",
+      "needBody": "Write a message first."
+    },
+    "help": {
+      "button": "Help",
+      "menuLabel": "MailCRM help",
+      "tour": "App tour",
+      "tips": "Deliverability tips",
+      "about": "About & docs",
+      "aboutTitle": "About MailCRM",
+      "version": "Version",
+      "mode": "Mode",
+      "modes": {
+        "production": "Production",
+        "development": "Development"
+      },
+      "docs": "Documentation",
+      "docsBody": "The full guide (setup, sending rules and the API) is docs/mailcrm.md in the tejotime-owner-web repository.",
+      "copyDetails": "Copy details for a bug report",
+      "detailsCopied": "Details copied: paste them into your report",
+      "detailsHint": "Copies the version, the mode, this page's address and your browser, so a report says where and on what it happened.",
+      "unknown": "unknown"
+    },
+    "tour": {
+      "label": "MailCRM tour",
+      "stepOf": "Step {n} of {total}",
+      "goTo": "Go to step {n}: {title}",
+      "skip": "Skip tour",
+      "close": "Close the tour",
+      "back": "Back",
+      "next": "Next",
+      "done": "Get started",
+      "tip": "Tip:",
+      "keys": "← → to move, Esc to close",
+      "steps": [
+        {
+          "id": "welcome",
+          "title": "Welcome to MailCRM",
+          "subtitle": "Cold email from your own mailboxes",
+          "description": "MailCRM sends personalised email sequences from TejoTime's Zoho mailboxes, follows up on its own, and stops as soon as someone replies. This short tour shows where everything is.",
+          "highlights": [
+            "Multi-step sequences that follow up automatically",
+            "Opens, clicks and replies tracked for every lead",
+            "Several mailboxes share the sending, each within its daily limit",
+            "Variants to test subject lines and copy against each other"
+          ],
+          "tip": ""
+        },
+        {
+          "id": "mailboxes",
+          "title": "Mailboxes",
+          "subtitle": "Where your emails come from",
+          "description": "Mailboxes are declared on the server (MAILCRM_MAILBOXES) and appear in Settings → Mailbox. Each has its own daily limit and can send for several campaigns.",
+          "highlights": [
+            "A daily limit per mailbox: 50 a day is a safe ceiling",
+            "Warm-up raises a new mailbox's limit a little every day",
+            "A wait between emails, plus random jitter, so sending looks human",
+            "Diagnose and Send test check the connection to Zoho",
+            "Pausing a mailbox lets you move its leads or hold them"
+          ],
+          "tip": "Start new mailboxes at 10–20 a day and let warm-up raise the limit."
+        },
+        {
+          "id": "campaigns",
+          "title": "Campaigns",
+          "subtitle": "Sequences that send themselves",
+          "description": "A campaign is a series of emails sent to each lead a few days apart, inside the days and hours you choose.",
+          "highlights": [
+            "An opening email plus follow-ups, with wait days in between",
+            "Leave a follow-up's subject blank to reply in the same thread",
+            "Variants try different subjects and wording",
+            "Sending days and hours in the campaign's own time zone",
+            "Variables such as {{name}} and {{company}} come from each lead's fields",
+            "{{random: Hi | Hello}} picks a different wording per email"
+          ],
+          "tip": "Three or four steps is plenty: most replies come from the first two emails."
+        },
+        {
+          "id": "leads",
+          "title": "Leads",
+          "subtitle": "The people you're writing to",
+          "description": "Add leads to a campaign one at a time, pasted in bulk, or from a CSV. Every extra column becomes a field you can use in the emails.",
+          "highlights": [
+            "CSV import with a preview of what will be added",
+            "Custom fields fill in the email variables",
+            "Each lead shows active, contacted, replied, bounced or unsubscribed",
+            "Leads → Bounced & invalid to fix an address and send again"
+          ],
+          "tip": "Clean the list before the first send to keep bounces low."
+        },
+        {
+          "id": "scheduling",
+          "title": "Scheduling",
+          "subtitle": "The queue plans every send",
+          "description": "MailCRM plans each lead's emails ahead of time from your mailbox limits, sending windows and wait days. Nothing is scheduled by hand.",
+          "highlights": [
+            "Priority: drag campaigns into the order they should send",
+            "Round robin: mailbox capacity shared evenly between campaigns",
+            "Daily limits and warm-up are always respected",
+            "Each campaign sends in its own time zone",
+            "Schedule lists everything sent and everything planned"
+          ],
+          "tip": "Use Priority when one campaign has to go out before the others."
+        },
+        {
+          "id": "tracking",
+          "title": "Tracking & deliverability",
+          "subtitle": "Measure without hurting delivery",
+          "description": "Open and click tracking are set per campaign and start off. Unsubscribe links and headers are added for you.",
+          "highlights": [
+            "Open and click tracking, campaign by campaign",
+            "An unsubscribe link and a one-click unsubscribe header in every email",
+            "Your own opens and clicks are left out: MailCRM learns your address while you use it",
+            "A bounce or a reply ends the sequence for that lead",
+            "Help → Deliverability tips for the rules that keep you out of spam"
+          ],
+          "tip": "Leave open tracking off for cold email: the tracking pixel can hurt delivery, and opens are unreliable anyway."
+        },
+        {
+          "id": "analytics",
+          "title": "Analytics, Inbox and more",
+          "subtitle": "Watch, reply and fine-tune",
+          "description": "See how campaigns are doing in Analytics, answer replies in the Inbox, and tune MailCRM in Settings.",
+          "highlights": [
+            "Analytics: sends, opens, clicks and replies over time",
+            "Inbox: every reply to every mailbox in one place",
+            "API keys connect your scripts and n8n workflows",
+            "Health shows what needs attention, with a link to fix it"
+          ],
+          "tip": "Send yourself a test email from the campaign before going live."
+        }
+      ]
+    },
+    "tips": {
+      "title": "Deliverability tips",
+      "intro": "How to land in the inbox, get read, and keep your sending reputation healthy.",
+      "sectionsLabel": "Topics",
+      "rule": "Rule {n}",
+      "tags": {
+        "required": "Required",
+        "recommended": "Recommended",
+        "tip": "Tip",
+        "critical": "Critical"
+      },
+      "sections": [
+        {
+          "id": "before",
+          "label": "Before you send",
+          "rules": [
+            {
+              "title": "Authenticate your sending domain",
+              "tag": "required",
+              "body": "Publish SPF, DKIM and DMARC records for the domain you send from; Zoho shows the exact records in its admin console under Domains. Without them Gmail and Outlook treat your mail as suspect, and both now reject bulk mail that fails authentication."
+            },
+            {
+              "title": "Keep cold email off your main domain",
+              "tag": "required",
+              "body": "Send cold email from a separate domain or subdomain, so a bad week can't damage the domain your customers and staff depend on. Point it at your website so it still looks like the real business."
+            },
+            {
+              "title": "Warm up every new mailbox",
+              "tag": "required",
+              "body": "A brand-new mailbox sending 50 emails on its first day looks like a spammer. Turn on warm-up so its limit starts low and grows each day, and allow two to four weeks before full volume."
+            },
+            {
+              "title": "Clean the list before the first send",
+              "tag": "recommended",
+              "body": "Old or bought lists are full of dead addresses. Take them out before you import the list, and drop what bounces: every hard bounce lowers your reputation."
+            }
+          ]
+        },
+        {
+          "id": "writing",
+          "label": "Writing emails",
+          "rules": [
+            {
+              "title": "Plain text is usually enough",
+              "tag": "",
+              "body": "Cold email needs no images or layouts. Plain text reads like a personal message, shows the same everywhere, and avoids the HTML patterns filters associate with marketing. Use HTML only when you want tracking or real formatting."
+            },
+            {
+              "title": "If you track, keep the first email plain",
+              "tag": "tip",
+              "body": "“Send the first email as plain text” keeps the opening email free of the tracking pixel and rewritten links, where filters look hardest. Follow-ups can still be tracked."
+            },
+            {
+              "title": "Write like a person, not a brochure",
+              "tag": "",
+              "body": "Short sentences, no hype, no capitals for emphasis, no rows of exclamation marks, and none of the stock sales phrases filters watch for. Read it aloud: if it sounds like an advert, rewrite it."
+            },
+            {
+              "title": "Personalise beyond the first name",
+              "tag": "",
+              "body": "A line that shows you know who they are (their company, their role, something they did) is what earns a reply. Keep it in a custom field and drop it in with a variable."
+            },
+            {
+              "title": "Make one clear ask",
+              "tag": "",
+              "body": "End with a single easy question, such as a short call next week or whether it's worth sending details. Several links or requests dilute the email and make it look promotional."
+            },
+            {
+              "title": "Leave attachments out",
+              "tag": "",
+              "body": "Attachments from strangers are a classic malware pattern and get cold email filtered. Offer to send the file once they reply."
+            }
+          ]
+        },
+        {
+          "id": "sending",
+          "label": "Sending smart",
+          "rules": [
+            {
+              "title": "Send in their working hours",
+              "tag": "",
+              "body": "Set each campaign's window to your recipients' business hours and time zone. An email that lands at 3 a.m. is buried under the morning's mail."
+            },
+            {
+              "title": "Stay under 50 emails per mailbox per day",
+              "tag": "",
+              "body": "Spread the volume over several mailboxes instead of pushing one. Fifty a day per mailbox is a safe ceiling for cold email, and a new mailbox starts far lower."
+            },
+            {
+              "title": "Space the sends out",
+              "tag": "",
+              "body": "A few minutes between emails, with random jitter, looks like a person working through their outbox. A burst of near-identical emails looks like a bot."
+            },
+            {
+              "title": "Two or three follow-ups at most",
+              "tag": "",
+              "body": "Most replies come from the first two emails. Beyond three or four, extra follow-ups mostly earn spam complaints."
+            }
+          ]
+        },
+        {
+          "id": "reputation",
+          "label": "Protecting your reputation",
+          "rules": [
+            {
+              "title": "Stop sending to bounced addresses at once",
+              "tag": "critical",
+              "body": "MailCRM marks a hard bounce and ends that lead's sequence; don't add the address back. Keep bounces under 2% of sends: past 3%, providers start putting you in spam."
+            },
+            {
+              "title": "Honour every unsubscribe",
+              "tag": "critical",
+              "body": "Every email carries an unsubscribe link and a one-click unsubscribe header. Never re-add someone who used them: it is the law in most places, and a spam complaint costs far more than an unsubscribe."
+            },
+            {
+              "title": "Judge campaigns by replies, not opens",
+              "tag": "",
+              "body": "Opens are unreliable: some mail apps and filters open every email automatically. A reply means a person read it, so compare campaigns by reply rate."
+            }
+          ]
+        }
+      ],
+      "reference": "Quick reference",
+      "cols": {
+        "metric": "Metric",
+        "safe": "Safe",
+        "danger": "Danger"
+      },
+      "metrics": [
+        {
+          "label": "Bounce rate",
+          "safe": "Under 2%",
+          "danger": "Above 3%"
+        },
+        {
+          "label": "Spam complaint rate",
+          "safe": "Under 0.1%",
+          "danger": "Above 0.3%"
+        },
+        {
+          "label": "Emails per mailbox per day",
+          "safe": "Up to 50",
+          "danger": "More than 50"
+        },
+        {
+          "label": "Follow-ups per sequence",
+          "safe": "2–3",
+          "danger": "4 or more"
+        },
+        {
+          "label": "Warm-up",
+          "safe": "2–4 weeks",
+          "danger": "Skipping it"
+        }
+      ]
+    },
+    "testBanner": {
+      "text": "Test mode is on: emails are simulated and recorded, and nothing is delivered.",
+      "turnOff": "Turn test mode off",
+      "confirmTitle": "Turn test mode off?",
+      "confirmBody": "Queued emails go out for real to your leads, from the next send on.",
+      "confirm": "Turn off and send for real",
+      "offToast": "Test mode off: emails are delivered for real"
+    },
+    "tabs": {
+      "label": "MailCRM sections",
+      "analytics": "Analytics",
+      "campaigns": "Campaigns",
+      "leads": "Leads",
+      "unibox": "Inbox",
+      "schedule": "Schedule",
+      "notifications": "Notifications",
+      "settings": "Settings",
+      "health": "Health"
+    },
+    "unavailable": {
+      "errorTitle": "MailCRM couldn't be loaded"
+    },
+    "common": {
+      "close": "Close",
+      "dismiss": "Dismiss",
+      "save": "Save",
+      "cancel": "Cancel",
+      "copy": "Copy",
+      "copied": "Copied",
+      "refresh": "Refresh",
+      "never": "Never",
+      "keepEditing": "Keep editing",
+      "discard": "Discard changes",
+      "saveChanges": "Save changes",
+      "unsavedTitle": "Unsaved changes",
+      "unsavedBody": "Some changes aren't saved yet.",
+      "copyFailed": "Couldn't copy. Select the text and copy it yourself.",
+      "justNow": "just now",
+      "minutesAgo": "{n}m ago",
+      "hoursAgo": "{n}h ago",
+      "daysAgo": "{n}d ago",
+      "inMinutes": "in {n} min",
+      "inHours": "in {n} h",
+      "previous": "Previous",
+      "next": "Next",
+      "pageOf": "Page {page} of {pages}",
+      "loadMore": "Load more"
+    },
+    "mailboxes": {
+      "heading": "Mailboxes",
+      "headingOne": "Mailbox",
+      "zoho": "Zoho Mail",
+      "empty": "No mailboxes yet.",
+      "emptyHint": "Mailboxes come from MAILCRM_MAILBOXES in the backend's env file. Add an entry there (the Zoho address, a sender name and its app password) and restart the backend.",
+      "summary": "{total} mailboxes · {active} sending · {paused} paused · {failing} need attention · {sent} of {cap} sent today",
+      "sentToday": "{sent} / {cap} today",
+      "scheduled": "{count} scheduled",
+      "select": "Select a mailbox to see its details.",
+      "status": {
+        "active": "Active",
+        "paused": "Paused",
+        "failing": "Failing",
+        "unknown": "Not tested",
+        "detached": "Detached"
+      },
+      "warmupStage": "Warm-up day {day} · {limit}/day",
+      "banner": {
+        "detached": "This mailbox was removed from MAILCRM_MAILBOXES, so it's paused and its leads are paused too. Add it back to the env file and restart the backend, or delete it here.",
+        "lastSendError": "Last send failed: {error}"
+      },
+      "detail": {
+        "today": "Today",
+        "settings": "Settings",
+        "maxPerDay": "Max per day",
+        "effectiveToday": "Limit today",
+        "wait": "Gap between emails",
+        "jitter": "Random extra delay",
+        "tracking": "Tracking",
+        "trackingDefault": "App address",
+        "lastTest": "Last connection test",
+        "lastTestOk": "Passed {when}",
+        "lastTestFail": "Failed {when}",
+        "lastSend": "Last send",
+        "added": "Added",
+        "imap": "Reply sync (IMAP)",
+        "imapOn": "Configured",
+        "imapOff": "Not configured: replies and bounces won't be detected",
+        "warmup": "Warm-up",
+        "warmupOff": "Off: the full daily limit applies from the first day.",
+        "warmupOn": "Day {day}: {limit} emails today. Starts at {start}, adds {step} a day, up to {max}.",
+        "warmupPaused": "Frozen while the mailbox is paused.",
+        "minutes": "{n} min",
+        "jitterValue": "up to {n} min",
+        "perDay": "{n} / day",
+        "sentOf": "{sent} of {cap} sent"
+      },
+      "actions": {
+        "edit": "Edit",
+        "pause": "Pause",
+        "resume": "Resume",
+        "test": "Test connection",
+        "sendTest": "Send test email",
+        "diagnose": "Diagnose",
+        "delete": "Delete"
+      },
+      "toasts": {
+        "resumed": "{email} is sending again.",
+        "paused": "{email} is paused.",
+        "deleted": "{email} was deleted.",
+        "saved": "Saved.",
+        "testOk": "The connection works.",
+        "testFail": "The connection test failed.",
+        "sendTestOk": "Test email sent to {to}."
+      },
+      "pause": {
+        "title": "Pause {email}?",
+        "intro": "Nothing more is sent from this mailbox until you resume it. What should happen to the leads it was going to email?",
+        "introOne": "Nothing more is sent from this mailbox until you resume it. The leads it was going to email wait for it, and resuming picks them up where they stopped.",
+        "pauseLeads": "Pause those leads",
+        "pauseLeadsHint": "They wait for this mailbox. Resuming it picks them up where they stopped.",
+        "reassign": "Move them to other mailboxes",
+        "reassignHint": "Each campaign's other mailboxes take them over at the next scheduling run.",
+        "confirm": "Pause mailbox"
+      },
+      "resume": {
+        "title": "Resume {email}?",
+        "body": "It starts sending again within its limits, and leads paused with it are released.",
+        "confirm": "Resume"
+      },
+      "remove": {
+        "title": "Delete {email}?",
+        "body": "The mailbox is removed from MailCRM. Emails it already sent stay in the history.",
+        "usage": "It's in {campaigns} campaigns and has {leads} leads scheduled.",
+        "reassign": "Move its scheduled leads to the campaigns' other mailboxes",
+        "confirm": "Delete mailbox",
+        "inEnv": "This mailbox is in MAILCRM_MAILBOXES. Remove it there and restart the backend; it can then be deleted here."
+      },
+      "sendTest": {
+        "title": "Send a test email",
+        "intro": "Sends a short message from {email} through the same path campaigns use.",
+        "to": "Send to",
+        "send": "Send test",
+        "ok": "Accepted: {response}",
+        "fail": "Not sent: {message}"
+      },
+      "test": {
+        "smtp": "Sending (SMTP)",
+        "imap": "Reply sync (IMAP)",
+        "ok": "OK"
+      },
+      "cooldown": "Wait {s} s before trying again.",
+      "trackingOptions": {
+        "title": "Tracking",
+        "appInfo": "Open, click and unsubscribe links use this server's address ({host}). Nothing to set up."
+      },
+      "form": {
+        "editTitle": "Edit {email}",
+        "email": "Email address",
+        "displayName": "Sender name",
+        "displayNameHint": "Shown as the From name. Lead variables and {{random: a | b}} work here, as in email text.",
+        "signature": "Signature",
+        "signatureHint": "Added under each email this mailbox sends.",
+        "limits": "Sending limits",
+        "maxPerDay": "Max emails per day",
+        "maxPerDayHint": "1–1000. Start low on a new domain.",
+        "wait": "Minutes between emails",
+        "waitHint": "1–120. The gap between two emails from this mailbox.",
+        "jitter": "Random extra delay (minutes)",
+        "jitterHint": "0–10, in half minutes. Added to each gap so the sends don't look automated.",
+        "warmup": "Warm-up",
+        "warmupToggle": "Ramp up the daily limit",
+        "warmupHint": "A new mailbox that suddenly sends at full volume looks like spam. With warm-up on, the limit starts low and grows every day until it reaches the max per day. Pausing the mailbox freezes the count.",
+        "warmupStart": "Start at (emails a day)",
+        "warmupStep": "Add each day",
+        "connection": "Zoho Mail connection",
+        "connectionEnv": "From env",
+        "smtpServer": "Sending (SMTP)",
+        "imapServer": "Reply sync (IMAP)",
+        "login": "Login",
+        "password": "App password",
+        "passwordInEnv": "Set in MAILCRM_MAILBOXES",
+        "passwordMissing": "Not in MAILCRM_MAILBOXES",
+        "ssl": "SSL/TLS",
+        "starttls": "STARTTLS",
+        "connectionHint": "The servers come from MAILCRM_SMTP_HOST, MAILCRM_SMTP_PORT, MAILCRM_IMAP_HOST and MAILCRM_IMAP_PORT, and the app password from MAILCRM_MAILBOXES, all in the backend's env file. Change them there and restart the backend.",
+        "invalidNumber": "{field}: enter a number from {min} to {max}.",
+        "invalidTestTo": "Enter a valid address to send the test email to."
+      },
+      "diagnose": {
+        "title": "Diagnose {host}",
+        "running": "Checking each step of the connection. This takes up to 45 seconds.",
+        "to": "Test recipient (optional)",
+        "toHint": "With an address, the probe also sends a real test message through the relay.",
+        "run": "Run diagnose",
+        "again": "Run again",
+        "pass": "PASS",
+        "fail": "FAIL",
+        "raw": "Server lines",
+        "hints": "What to check",
+        "suggested": "These settings work with {mode} on the same port.",
+        "suggestedEnv": "Set MAILCRM_SMTP_PORT={port} in the backend's env file and restart the backend.",
+        "alternate": "Result with {mode}",
+        "copy": "Copy report",
+        "duration": "{s} s",
+        "modes": {
+          "ssl": "SSL/TLS",
+          "starttls": "STARTTLS",
+          "plain": "no encryption"
+        },
+        "stage": {
+          "dns": "DNS lookup",
+          "tcp": "Connect",
+          "tls": "TLS",
+          "ehlo": "EHLO",
+          "auth": "Login",
+          "mail_from": "MAIL FROM",
+          "rcpt_to": "RCPT TO",
+          "data": "Send message",
+          "imap": "IMAP"
+        }
+      }
+    },
+    "leadStatus": {
+      "active": "Active",
+      "contacted": "Contacted",
+      "completed": "Completed",
+      "bounced": "Bounced",
+      "unsubscribed": "Unsubscribed",
+      "wrong_person": "Wrong person",
+      "needs_custom_email": "Needs custom email"
+    },
+    "leadInterest": {
+      "interested": "Interested",
+      "not_interested": "Not interested",
+      "out_of_office": "Out of office",
+      "auto_reply": "Auto-reply"
+    },
+    "campaigns": {
+      "crumbs": "Breadcrumb",
+      "new": "New campaign",
+      "search": "Search campaigns",
+      "sortLabel": "Sort",
+      "sort": {
+        "priority": "Priority",
+        "name": "Name",
+        "created": "Newest"
+      },
+      "strategyPriority": "Campaigns are scheduled by priority: the one at the top gets mailbox capacity first. Drag the rows to change the order.",
+      "strategyRoundRobin": "Campaigns take turns (round robin), so the order below doesn't change who sends first.",
+      "changeStrategy": "Change strategy",
+      "reorderNeeds": "To reorder, sort by priority and clear the search.",
+      "empty": "No campaigns yet. Create one, write its emails, add leads, and it starts sending in its window.",
+      "noMatch": "No campaign matches this search.",
+      "countOne": "1 campaign",
+      "count": "{count} campaigns",
+      "dragHandle": "Drag {name} to change its priority",
+      "saveOrder": "Save priority order",
+      "resetOrder": "Undo",
+      "unsavedOrder": "The new order isn't saved yet.",
+      "cols": {
+        "drag": "Reorder",
+        "name": "Name",
+        "status": "Status",
+        "progress": "Progress",
+        "replies": "Replies",
+        "actions": "Actions"
+      },
+      "actions": {
+        "view": "View",
+        "start": "Start",
+        "pause": "Pause",
+        "resume": "Resume",
+        "duplicate": "Duplicate",
+        "delete": "Delete"
+      },
+      "state": {
+        "notStarted": "Not started",
+        "paused": "Paused",
+        "completed": "Completed",
+        "needsWriting": "Needs writing",
+        "draft": "Draft",
+        "active": "Active"
+      },
+      "progress": {
+        "notStartedOne": "1 lead waiting for Start",
+        "notStarted": "{count} leads waiting for Start",
+        "pausedOne": "{sent} sent of {count} lead",
+        "paused": "{sent} sent of {count} leads",
+        "complete": "{sent} sent, complete",
+        "running": "{sent} / {total} ({pct}%)",
+        "replied": "{n} replied",
+        "bounced": "{n} bounced",
+        "unsubscribed": "{n} unsubscribed",
+        "needsCustom": "{n} need a custom email"
+      },
+      "everyDay": "Every day",
+      "days": {
+        "mon": "Mon",
+        "tue": "Tue",
+        "wed": "Wed",
+        "thu": "Thu",
+        "fri": "Fri",
+        "sat": "Sat",
+        "sun": "Sun"
+      },
+      "toasts": {
+        "created": "Campaign \"{name}\" created. Write its first email and add leads, then press Start: nothing is sent before that.",
+        "orderSaved": "Priority order saved. The queue is being rebuilt.",
+        "paused": "\"{name}\" paused",
+        "resumed": "\"{name}\" resumed",
+        "started": "\"{name}\" started: its leads are being queued.",
+        "duplicated": "Duplicated as \"{name}\"",
+        "deleted": "\"{name}\" deleted"
+      },
+      "confirm": {
+        "start": {
+          "title": "Start \"{name}\"?",
+          "body": "Its leads are queued and emails go out from its mailbox within its sending days and hours. Leads you add after this are queued straight away.",
+          "confirm": "Start campaign"
+        },
+        "pause": {
+          "title": "Pause \"{name}\"?",
+          "body": "No more emails go out from this campaign until you resume it. Its queue is cleared and planned again on resume.",
+          "confirm": "Pause"
+        },
+        "resume": {
+          "title": "Resume \"{name}\"?",
+          "body": "The campaign's queue is planned again and sending continues in its window.",
+          "confirm": "Resume"
+        },
+        "duplicate": {
+          "title": "Duplicate \"{name}\"?",
+          "body": "The copy gets the same settings, mailboxes and steps. Variants and leads are not copied. The copy goes to the end of the priority list and is not started: nothing is sent until you start it.",
+          "confirm": "Duplicate"
+        },
+        "delete": {
+          "title": "Delete \"{name}\"?",
+          "body": "This removes the campaign, its steps, its queue and its send history. Leads in no other campaign are deleted too. This can't be undone.",
+          "confirm": "Delete campaign"
+        }
+      }
+    },
+    "campaignForm": {
+      "name": "Campaign name",
+      "namePlaceholder": "e.g. Q1 outreach to cafés",
+      "mailboxes": "Send from",
+      "noMailboxes": "No mailbox can send yet. Add one in MAILCRM_MAILBOXES on the backend.",
+      "noMailboxChosen": "Pick at least one mailbox, or nothing will send.",
+      "senderFixedHint": "Every campaign sends from this address. Its daily limit and warm-up are in Settings → Mailbox.",
+      "perDay": "up to {n}/day",
+      "schedule": "When to send",
+      "days": "Sending days",
+      "windowStart": "From",
+      "windowEnd": "Until",
+      "timezone": "Time zone",
+      "timezonePlaceholder": "Search, e.g. Kolkata or +05:30",
+      "timezoneNow": "{zone} ({offset})",
+      "timezoneUtc": "Empty means UTC.",
+      "sequenceMode": "Personalized steps",
+      "sequenceModes": {
+        "wait_for_all": {
+          "label": "Wait for all",
+          "hint": "Don't start sending to a lead until every custom email for them is written."
+        },
+        "asap": {
+          "label": "As soon as possible",
+          "hint": "Send each custom email as soon as it's written, without waiting for the others."
+        }
+      },
+      "options": "Options",
+      "toggles": {
+        "stopOnReply": "Stop the sequence when the lead replies",
+        "paused": "Pause this campaign",
+        "trackOpens": "Track email opens",
+        "trackClicks": "Track link clicks",
+        "unsubHeader": "Add a List-Unsubscribe header (recommended)",
+        "oneClick": "Include one-click unsubscribe (List-Unsubscribe-Post)",
+        "firstAsText": "Send the first email as plain text",
+        "allAsText": "Send all emails as plain text"
+      },
+      "warnings": {
+        "textOverridesTracking": "Plain text overrides tracking: opens and clicks need HTML, so they aren't tracked on plain-text emails.",
+        "textIgnoresHtml": "Steps written as HTML are sent as plain text where these options apply.",
+        "trackingMakesHtml": "Tracking is on, so plain-text steps are sent as HTML to carry the pixel and tracked links."
+      },
+      "priority": "Priority",
+      "priorityHint": "0 is first. Dragging the rows on the Campaigns page sets this for you.",
+      "create": "Create campaign",
+      "saved": "Campaign settings saved",
+      "errors": {
+        "name": "Give the campaign a name.",
+        "days": "Pick at least one sending day.",
+        "window": "The window must end after it starts.",
+        "timezone": "Pick a time zone from the list."
+      }
+    },
+    "campaignDetail": {
+      "summary": "{days}, {start}–{end} ({zone})",
+      "noMailbox": "no mailbox chosen",
+      "pausedBanner": "This campaign is paused: nothing is queued or sent until you resume it.",
+      "notStartedBanner": "Not started: leads you add wait here, and nothing is queued or sent until you press Start.",
+      "notStartedNoStep": "Not started: write the first email on Sequences and add leads, then press Start. Nothing is queued or sent before that.",
+      "startNeedsStep": "Write the first email on Sequences before starting.",
+      "tabsLabel": "Campaign sections",
+      "tabs": {
+        "analytics": "Analytics",
+        "sequences": "Sequences",
+        "leads": "Leads",
+        "queue": "Queue",
+        "settings": "Settings"
+      },
+      "danger": {
+        "title": "Delete this campaign",
+        "body": "Removes the campaign, its steps, queue and history. Leads in no other campaign are deleted too."
+      }
+    },
+    "editor": {
+      "toolbar": "Formatting",
+      "h1": "Heading 1",
+      "h2": "Heading 2",
+      "h3": "Heading 3",
+      "paragraph": "Normal text",
+      "bold": "Bold",
+      "italic": "Italic",
+      "underline": "Underline",
+      "strike": "Strikethrough",
+      "bullets": "Bulleted list",
+      "numbers": "Numbered list",
+      "link": "Link",
+      "quote": "Quote",
+      "code": "Code",
+      "clean": "Clear formatting",
+      "linkTitle": "Add a link",
+      "linkUrl": "Address",
+      "linkHint": "Starts with https://, http:// or mailto:. Select text first to link it.",
+      "linkInsert": "Insert link"
+    },
+    "preview": {
+      "title": "Preview: {step}",
+      "asLead": "Preview as",
+      "placeholderLead": "No lead (show the variables)",
+      "unsaved": "Showing your unsaved edits.",
+      "subject": "Subject",
+      "previewText": "Preview text",
+      "variant": "Variant",
+      "format": "Format",
+      "html": "HTML",
+      "text": "Plain text",
+      "frameTitle": "Email body",
+      "sendTestTo": "Send a test to",
+      "sendTestHint": "From the campaign's first mailbox, subject marked [TEST]. Nothing is logged.",
+      "sendTest": "Send test",
+      "badTo": "Enter a valid email address to send the test to.",
+      "sent": "Test sent to {to} from {from}"
+    },
+    "sequences": {
+      "stepN": "Step {n}",
+      "timeline": "Steps",
+      "empty": "No steps yet. Write the first email.",
+      "day": "Day {n}",
+      "waitOne": "Wait 1 day",
+      "wait": "Wait {count} days",
+      "personalized": "Personalized",
+      "variantsOne": "1 variant",
+      "variants": "{count} variants",
+      "addStep": "Add step",
+      "replyInThread": "Reply in thread",
+      "noSubject": "(no subject)",
+      "customPerLead": "Custom per lead",
+      "fallbackLabel": "Fallback: {subject}",
+      "untitled": "Untitled",
+      "personalizedHint": "Each lead gets their own email for this step. The fallback goes to leads you don't write one for.",
+      "preview": "Preview",
+      "edit": "Edit",
+      "subject": "Subject",
+      "subjectFollowUp": "Leave empty to reply in the first email's thread",
+      "fallbackSubject": "Fallback subject",
+      "previewText": "Preview text",
+      "previewTextWhat": "(the snippet shown after the subject in the inbox)",
+      "previewTextPlaceholder": "Optional. Empty uses the start of the body.",
+      "chars": "{n}/{max}",
+      "format": "Format",
+      "plainText": "Plain text",
+      "bodyFrame": "Step body",
+      "noBody": "This step has no body yet.",
+      "noFallback": "No fallback: leads without their own email wait for one.",
+      "body": "Body",
+      "bodyPlaceholder": "Hi {{name}}, …",
+      "sendAsHtml": "Send as HTML",
+      "variables": "Variables (click to copy):",
+      "copied": "Copied {v}",
+      "override": {
+        "allText": "The campaign sends all emails as plain text, so HTML is ignored and tracking is off for this email.",
+        "firstText": "The campaign sends the first email as plain text, so HTML is ignored and tracking is off here.",
+        "tracking": "Tracking is on, so this email is sent as HTML to carry the pixel and tracked links."
+      },
+      "variantsTitle": "Variants",
+      "variantsHint": "Each lead gets one of the enabled versions (this step's own or a variant), picked at random when the email is planned.",
+      "addVariant": "Add variant",
+      "noVariants": "No variants. Add one to test another subject or body.",
+      "variantToggle": "Send variant {label}",
+      "editVariant": "Edit variant",
+      "newVariant": "New variant of {step}",
+      "variantLabel": "Label",
+      "variantLabelPlaceholder": "e.g. Shorter subject",
+      "variantSubjectPlaceholder": "Empty uses the step's subject",
+      "editTitle": "Edit {step}",
+      "newTitle": "New {step}",
+      "types": {
+        "standard": {
+          "label": "Standard",
+          "hint": "One email for every lead, with variables filled in."
+        },
+        "personalized": {
+          "label": "Personalized",
+          "hint": "You write this email for each lead; a fallback covers the rest."
+        }
+      },
+      "waitLabel": "Wait before sending (days)",
+      "waitHint": "Counted in sending days, after the previous email.",
+      "fallbackIntro": "The fields below are the fallback: what a lead gets when you don't write them their own email. Leave them empty to make every lead wait for a custom one.",
+      "errors": {
+        "firstSubject": "The first email needs a subject.",
+        "body": "Write the email's body."
+      },
+      "toasts": {
+        "stepAdded": "{step} added",
+        "stepSaved": "Step saved",
+        "stepDeleted": "{step} deleted",
+        "variantAdded": "Variant added",
+        "variantSaved": "Variant saved",
+        "variantDeleted": "Variant deleted"
+      },
+      "deleteStep": {
+        "title": "Delete {step}?",
+        "body": "Its variants and custom emails are deleted too, and the later steps move up. Emails already sent stay in the history."
+      },
+      "deleteVariant": {
+        "title": "Delete this variant?",
+        "body": "\"{label}\" won't be sent any more. Emails already sent with it stay in the history."
+      }
+    },
+    "personalized": {
+      "title": "Custom emails per lead",
+      "modeWaitAll": "Wait for all:",
+      "modeWaitAllHint": "a lead starts receiving emails once every personalized step is written for them (or set to use the fallback).",
+      "modeAsap": "As soon as possible:",
+      "modeAsapHint": "each custom email can go out as soon as it's written.",
+      "filterLabel": "Show",
+      "filters": {
+        "needs_writing": "Needs writing",
+        "written": "Written",
+        "all": "All"
+      },
+      "search": "Search leads",
+      "writtenOf": "{written} of {total} written",
+      "writtenOfLoaded": "{written} of the {total} loaded written",
+      "useFallback": "Use fallback for remaining",
+      "fallbackTitle": "Use the fallback for everyone left?",
+      "fallbackBody": "Every lead without their own email for {step} gets the step's fallback, and can start sending.",
+      "fallbackNeedsSubject": "The first email needs a fallback subject first. Edit the step to add one.",
+      "fallbackNeedsBody": "Write a fallback body first. Edit the step to add one.",
+      "fallbackApplied": "Fallback used for {n} leads",
+      "noLeads": "No leads in this campaign yet.",
+      "nothingHere": "No lead in this view.",
+      "cols": {
+        "lead": "Lead",
+        "steps": "Steps",
+        "state": "This step",
+        "actions": "Actions"
+      },
+      "dot": {
+        "sent": "written (sent)",
+        "written": "written",
+        "needs": "needs writing"
+      },
+      "state": {
+        "sent": "Sent",
+        "written": "Written",
+        "needs": "Needs writing"
+      },
+      "write": "Write",
+      "edit": "Edit",
+      "dialogTitle": "{step} for {email}",
+      "fallbackPlaceholder": "Empty uses the fallback: {v}",
+      "bodyFallbackPlaceholder": "Empty uses the step's fallback body",
+      "variablesHint": "Variables like {{name}} work here too.",
+      "errors": {
+        "subject": "The first email needs a subject (there's no fallback subject).",
+        "body": "Write a body (there's no fallback body)."
+      },
+      "saved": "Custom email for {email} saved",
+      "savedReady": "Custom email for {email} saved; they can start receiving emails"
+    },
+    "leads": {
+      "add": "Add leads",
+      "export": "Export CSV",
+      "exportFiltered": "Export filtered",
+      "search": "Search email, name or company",
+      "personalizedNote": "This campaign has personalized steps: new leads wait until their custom emails are written.",
+      "empty": "No leads yet. Add them by hand or import a CSV.",
+      "noMatch": "No lead matches these filters.",
+      "countOne": "1 lead",
+      "count": "{count} leads",
+      "addedOne": "1 lead added",
+      "added": "{count} leads added",
+      "alreadyIn": "{n} already in the campaign",
+      "waitForStart": "They're queued when you start the campaign.",
+      "addErrors": "{n} failed",
+      "import": {
+        "button": "Import CSV",
+        "dropHint": "or drop a CSV file here",
+        "tooBig": "That file is over 25 MB.",
+        "started": "Import started. Large files are added in the background.",
+        "running": "Importing… {n} rows done.",
+        "failed": "The import stopped: {error}"
+      },
+      "filters": {
+        "status": "Status",
+        "all": "All",
+        "interest": "Interest",
+        "any": "Any",
+        "none": "None",
+        "withCount": "{label} ({n})",
+        "opened": "Opened",
+        "clicked": "Clicked",
+        "replied": "Replied",
+        "yes": "Yes",
+        "no": "No",
+        "clear": "Clear filters"
+      },
+      "selectPage": "Select every lead on this page",
+      "selectLead": "Select {email}",
+      "selectedOne": "1 lead selected",
+      "selected": "{count} leads selected",
+      "pageSelected": "All {n} leads on this page are selected.",
+      "selectAllMatching": "Select all {n} matching leads",
+      "allSelected": "All {n} matching leads are selected.",
+      "removeSelected": "Remove from campaign",
+      "clearSelection": "Clear selection",
+      "cols": {
+        "email": "Email",
+        "name": "Name",
+        "status": "Status",
+        "stage": "Stage",
+        "mailbox": "Mailbox",
+        "provider": "Provider",
+        "enrolled": "Added",
+        "sending": "Sending",
+        "interest": "Interest",
+        "actions": "Actions"
+      },
+      "stage": {
+        "complete": "Complete",
+        "step": "Step {n}"
+      },
+      "flags": {
+        "opened": "Opened",
+        "clicked": "Clicked",
+        "replied": "Replied"
+      },
+      "showQueue": "Show this lead's queue",
+      "pauseLead": "Pause sending to {email}",
+      "resumeLead": "Resume sending to {email}",
+      "pausedByMailbox": "Paused because its mailbox was paused",
+      "interestFor": "Interest of {email}",
+      "providerHint": "Mail provider, from the domain's MX records",
+      "editField": "Edit {field} for {email}",
+      "emptyField": "empty",
+      "fieldSaved": "{field} saved for {email}",
+      "removeLead": "Remove {email} from the campaign",
+      "removeOneTitle": "Remove {email}?",
+      "removeTitleOne": "Remove 1 lead?",
+      "removeTitle": "Remove {count} leads?",
+      "removeBody": "They leave this campaign and their queued emails are dropped. The leads themselves are kept, with their history.",
+      "removeConfirm": "Remove",
+      "removedLead": "{email} removed",
+      "removedOne": "1 lead removed",
+      "removed": "{count} leads removed",
+      "addCard": {
+        "mode": "How to add",
+        "modes": {
+          "single": "One lead",
+          "bulk": "Paste a list"
+        },
+        "formatHelp": "Format help",
+        "help1": "One lead per line. Columns are separated by commas, tabs or semicolons. A first line with an \"email\" column is read as a header, and its other columns become custom fields you can use as {{company}} and so on.",
+        "help2": "Without a header, the columns are email, then name. A CSV file follows the same rules; the columns status, interest and email_verification_status are read too.",
+        "email": "Email",
+        "name": "Name",
+        "custom": "Custom fields (JSON)",
+        "customHint": "Optional, e.g. {\"company\": \"Acme\"}. Each key becomes a variable.",
+        "paste": "Leads",
+        "pasteHint": "Paste rows from a spreadsheet or type them.",
+        "parsed": "{n} leads found.",
+        "parsedHeader": "{n} leads found (first line read as a header).",
+        "skipDuplicates": "Skip leads already in another campaign",
+        "skipDuplicatesHint": "Off: they can be in several campaigns at once. A lead already in this campaign is never added twice.",
+        "check": "Review",
+        "badEmail": "Enter a valid email address.",
+        "badJson": "Custom fields must be a JSON object, like {\"company\": \"Acme\"}.",
+        "nothingPasted": "Paste at least one lead."
+      },
+      "review": {
+        "title": "Add these leads?",
+        "titleCsv": "Import {file}?",
+        "valid": "Valid addresses",
+        "invalid": "Invalid addresses (skipped)",
+        "duplicates": "Repeated in the list (added once)",
+        "providers": "Mail providers",
+        "invalidList": "Show the {n} invalid addresses",
+        "background": "This file is large, so it is added in the background; you can leave this page.",
+        "confirmOne": "Add 1 lead",
+        "confirm": "Add {count} leads"
+      }
+    },
+    "queue": {
+      "recalculate": "Recalculate",
+      "recalcQueued": "Rebuilding this campaign's queue…",
+      "recalcDone": "Queue rebuilt",
+      "leadFilter": "Lead: {email}",
+      "clearLead": "Show every lead",
+      "zoneNote": "Times in {zone}",
+      "paused": "The campaign is paused, so nothing is queued.",
+      "notStarted": "The campaign hasn't started, so nothing is queued. Press Start to queue its leads.",
+      "incompleteOne": "1 lead has a step that couldn't be placed in the next year of sending days, so its later steps are skipped. Check the mailboxes' daily limits.",
+      "incomplete": "{count} leads have a step that couldn't be placed in the next year of sending days, so their later steps are skipped. Check the mailboxes' daily limits.",
+      "totalOne": "1 email queued",
+      "total": "{count} emails queued",
+      "range": "{from} to {to}",
+      "load": "Load per day and per mailbox",
+      "perDay": "Per day",
+      "perMailbox": "Per mailbox",
+      "upcoming": "Upcoming",
+      "none": "Nothing queued. Add leads and steps, and check the campaign isn't paused.",
+      "noneForLead": "Nothing queued for this lead.",
+      "today": "Today",
+      "tomorrow": "Tomorrow",
+      "sent": "Sent ({n})",
+      "noneSent": "Nothing sent yet.",
+      "opens": "{n} opens",
+      "clicks": "{n} clicks"
+    },
+    "schedule": {
+      "running": "Sender running",
+      "stopped": "Sender stopped",
+      "testMode": "Test mode",
+      "testModeBanner": "Test mode is on: sends are simulated and nothing is delivered. Turn it off from the banner at the top of the page.",
+      "nextSend": "Next send",
+      "nothingQueued": "nothing queued",
+      "lastScan": "last check {when}",
+      "sentSinceStart": "{n} sent since the server started",
+      "serverTime": "server time {time}",
+      "offset": "offset {n} days",
+      "strategy": "Strategy",
+      "legacy": "Fallback planner in use",
+      "checked": "updated {when}",
+      "recalculateAll": "Recalculate all",
+      "recalcQueued": "Rebuilding every campaign's queue…",
+      "recalcDone": "Queue rebuilt",
+      "recalcSlow": "The rebuild is taking longer than usual; the lists update when it finishes.",
+      "rebuilding": "Rebuilding now",
+      "validate": {
+        "button": "Validate queue",
+        "title": "Queue check",
+        "running": "Checking every planned send…",
+        "intro": "Checks the planned queue against the rules: each lead's steps spaced by their wait (in sending days), one mailbox per lead, daily limits, the minimum gap between sends, and whether the random delay looks random.",
+        "summary": "{slots} planned sends for {leads} leads checked.",
+        "truncated": "Only the first 100,000 planned sends were checked.",
+        "noIssues": "No problems found.",
+        "errors": "{n} errors",
+        "warnings": "{n} warnings",
+        "capacity": "Capacity",
+        "capacityValue": "{used} of {capacity} slots used ({empty} free)",
+        "issuesTitle": "Problems",
+        "cols": {
+          "check": "Check",
+          "severity": "Severity",
+          "subject": "Lead or mailbox",
+          "campaign": "Campaign",
+          "details": "Details",
+          "mailbox": "Mailbox",
+          "days": "Days",
+          "used": "Planned",
+          "free": "Free",
+          "perDay": "Max/day"
+        },
+        "severity": {
+          "ERROR": "Error",
+          "WARNING": "Warning"
+        },
+        "mailboxesTitle": "Mailboxes",
+        "passesTitle": "Passed",
+        "warmup": "warm-up"
+      },
+      "stats": {
+        "sent": "Emails sent",
+        "scheduled": "Queued",
+        "campaigns": "Campaigns",
+        "lastRebuild": "Last rebuild"
+      },
+      "filters": {
+        "campaign": "Campaign",
+        "allCampaigns": "All campaigns",
+        "show": "Show",
+        "shows": {
+          "all": "All",
+          "sent": "Sent",
+          "scheduled": "Scheduled"
+        },
+        "search": "Search lead, campaign or mailbox",
+        "daysBack": "Sent in the last",
+        "daysAhead": "Planned for the next",
+        "everything": "All time",
+        "dayOne": "1 day",
+        "days": "{count} days",
+        "clear": "Clear filters"
+      },
+      "sentTitle": "Sent ({n})",
+      "noSent": "Nothing sent in this period.",
+      "scheduledTitle": "Scheduled ({n})",
+      "noScheduled": "Nothing planned in this period.",
+      "opened": "Opened",
+      "clicked": "Clicked",
+      "detail": {
+        "campaign": "Campaign",
+        "lead": "Lead",
+        "from": "From",
+        "sentAt": "Sent",
+        "plannedAt": "Planned for",
+        "window": "Window",
+        "windowValue": "{start}–{end}, {wait} min apart",
+        "position": "Place in the day",
+        "positionValue": "{n} of up to {max}",
+        "messageId": "Message-ID",
+        "opens": "Opened",
+        "clicks": "Clicked",
+        "yes": "Yes",
+        "no": "No",
+        "variant": "Variant",
+        "variantPicked": "A variant was picked",
+        "variantDefault": "The step's own version",
+        "preview": "Full preview",
+        "previewMeta": "To {to}, from {from}, {when}",
+        "events": "{opens} opens, {clicks} clicks",
+        "firstOpen": "first opened {when}"
+      }
+    },
+    "settings": {
+      "onThisPage": "On this page",
+      "mailbox": {
+        "title": "Mailbox",
+        "unavailable": "The mailbox couldn't be loaded. Refresh the page to try again."
+      },
+      "unibox": {
+        "title": "Inbox sync",
+        "intro": "How often MailCRM reads the mailboxes over IMAP for replies, bounces and the Inbox. A change applies from the next run, without a restart.",
+        "interval": "Minutes between reads",
+        "invalid": "Enter a whole number of minutes from 1 to 60.",
+        "saved": "The Inbox now reads mail every {n} min"
+      },
+      "engine": {
+        "title": "Queue engine",
+        "intro": "MailCRM checks the planned queue every 12 hours (the queue audit) and records what it finds as incidents. In repair mode it may try the fallback planner, keep its result when it's better, and switch to it after three wins in a week.",
+        "planner": "Planner",
+        "modes": {
+          "v2": "Standard (plans 45 days ahead)",
+          "legacy": "Fallback (plans the whole sequence)"
+        },
+        "latched": "Switched by the audit",
+        "latchedHint": "The audit switched to the fallback planner because it kept producing a better queue, or a full rebuild failed. Switch back when you're ready.",
+        "lastAudit": "Last audit",
+        "lastResult": {
+          "ok": "no problems",
+          "violations": "problems found"
+        },
+        "repairs": "Repairs kept (8 days)",
+        "wins": "Fallback wins (7 days)",
+        "openIncidents": "Open incidents",
+        "auditMode": "When the audit finds problems",
+        "auditModes": {
+          "shadow": {
+            "label": "Report only",
+            "hint": "Record an incident. Nothing changes on its own."
+          },
+          "repair": {
+            "label": "Report and repair",
+            "hint": "Also try the fallback planner (at most every 30 minutes) and keep its queue when it scores better."
+          }
+        },
+        "auditModeSaved": "Saved: {mode}",
+        "runAudit": "Run audit now",
+        "auditOk": "Audit finished: no problems",
+        "auditFound": "Audit finished: {codes}",
+        "switchToV2": "Switch back to standard",
+        "switchToLegacy": "Use the fallback planner",
+        "switchTitle": "Switch the planner?",
+        "switchBody": "Every campaign's queue is planned again with the {mode} planner. Planned times change; nothing already sent is affected.",
+        "switched": "Planner set to {mode}. The queue is being rebuilt.",
+        "incidentsTitle": "Incidents",
+        "noIncidents": "No incidents recorded.",
+        "status": {
+          "open": "Open",
+          "resolved": "Resolved"
+        },
+        "severity": {
+          "critical": "Critical",
+          "warning": "Warning",
+          "info": "Info"
+        },
+        "modeSwitch": "Planner switched from {from} to {to}",
+        "trial": "Trial rebuild: {result}",
+        "trialKept": "kept",
+        "trialRejected": "not better, rolled back",
+        "codes": {
+          "duplicate_slot": "A step planned twice for one lead",
+          "slot_non_sending_day": "Planned on a day the campaign doesn't send",
+          "slot_outside_hours": "Planned outside the sending hours",
+          "slot_in_past": "Planned in the past (over 30 min)",
+          "slot_inbox_unassigned": "Planned on a mailbox the campaign doesn't use",
+          "slot_inbox_paused": "Planned on a paused mailbox",
+          "slot_campaign_paused": "Planned for a paused campaign",
+          "over_capacity": "A mailbox planned past its daily limit",
+          "min_gap_violation": "Sends closer than the mailbox's wait",
+          "missing_next_step": "A lead's next step isn't planned though there's room",
+          "half_inbox_underuse": "Some mailboxes full while another sits idle",
+          "slot_beyond_horizon": "Planned past the planning horizon",
+          "idle_capacity_with_demand": "Capacity unused while leads wait",
+          "global_rebuild_stale": "No full rebuild in 48 hours",
+          "global_rebuild_failed": "A full rebuild failed",
+          "queue_audit_error": "The audit itself failed",
+          "mode_switched_to_legacy": "Switched to the fallback planner"
+        }
+      },
+      "strategies": {
+        "priority": {
+          "label": "Priority",
+          "hint": "The campaign at the top of the list fills each mailbox's daily capacity first; the next one gets what's left."
+        },
+        "round_robin": {
+          "label": "Round robin",
+          "hint": "Campaigns take turns, so each gets a fair share of every mailbox's capacity."
+        }
+      },
+      "strategy": {
+        "title": "Scheduling strategy",
+        "intro": "How campaigns that share mailboxes split each day's sending capacity.",
+        "saved": "Strategy set to {name}. The queue is being rebuilt.",
+        "confirmTitle": "Change the strategy?",
+        "confirmBody": "Campaigns have leads, so every queue is planned again with the new strategy. Planned send times change; nothing already sent is affected.",
+        "confirm": "Change and rebuild"
+      },
+      "hook": {
+        "title": "Pre-send hook",
+        "intro": "Before an email goes out, MailCRM can ask your own system whether to send it (allow), skip the lead (deny) or wait (hold). For example: don't email someone who is already a customer.",
+        "unavailable": "The pre-send hook settings couldn't be loaded.",
+        "active": "On",
+        "inactive": "Off",
+        "url": "URL",
+        "urlHint": "Must be https (http only for localhost). Leave empty to turn the hook off.",
+        "secret": "Signing secret",
+        "secretKeep": "Saved. Leave empty to keep it.",
+        "secretNone": "Optional",
+        "secretHint": "Each request is signed with it (X-MailCRM-Signature), so your system can check the request came from MailCRM. Stored encrypted.",
+        "clearSecret": "Remove the saved secret",
+        "onError": "If the hook fails or is slow (3 s)",
+        "onErrors": {
+          "allow": "Send anyway",
+          "hold": "Hold and ask again later"
+        },
+        "scope": "Ask before",
+        "scopes": {
+          "first": "The first email only",
+          "all": "Every email"
+        },
+        "fields": "Lead details sent",
+        "fieldSets": {
+          "minimal": "Id and email",
+          "contact": "Also name, company and custom fields"
+        },
+        "contract": "What the request and answers look like",
+        "contractHint": "Answers are remembered for 30 days. A hold is asked again after retry_after_seconds (6 hours by default, at most 7 days).",
+        "saved": "Pre-send hook saved",
+        "off": "Pre-send hook turned off"
+      },
+      "tabs": {
+        "label": "Settings sections",
+        "mailbox": "Mailbox",
+        "general": "General",
+        "setup": "Setup",
+        "integrating": "Integrating"
+      },
+      "about": {
+        "title": "About",
+        "intro": "Which MailCRM this is.",
+        "version": "Version",
+        "mode": "Mode",
+        "docs": "The full guide is docs/mailcrm.md in the tejotime-owner-web repository.",
+        "unavailable": "The version couldn't be read."
+      },
+      "apiKeys": {
+        "title": "API keys",
+        "intro": "Keys let your scripts and n8n workflows use the MailCRM API. A key reaches only the areas you give it, and it is shown once: copy it straight away.",
+        "createTitle": "Create an API key",
+        "name": "Name",
+        "namePlaceholder": "e.g. n8n workflows",
+        "expires": "Expires after (days)",
+        "expiresPlaceholder": "Never",
+        "expiresHint": "Leave blank for a key that doesn't expire.",
+        "access": "Access",
+        "accessHint": "Read lets the key look; Read & write also lets it add, change and delete.",
+        "presets": "Quick picks:",
+        "allRead": "Read everything",
+        "allWrite": "Read & write everything",
+        "clear": "Clear",
+        "cols": {
+          "area": "Area",
+          "none": "None",
+          "read": "Read",
+          "write": "Read & write",
+          "name": "Name",
+          "key": "Key",
+          "scopes": "Access",
+          "created": "Created",
+          "lastUsed": "Last used",
+          "expires": "Expires"
+        },
+        "radioLabel": "{area}: {access}",
+        "create": "Create key",
+        "needName": "Name the key.",
+        "needScope": "Choose at least one area.",
+        "badDays": "Enter whole days from 1 to 3650, or leave it blank.",
+        "createdTitle": "Your new API key",
+        "createdHint": "Copy it now. It isn't stored and can't be shown again; if you lose it, revoke it and create another.",
+        "createdToast": "API key created",
+        "usage": "Use it like this:",
+        "empty": "No API keys yet.",
+        "neverUsed": "Not yet",
+        "noExpiry": "Never",
+        "expired": "Expired",
+        "accessRead": "read",
+        "accessReadWrite": "read & write",
+        "accessWrite": "write",
+        "revoke": "Revoke",
+        "revokeLabel": "Revoke {name}",
+        "revokeTitle": "Revoke this API key?",
+        "revokeBody": "Anything using “{name}” ({prefix}…) stops working at once. This can't be undone.",
+        "revoked": "API key revoked",
+        "howTo": "How to call the API",
+        "howToBase": "Base URL: {base}",
+        "howToHeader": "Send the key as X-API-Key: <key>, or as Authorization: Bearer <key>.",
+        "howToPaths": "The paths and answers are the panel's own: GET {base}/campaigns lists campaigns, POST {base}/campaigns/<id>/leads adds leads, and so on (docs/mailcrm.md, API).",
+        "howToScopes": "A GET needs the area's Read; any other method needs Read & write. A missing scope is a 403 (MISSING_SCOPE); a wrong, expired or revoked key is a 401. No key can reach the API keys themselves.",
+        "unavailable": "The API keys couldn't be loaded. Reload the page to try again."
+      }
+    }
   }
 }

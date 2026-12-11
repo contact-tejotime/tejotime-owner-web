@@ -15,16 +15,23 @@ const STATUS_OPTIONS = (["sending", "completed", "cancelled", "with_failures"] a
 }));
 
 /**
- * A WACRM broadcast (docs/wacrm.md) goes through the same sender, so it is listed here too: under its
- * broadcast name, with a WACRM badge, and it opens on its WACRM page (a full page load: WACRM is the
- * other root layout).
+ * A WACRM broadcast or campaign send (docs/wacrm.md) goes through the same sender, so it is listed
+ * here too: under its WACRM name, with a WACRM badge, and it opens on its WACRM page (a full page
+ * load: WACRM is the other root layout). A campaign send opens its campaign, which is where it is
+ * paused, cancelled and retried; WhatsApp Messaging's own Cancel would strand its stores.
  */
 function batchHref(b: WhatsAppBatch): string {
-  return b.source === "wacrm" ? `/wacrm/broadcasts/${b.id}` : `/whatsapp/batches/${b.id}`;
+  if (b.source === "wacrm") return `/wacrm/broadcasts/${b.id}`;
+  if (b.source === "wacrm_campaign" && b.campaignId) return `/wacrm/campaigns/${b.campaignId}`;
+  return `/whatsapp/batches/${b.id}`;
+}
+
+function isWacrm(b: WhatsAppBatch): boolean {
+  return b.source === "wacrm" || b.source === "wacrm_campaign";
 }
 
 function batchLabel(b: WhatsAppBatch): string {
-  return b.source === "wacrm" ? (b.name ?? b.templateLabel) : b.templateLabel;
+  return isWacrm(b) ? (b.name ?? b.templateLabel) : b.templateLabel;
 }
 
 /**
@@ -58,7 +65,7 @@ export default function HistoryTable({
       ],
       ...batches.map((b) => [
         formatDateTime(b.createdAt),
-        b.source === "wacrm" ? `${batchLabel(b)} (${t.whatsapp.wacrmBadge})` : b.templateLabel,
+        isWacrm(b) ? `${batchLabel(b)} (${t.whatsapp.wacrmBadge})` : b.templateLabel,
         b.createdBy ?? t.whatsapp.unknownAdmin,
         String(b.total),
         String(b.counts.sent),
@@ -106,7 +113,7 @@ export default function HistoryTable({
                 </td>
                 <td>
                   {batchLabel(b)}{" "}
-                  {b.source === "wacrm" && (
+                  {isWacrm(b) && (
                     <span className="badge badge-active" title={t.whatsapp.wacrmBadgeTitle}>
                       {t.whatsapp.wacrmBadge}
                     </span>

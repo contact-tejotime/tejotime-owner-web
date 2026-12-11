@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { z } from 'zod';
 import { parseCustomerDataKey } from '../lib/customer-crypto';
+import { parseEnvMailboxes } from '../lib/mailcrm-mailbox-config';
 import { DEFAULT_SMS_COUNTRY_CODES, DEFAULT_WHATSAPP_COUNTRY_CODES, parseCountryCodes } from '../lib/sms-country';
 
 /**
@@ -173,6 +174,14 @@ const schema = z.object({
   /** The gap between two marketing sends, in ms (~1 message a second). Only the smoke test lowers it. */
   WHATSAPP_MARKETING_SEND_INTERVAL_MS: blankAsUnset(z.coerce.number().int().min(50).max(60_000).default(1000)),
   /**
+   * WACRM Campaigns (docs/wacrm.md "Campaigns"): the most UNIQUE numbers our templates may reach in
+   * a rolling 24 hours (WhatsApp Messaging, broadcasts, campaigns and the inbox together). A
+   * campaign's batch that would pass it is held ("Send only N now" or wait), a batch going at its
+   * own time sends only what fits, and it is the wizard's default batch size. Set it at or below the
+   * sender's Meta messaging limit (WhatsApp Manager → the number → Messaging limit).
+   */
+  WHATSAPP_DAILY_CAP: blankAsUnset(z.coerce.number().int().min(1).max(1_000_000).default(200)),
+  /**
    * WACRM's template manager (docs/wacrm.md): the WhatsApp Business ACCOUNT id (WhatsApp Manager →
    * Account tools, not the phone number id) whose templates it lists, creates, edits and deletes.
    * The token then also needs whatsapp_business_management. Blank ⇒ the manager is read-only.
@@ -210,6 +219,10 @@ const schema = z.object({
    * turning one on must not silently turn the other on. OFF by default; with it on but no key the
    * endpoint answers 503 — there is no key-free fallback for reading an arbitrary web page.
    * Groq only (OpenAI-compatible wire format). Server-side only, never a NEXT_PUBLIC_* variable.
+   *
+   * MailCRM's AI reply classifier uses this key and model too (owner, 2026-12-11; docs/mailcrm.md
+   * §5D.1): it has no provider settings of its own. Its on switch is in MailCRM → Settings →
+   * Features; AUTOFILL_ENABLED does not gate it, and it does not turn the autofill on.
    */
   AUTOFILL_ENABLED: boolish(false),
   AUTOFILL_API_KEY: z.string().default(''),
@@ -236,6 +249,55 @@ const schema = z.object({
   /** Reserved for the (not-yet-built) no-Google-key web-search fallback. Groq's web-search model. */
   AUTOFILL_FALLBACK_MODEL: z.string().default('groq/compound'),
 
+  /**
+   * MailCRM (docs/mailcrm.md): the platform owner's cold-email CRM, sending through Zoho Mail only.
+   * Always on: there is no switch, so every process that has this database runs MailCRM's jobs. For
+   * a local run against a shared database set MAILCRM_TEST_TO, which diverts every send to one address.
+   *
+   * The mailboxes and their Zoho app passwords are declared HERE (MAILCRM_MAILBOXES, validated by
+   * lib/mailcrm-mailbox-config.ts), read from env on every use and never stored. The panel can't add
+   * a mailbox. Server-side only — never a NEXT_PUBLIC_* variable.
+   */
+  /** `development` shows the dev-only tools (validate queue, simulated opens, seconds in times). */
+  MAILCRM_MODE: z.enum(['production', 'development']).default('production'),
+  /** Divert EVERY real send to this one address, like WHATSAPP_TEST_TO. Blank = real recipients. */
+  MAILCRM_TEST_TO: z.string().trim().default(''),
+  MAILCRM_MAILBOXES: z.string().default(''),
+  /**
+   * Zoho Mail's servers for organisation (own-domain) accounts, shared by every mailbox. The domain
+   * follows the Zoho data centre the account lives in: zoho.in (India, the default), zoho.com,
+   * zoho.eu, zoho.com.au, zoho.jp, zohocloud.ca, zoho.sa. 465 = SSL, 587 = STARTTLS.
+   */
+  MAILCRM_SMTP_HOST: blankAsUnset(z.string().trim().default('smtppro.zoho.in')),
+  MAILCRM_SMTP_PORT: blankAsUnset(z.coerce.number().int().min(1).max(65535).default(465)),
+  /** Replies and bounces are read over IMAP (Zoho: Settings → Mail Accounts → IMAP Access on). Set blank = send only. */
+  MAILCRM_IMAP_HOST: z.string().trim().default('imappro.zoho.in'),
+  MAILCRM_IMAP_PORT: blankAsUnset(z.coerce.number().int().min(1).max(65535).default(993)),
+  /** Public base for tracking links and unsubscribe pages. Blank ⇒ APP_BASE_URL. */
+  MAILCRM_PUBLIC_BASE_URL: blankAsUnset(z.string().url().optional()),
+  /** The admin panel's address, for the links in notification e-mails. Blank = e-mails without links. */
+  MAILCRM_PANEL_URL: blankAsUnset(z.string().url().optional()),
+  /**
+   * The proxies allowed to tell MailCRM a client's address (comma-separated IPs or CIDRs). Opens,
+   * clicks, known IPs and the public routes' rate limits then read CF-Connecting-IP, True-Client-IP,
+   * X-Forwarded-For, X-Real-IP or Forwarded, on connections from these addresses only. Blank: the
+   * address the whole API uses (`trust proxy 1`: what the one proxy in front saw). Set it when more
+   * than one proxy sits in front, such as Cloudflare before the host (docs/mailcrm.md).
+   */
+  MAILCRM_TRUSTED_PROXIES: blankAsUnset(z.string().optional()),
+  /** Tests only (the smoke test's local stand-in server): SMTP without TLS on a port other than 465/587. Never in a deployment. */
+  MAILCRM_SMTP_ALLOW_PLAIN: boolish(false),
+  /**
+   * Email verification's Mailtester Ninja key (docs/mailcrm.md §5D.2). It comes from here, never from
+   * Settings (owner, 2026-12-11), like the AI classifier's AUTOFILL_API_KEY: its settings
+   * (`/settings/email-verification`, API-only since the panel stopped showing verification later that
+   * day) only switch it on, after a passed test, and test it. Blank = it can't be switched on, and
+   * leads are sent unverified.
+   */
+  MAILCRM_MAILTESTER_API_KEY: z.string().default(''),
+  /** Overridable only so the smoke test can point it at a local stand-in: never set it in a deployment. */
+  MAILCRM_MAILTESTER_URL: blankAsUnset(z.string().url().default('https://happy.mailtester.ninja/ninja')),
+
   OTP_LENGTH: z.coerce.number().int().min(4).max(8).default(4),
   OTP_TTL_SECONDS: z.coerce.number().int().positive().default(300),
   OTP_MAX_ATTEMPTS: z.coerce.number().int().positive().default(5),
@@ -247,6 +309,11 @@ const schema = z.object({
       path: ['ENCRYPTION_DATA_KEY'],
       message: 'Required: the key of the database DATABASE_URL points at (docs/customer-data-encryption.md)',
     });
+  }
+  // A bad mailbox entry stops the boot here, not the first send hours later.
+  const mailboxes = parseEnvMailboxes(v.MAILCRM_MAILBOXES);
+  if (!mailboxes.ok) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['MAILCRM_MAILBOXES'], message: mailboxes.error });
   }
 });
 
