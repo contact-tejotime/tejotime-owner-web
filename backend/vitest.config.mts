@@ -9,6 +9,13 @@ import { defineConfig } from 'vitest/config';
 // - MAILCRM_MAILTESTER_API_KEY / _URL: email verification's tests set a key of their own and stub the
 //   network. A developer's real Mailtester key must never reach a test, and a stand-in URL left in
 //   .env would change the address the tests expect.
+//
+// setupFiles: tests/setup/loopback-servers.ts keeps every server a test starts on 127.0.0.1, where
+// one can never share a port with another test file's 127.0.0.1 stand-in (the stray 404s of parallel
+// runs; see that file).
 export default defineConfig({
-  test: { env: { ENCRYPTION_DATA_KEY: '', MAILCRM_PANEL_URL: '', MAILCRM_MAILTESTER_API_KEY: '', MAILCRM_MAILTESTER_URL: '' } },
+  test: {
+    env: { ENCRYPTION_DATA_KEY: '', MAILCRM_PANEL_URL: '', MAILCRM_MAILTESTER_API_KEY: '', MAILCRM_MAILTESTER_URL: '' },
+    setupFiles: ['tests/setup/loopback-servers.ts'],
+  },
 });

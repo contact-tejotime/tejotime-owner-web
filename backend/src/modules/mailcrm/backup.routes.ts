@@ -33,13 +33,17 @@ import {
 } from './backup.schemas';
 
 /**
- * Settings → Setup → Backups (Quickly's /api/settings/backup; docs/mailcrm.md §Backups). Settings,
- * runs, downloads and copies work with an API key's `backup` scope; the three restore steps are the
- * owner's, from the panel only.
+ * Backups (Quickly's Settings → Backup & restore, /api/settings/backup; docs/mailcrm.md §Backups), with
+ * no screen since 2026-12-11 (owner). Settings, runs, downloads and copies work with an API key's
+ * `backup` scope; the three restore steps, and staging a copy for them, only with the owner's own
+ * sign-in.
  */
 
-/** Restoring replaces every MailCRM table: the owner does it from the panel, never with a key. */
-const panelOnly = refuseApiKeyWith('Restoring a backup is done from the panel; an API key cannot do it');
+/**
+ * Restoring replaces every MailCRM table, so a key may never do it. The answer said "done from the
+ * panel" until the panel lost its restore screen (2026-12-11); it now says who can.
+ */
+const ownerSignInOnly = refuseApiKeyWith('Only the owner, signed in, can restore a backup; an API key cannot do it');
 
 const attachment = (res: Response, name: string, size: number | null) => {
   res.status(200);
@@ -136,7 +140,7 @@ mailcrmRouter.delete(
 /** Restore from a stored copy: step 1, as for an upload. */
 mailcrmRouter.post(
   '/settings/backup/copies/:name/stage',
-  panelOnly,
+  ownerSignInOnly,
   limiters.mailcrmBackup,
   validate({ params: backupCopyParam }),
   asyncHandler(async (req: Request, res: Response) => {
@@ -151,7 +155,7 @@ mailcrmRouter.post(
  */
 mailcrmRouter.post(
   '/settings/backup/restore/metadata',
-  panelOnly,
+  ownerSignInOnly,
   limiters.mailcrmBackup,
   asyncHandler(async (req: Request, res: Response) => {
     if (Number(req.headers['content-length'] ?? 0) > MAX_BACKUP_BYTES) {
@@ -164,7 +168,7 @@ mailcrmRouter.post(
 /** Step 2: the password (when encrypted) and a full read of the file. Answers with the confirmation token. */
 mailcrmRouter.post(
   '/settings/backup/restore/preview',
-  panelOnly,
+  ownerSignInOnly,
   limiters.mailcrmRestorePreview,
   validate({ body: restoreCheckBody }),
   asyncHandler(async (req: Request, res: Response) => {
@@ -175,7 +179,7 @@ mailcrmRouter.post(
 /** Step 3: replaces MailCRM's data. The panel reloads afterwards (Quickly's X-Quickly-Reload). */
 mailcrmRouter.post(
   '/settings/backup/restore/execute',
-  panelOnly,
+  ownerSignInOnly,
   limiters.mailcrmBackup,
   validate({ body: restoreExecuteBody }),
   asyncHandler(async (req: Request, res: Response) => {

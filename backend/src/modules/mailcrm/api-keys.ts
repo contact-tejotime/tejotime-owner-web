@@ -69,7 +69,7 @@ export const API_KEY_AREAS: readonly ApiKeyArea[] = [
     read: 'Webhooks, AI, email verification, known IPs, pre-send hook, sending settings, MCP setup',
     write: 'Change those settings, including the scheduling engine',
   },
-  { area: 'backup', label: 'Backups', read: 'Backup settings, stored copies and downloads', write: 'Change backup settings, run a backup, delete copies (restoring needs the panel)' },
+  { area: 'backup', label: 'Backups', read: 'Backup settings, stored copies and downloads', write: 'Change backup settings, run a backup, delete copies (not restore: only the owner, signed in, can restore)' },
 ];
 
 export const API_KEY_SCOPES: readonly string[] = API_KEY_AREAS.flatMap((a) =>

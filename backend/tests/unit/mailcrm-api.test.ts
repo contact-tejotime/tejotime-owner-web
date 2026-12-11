@@ -263,6 +263,13 @@ describe('MailCRM API keys and MCP', { timeout: 60_000 }, () => {
       const res = await request(a)[method](BASE + path).set('x-api-key', key).set('x-forwarded-for', nextIp()).send({ name: 'x', scopes: ['leads:read'] });
       expect(res.status, `${method} ${path}`).toBe(403);
     }
+    // Nor stage or restore a backup. The answer says who can: it said "done from the panel" until the
+    // panel lost its restore screen (2026-12-11).
+    for (const path of ['/settings/backup/copies/a.mcbk/stage', '/settings/backup/restore/metadata', '/settings/backup/restore/preview', '/settings/backup/restore/execute']) {
+      const res = await request(a).post(BASE + path).set('x-api-key', key).set('x-forwarded-for', nextIp()).send({ restoreToken: 'x'.repeat(16) });
+      expect(res.status, path).toBe(403);
+      expect(res.body.error.message, path).toBe('Only the owner, signed in, can restore a backup; an API key cannot do it');
+    }
     expect(exec.mock.calls.some(([sql]) => sql.startsWith('update mailcrm_api_key set revoked'))).toBe(false);
     expect(one.mock.calls.some(([sql]) => sql.startsWith('insert into mailcrm_api_key'))).toBe(false);
   });
