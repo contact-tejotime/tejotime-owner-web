@@ -115,8 +115,16 @@ async function main() {
   const noScope = await api('GET', '/mailboxes', { key });
   ok(noScope.status === 403 && noScope.json.error?.code === 'MISSING_SCOPE', `a missing scope is 403 MISSING_SCOPE (${noScope.status})`);
   ok((await api('GET', '/settings/api-keys', { key })).status === 403, 'no key reaches the key routes');
-  const keyRestore = await api('POST', '/settings/backup/restore/execute', { key, body: { restoreToken: 'x'.repeat(20) } });
-  ok(keyRestore.status === 403 && /panel/.test(keyRestore.json.error?.message ?? ''), 'no key can restore, whatever its scopes');
+  // Nor stage or restore a backup, and the answer says who can. It said "done from the panel" until
+  // the panel lost its restore screen (2026-12-11). The guard runs before the backup limiter, so
+  // these four spend none of the 20 backup requests.
+  for (const path of ['/settings/backup/copies/a.mcbk/stage', '/settings/backup/restore/metadata', '/settings/backup/restore/preview', '/settings/backup/restore/execute']) {
+    const keyRestore = await api('POST', path, { key, body: { restoreToken: 'x'.repeat(20) } });
+    ok(
+      keyRestore.status === 403 && keyRestore.json.error?.message === 'Only the owner, signed in, can restore a backup; an API key cannot do it',
+      `no key can restore, whatever its scopes, and the 403 says who can: ${path} (${keyRestore.status})`,
+    );
+  }
   ok((await api('GET', '/settings/backup/config', { key })).status === 200, 'backup:read reads the backup settings');
 
   console.log('\nMCP');

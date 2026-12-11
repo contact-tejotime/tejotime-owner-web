@@ -888,7 +888,9 @@ owner session.
   - A key lacking the scope gets 403 `MISSING_SCOPE`.
   - Some paths no key can reach (403 `FORBIDDEN`), whatever its scopes:
     - the key routes themselves, so a key can't make more keys;
-    - the three restore steps, and staging a stored copy for a restore (the panel only);
+    - the three restore steps, and staging a stored copy for a restore: only the owner, signed in,
+      can do those, and the 403 says so. Until 2026-12-11 it said "done from the panel", but the
+      panel has had no restore screen since then (the key form's Backups area followed);
     - any path not in the map, so a route added later is closed to keys until it is mapped.
 - **Limits:**
   - at most 50 active keys per admin (409 `API_KEY_LIMIT`);
@@ -1012,8 +1014,9 @@ Quickly's Settings → Backup & restore, for MailCRM's own data.
   - **Backups:** an API key with the `backup` scopes can still change the settings, run a backup,
     and list, download and delete copies. A schedule set before keeps running. Preprod had none:
     no `backup` setting.
-  - **Restore** now has no screen at all. Its three steps answer only to the panel's own admin
-    token, never an API key.
+  - **Restore** now has no screen at all. Its three steps, and staging a stored copy for them,
+    answer only to the owner's own sign-in (the admin token), never an API key. A key gets 403
+    `FORBIDDEN`, "Only the owner, signed in, can restore a backup; an API key cannot do it".
 
   The bullets below are what the screen did.
 - **Settings → Setup → Backups (removed):**
@@ -1532,7 +1535,8 @@ API keys add their own limits (§5E.1).
   - They hold no mailbox password.
   - An encrypted file needs its password even to be checked; only the summary (counts and masked
     addresses) is readable without it.
-  - Restore is the panel's alone, with a token that works once.
+  - Restore needs the owner's own sign-in, never an API key, and a token that works once. It has
+    had no screen since 2026-12-11.
 - **Secrets:**
   - Zoho app passwords exist only in env. They are never stored, never in an answer, and never in a
     log: env errors name the entry, and Diagnose redacts the credentials.
@@ -1674,7 +1678,9 @@ The admin panel needs nothing new (`BACKEND_API_BASE_URL` as before).
   - `tests/unit/mailcrm-api.test.ts` (Phase 7): every route of the router walked to its scope (a
     route added later is refused until mapped), the key format and hashing, the 401s, the 429
     after 30 rejected keys, `/me`, and MCP (initialize, the tools filtered by scope, calls, the
-    origin and version checks).
+    origin and version checks). Since 2026-12-11 it also checks that a key with every scope gets
+    403 "Only the owner, signed in, can restore a backup…" on the four restore paths. Run against
+    the old "done from the panel" message, that check failed; the file passes 13/13.
   - `tests/unit/mailcrm-backup.test.ts` (Phase 7): plain and encrypted files round-trip byte for
     byte, and the summary is readable without the password, with addresses masked. A wrong
     password, a changed hint, a flipped byte or a cut-off file all fail. Also the cron schedule, the
@@ -1714,17 +1720,39 @@ The admin panel needs nothing new (`BACKEND_API_BASE_URL` as before).
   - **The whole backend suite** (`npx vitest run`, 2026-12-11, after the verification change):
     88 files, 1380 tests passed. After the `VERIFICATION_OFF` wording (the same day): 88 files, 1381
     tests passed on the second run. The first run had two stray 404s, the collision below, in
-    `mailcrm-routes` and `public-chat`; both files pass alone (29/29).
-    - **Parallel files can collide, which shows as a stray 404.** On 2026-12-11 a supertest request
-      sometimes got a 404 from an unrelated route: 1 full run in 3, and 4 runs in 6 of the MailCRM
-      files alone (`login-rate-limit`, `mailcrm-routes`, `mailcrm-api`). Each file passes alone.
+    `mailcrm-routes` and `public-chat`; both files pass alone (29/29). After the collision's fix
+    and the restore message (the same day): 89 files, 1384 tests passed, both with `backend/.env`
+    and without one (`DOTENV_CONFIG_PATH=/nonexistent/.env`, as in CI).
+    - **Parallel files could collide, which showed as a stray 404 (fixed 2026-12-11).** A supertest
+      request sometimes got a 404 from an unrelated route: 1 full run in 3, and 4 runs in 6 of the
+      MailCRM files alone (`login-rate-limit`, `mailcrm-routes`, `mailcrm-api`). Each file passed
+      alone.
     - **Cause,** shown on macOS with two node processes:
       - supertest listens on all interfaces, at a port the OS picks;
       - other files keep stand-ins open on `127.0.0.1`;
-      - once the port counter wraps, the OS can hand supertest a port such a stand-in holds, and
-        the stand-in then answers.
-    - **Until it's fixed:** run again, or run the file alone. The fix is to make every test server
-      listen on `127.0.0.1`.
+      - the OS can hand an all-interfaces listen a port such a stand-in holds (200 times in 200 in
+        a trial; a `127.0.0.1` listen got such a port 0 times), and the stand-in then answers
+        requests to `127.0.0.1:<port>`.
+    - **Fix:** `tests/setup/loopback-servers.ts`, a setup file in `vitest.config.mts`, makes every
+      server a test starts without a host listen on `127.0.0.1`. There the OS never hands out a port
+      another `127.0.0.1` listener holds.
+      - It wraps Node's `net.Server#_listen2`, which binds at once, so supertest still reads its port
+        straight after `listen`.
+      - If a later Node drops `_listen2`, the setup file fails the run rather than losing the fix
+        quietly.
+    - **Regression test:** `tests/unit/test-servers.test.ts`, 3 tests.
+      - A listen with no host binds `127.0.0.1` and knows its port at once.
+      - It is refused (`EADDRINUSE`) a port a `127.0.0.1` stand-in holds.
+      - supertest still works.
+
+      Without the setup file the first two fail on macOS: the listen binds `::`, and no error comes.
+      On Linux the second passes either way, because there the two binds always clash.
+    - **Under load** (2026-12-11, macOS): a helper process held 1,000 ports on `127.0.0.1`,
+      answering `STRAY`, and kept listening on more.
+      - With the setup file, 3 full runs all passed, 1384/1384.
+      - Without it, 3 runs alternated with those each had 3 or 4 stray answers: 11 in all, in 10
+        files, besides the regression test's two designed failures. One answer was the helper's own
+        body (`expected 'STRAY' to be 'NOT_FOUND'`).
     - A WhatsApp webhook test (`whatsapp-webhook.test.ts`, not MailCRM) can time out when the
       machine is busy: its first case builds the whole app inside a 30-second limit. It did so
       after Phase 6, and in an earlier Phase 7 run with the test servers still up. Run alone, the
@@ -2015,7 +2043,9 @@ The admin panel needs nothing new (`BACKEND_API_BASE_URL` as before).
   stand-in webhook receiver on 127.0.0.1. Its restore replaces every MailCRM table of the
   throwaway database. It proves:
   - **API keys:** created once (the key is never stored), listed without the key, reaching only
-    their scopes and never the key routes or the restore, and stopping when revoked;
+    their scopes and never the key routes or the restore, and stopping when revoked. On the four
+    restore paths (staging a copy and the three steps) a key gets 403 "Only the owner, signed in,
+    can restore a backup…" (since 2026-12-11; it checked for "panel" before);
   - **MCP over a key:** initialize, `tools/list` filtered by scope, and `tools/call`;
   - **backup settings:** the cron and webhook checks, with the header and password stored sealed;
   - **Run now:** a copy in the bucket, and the same bytes posted to the webhook; only the newest
@@ -2028,7 +2058,10 @@ The admin panel needs nothing new (`BACKEND_API_BASE_URL` as before).
       queue rebuild requested;
     - a plain file and a stored copy restoring too.
 
-  Last run on 2026-12-11 (after the queue-lock change): 69/69.
+  Last run on 2026-12-11 (after the queue-lock change): 69/69. After the restore message, on a
+  throwaway Docker Postgres and an API on port 8081 (the same day): 72/72. The same script against
+  the code just before (commit `f6e1b73`, same database and settings): 68 passed, 4 failed, the four
+  restore checks.
 - **Campaigns smoke** (`scripts/smoke-mailcrm-campaigns.mjs`, the parity gate). Every §13.2
   campaign and lead rule, over real HTTP. A stand-in Mailtester Ninja and the stand-in SMTP server
   answer, and every campaign sends only on the day after tomorrow, so nothing is due during the
