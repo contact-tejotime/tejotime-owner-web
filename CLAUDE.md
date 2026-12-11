@@ -57,7 +57,7 @@ app has its own `package.json`, `package-lock.json`, and `node_modules`.
 |---|---|---|---|
 | `backend/` | `tejotime-api` | Express 4 + TypeScript + Postgres (no ORM) + Socket.IO + node-cron | 8080 |
 | `frontend/` | `tejotime-web` | Next.js 16 / React 19 — marketing site + public customer microsite | 3000 |
-| `admin-panel/` | `tejotime-admin` | Next.js 16 — **platform** admin (provisioning, analytics, billing, WhatsApp Messaging, WACRM) | 3001 |
+| `admin-panel/` | `tejotime-admin` | Next.js 16 — **platform** admin (provisioning, analytics, billing, WhatsApp Messaging, WACRM, MailCRM) | 3001 |
 | `owner-web/` | `tejotime-owner-web` | Next.js 16 — **business owner/staff** portal | 3002 |
 | `app/` | `tejotime-mobile` | Expo 56 / React Native 0.85 / expo-router — owner mobile app | Expo |
 | `docs/` | — | Written specification (see caveat below) | — |
@@ -258,6 +258,22 @@ observability/     health.ts (/healthz liveness, /readyz db-readiness), customer
   - It feeds three consumers, each in its own `try`: the customer messages, WhatsApp Messaging, and
     WACRM. WACRM takes store owners' messages to the marketing sender, and template review events
     ([docs/wacrm.md](docs/wacrm.md) §6).
+- **MailCRM** (`/admin/mailcrm/*`, [docs/mailcrm.md](docs/mailcrm.md), all 7 phases built
+  2026-12-10 to 2026-12-11) re-implements the functionality of Quickly (MIT, an Instantly-style
+  cold-email tool) for the platform owner: the admin panel's `/mailcrm`, owner-only, right under
+  WACRM. Its migrations (0053, 0055–0057) have been on the preprod database since 2026-12-11;
+  production has none.
+  - **Zoho Mail only** (owner decision 2026-12-10): SMTP to send, IMAP for replies. Gmail,
+    Outlook, OAuth and panel-added mailboxes were removed; don't bring them back without asking.
+  - **Built:** Zoho mailboxes and warm-up, campaigns, sequences and leads (CSV import), the sending
+    engine (queue, audit, tracking, unsubscribe), Unibox, analytics, health, notifications, AI reply
+    classification, verification, webhooks, API keys, MCP, backups and the n8n node, on the durable
+    job runner (`mailcrm_job`). The parity checklist against Quickly is docs/mailcrm.md §13.
+  - **Mailboxes come only from env:** `MAILCRM_MAILBOXES` holds each address and its Zoho app
+    password, and `MAILCRM_SMTP_*` / `MAILCRM_IMAP_*` hold the shared servers. Passwords are read
+    from env on every use and never stored; the panel can't add a mailbox or edit its connection.
+  - **Always on: no `MAILCRM_ENABLED` switch** (owner decision). Every API process runs its jobs,
+    so set `MAILCRM_TEST_TO` (diverts every send) for any local run against a shared database.
 
 ### Realtime (Socket.IO)
 
@@ -357,6 +373,12 @@ from the currency most of its deals used, and `fk_wacrm_deal_pipeline_currency`,
 deal in another currency than its pipeline was relabelled, its written amount kept.
 
 0052 drops `customer`'s two trigram indexes: they can't search encrypted text.
+
+0053 is MailCRM ([docs/mailcrm.md](docs/mailcrm.md) §6): every `mailcrm_*` table for all seven
+phases at once (mailboxes, leads, campaigns, queue, tracking, Unibox, integrations, jobs). It holds
+no mailbox credential (Zoho passwords are env-only); later phases' secrets are sealed with
+`seal()`; lead data is not (owner to confirm, §6.2). **Applied only to a throwaway database so far,
+not preprod.**
 
 **Customer names and phones are encrypted** (client 2026-12-08,
 [docs/customer-data-encryption.md](docs/customer-data-encryption.md)):

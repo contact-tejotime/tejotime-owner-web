@@ -4,14 +4,17 @@ import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import {
   listAudienceStores,
   previewAudience,
+  splitTypedNumbers,
   type AudienceConfig,
   type AudiencePreview,
   type AudienceStore,
+  type TypedStatus,
 } from '@wacrm/lib/broadcast-audience';
 import { Button } from '@wacrm/components/ui/button';
 import { Checkbox } from '@wacrm/components/ui/checkbox';
 import { Input } from '@wacrm/components/ui/input';
-import { Users, Loader2, ArrowRight, ArrowLeft, Search } from 'lucide-react';
+import { Textarea } from '@wacrm/components/ui/textarea';
+import { Users, Loader2, ArrowRight, ArrowLeft, Search, Phone } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 
 // WACRM: contacts are stores, so the CRM's "Upload CSV" audience is gone. So are its audience types
@@ -20,6 +23,12 @@ import { useTranslations } from 'next-intl';
 // server, after WhatsApp Messaging's exclusions (opted out, not on WhatsApp, ...), and says why the
 // rest are left out.
 const EXCLUSION_ORDER = ['opted_out', 'invalid', 'other_country', 'duplicate', 'demo'] as const;
+
+// Typed numbers (client, 2026-12-10): numbers that are not stores, e.g. for a first-time ad. The
+// server normalises and judges each one; this box only splits the text. The same cap as the server.
+const MAX_TYPED = 1000;
+const TYPED_DEBOUNCE_MS = 400;
+const TYPED_NOTE_ORDER = ['store', 'opted_out', 'invalid', 'other_country', 'duplicate'] as const satisfies readonly TypedStatus[];
 
 interface Step2Props {
   audience: AudienceConfig;
@@ -45,6 +54,19 @@ export function Step2SelectAudience({
     error: boolean;
   } | null>(null);
   const [storeSearch, setStoreSearch] = useState('');
+  // The box's text, as typed; the audience gets its numbers once typing pauses.
+  const [typedText, setTypedText] = useState(() => (audience.typedNumbers ?? []).join(', '));
+  const typedList = useMemo(() => splitTypedNumbers(typedText), [typedText]);
+  const typedSynced =
+    (typedList.length ? typedList : undefined)?.join('\n') === audience.typedNumbers?.join('\n');
+
+  useEffect(() => {
+    if (typedSynced) return;
+    const timer = setTimeout(() => {
+      onUpdate({ ...audience, typedNumbers: typedList.length ? typedList : undefined });
+    }, TYPED_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [typedSynced, typedList, audience, onUpdate]);
 
   useEffect(() => {
     let live = true;
@@ -69,14 +91,18 @@ export function Step2SelectAudience({
     setLoadingCount(true);
     let preview: AudiencePreview | null;
     try {
-      preview = await previewAudience({ type: 'all', contactIds: audience.contactIds });
+      preview = await previewAudience({
+        type: 'all',
+        contactIds: audience.contactIds,
+        ...(audience.typedNumbers ? { typedNumbers: audience.typedNumbers.slice(0, MAX_TYPED) } : {}),
+      });
     } catch {
       preview = null;
     }
     if (seq !== estimateSeq.current) return;
     setEstimate(preview);
     setLoadingCount(false);
-  }, [audience.contactIds]);
+  }, [audience.contactIds, audience.typedNumbers]);
 
   useEffect(() => {
     fetchEstimatedCount();
@@ -108,10 +134,14 @@ export function Step2SelectAudience({
     );
   }, [stores, searchTerm]);
 
-  /** Every store ticked is sent as no list at all, so "every store" still means all. */
+  /**
+   * Every store ticked is sent as no list at all, so "every store" still means all. The rest of
+   * the audience (the typed numbers) is kept.
+   */
   function setSelection(next: Set<string>) {
     const picked = selectableIds.filter((id) => next.has(id));
     onUpdate({
+      ...audience,
       type: 'all',
       contactIds: picked.length === selectableIds.length ? undefined : picked,
     });
@@ -135,9 +165,24 @@ export function Step2SelectAudience({
     setSelection(next);
   }
 
-  const isValid =
+  // What the server made of the typed numbers (only once the box and the estimate agree).
+  const typedVerdicts = typedSynced && !loadingCount ? (estimate?.typed ?? null) : null;
+  const typedCounts = useMemo(() => {
+    const counts: Partial<Record<TypedStatus, number>> = {};
+    for (const v of typedVerdicts ?? []) counts[v.status] = (counts[v.status] ?? 0) + 1;
+    return counts;
+  }, [typedVerdicts]);
+  const typedReach = (typedCounts.ok ?? 0) + (typedCounts.store ?? 0);
+  const typedNotSent = (typedVerdicts ?? [])
+    .filter((v) => v.status === 'invalid' || v.status === 'other_country')
+    .map((v) => v.input);
+  const typedStoreNames = [...new Set((typedVerdicts ?? []).filter((v) => v.status === 'store').map((v) => v.storeName ?? ''))];
+  const tooManyTyped = typedList.length > MAX_TYPED;
+
+  const hasStores =
     audience.contactIds === undefined ||
     (stores ? selectedCount > 0 : audience.contactIds.length > 0);
+  const isValid = !tooManyTyped && typedSynced && (hasStores || typedReach > 0);
 
   const excludedParts = estimate
     ? EXCLUSION_ORDER.filter((reason) => (estimate.excluded[reason] ?? 0) > 0).map((reason) =>
@@ -240,10 +285,71 @@ export function Step2SelectAudience({
                 })}
               </div>
             )}
-            {selectedCount === 0 && selectableIds.length > 0 && (
+            {selectedCount === 0 && selectableIds.length > 0 && typedList.length === 0 && (
               <p className="mt-2 text-xs text-amber-500">{t('selectAudience.pickAtLeastOne')}</p>
             )}
           </>
+        )}
+      </div>
+
+      {/* Typed numbers: a separate box, so a first-time ad can go to numbers that are not stores. */}
+      <div className="rounded-xl border border-border bg-card/50 p-4">
+        <div className="mb-1 flex items-center gap-2">
+          <Phone className="h-4 w-4 text-primary" />
+          <p className="text-sm font-medium text-foreground">{t('selectAudience.typed.title')}</p>
+          {typedList.length > 0 && (
+            <span className="text-xs text-muted-foreground">
+              {t('selectAudience.typed.entered', { count: typedList.length })}
+            </span>
+          )}
+        </div>
+        <p className="mb-3 text-xs text-muted-foreground">{t('selectAudience.typed.subtitle')}</p>
+        <Textarea
+          value={typedText}
+          onChange={(e) => setTypedText(e.target.value)}
+          placeholder={t('selectAudience.typed.placeholder')}
+          rows={3}
+          className="max-h-48 font-mono text-sm"
+          aria-invalid={tooManyTyped || undefined}
+        />
+        {tooManyTyped ? (
+          <p className="mt-2 text-xs text-red-600">{t('selectAudience.typed.tooMany')}</p>
+        ) : typedList.length > 0 && (!typedSynced || loadingCount) ? (
+          <p className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground">
+            <Loader2 className="h-3 w-3 animate-spin text-primary" />
+            {t('selectAudience.typed.checking')}
+          </p>
+        ) : typedVerdicts && typedVerdicts.length > 0 ? (
+          <div className="mt-2 space-y-1 text-xs">
+            <p className="text-foreground">
+              {[
+                t('selectAudience.typed.willGet', { count: typedReach }),
+                ...TYPED_NOTE_ORDER.filter((s) => (typedCounts[s] ?? 0) > 0).map((s) =>
+                  t(`selectAudience.typed.statuses.${s}`, { count: typedCounts[s] ?? 0 }),
+                ),
+              ].join(' · ')}
+            </p>
+            {typedNotSent.length > 0 && (
+              <p className="break-words text-red-600">
+                {t('selectAudience.typed.listInvalid', {
+                  list: typedNotSent.slice(0, 10).join(', ') + (typedNotSent.length > 10 ? ', …' : ''),
+                })}
+              </p>
+            )}
+            {typedStoreNames.length > 0 && (
+              <p className="break-words text-muted-foreground">
+                {t('selectAudience.typed.storeNames', {
+                  list: typedStoreNames.slice(0, 10).join(', ') + (typedStoreNames.length > 10 ? ', …' : ''),
+                })}
+              </p>
+            )}
+          </div>
+        ) : null}
+        {/* Every store starts ticked: typing numbers must not quietly send to all of them too. */}
+        {typedList.length > 0 && audience.contactIds === undefined && selectableIds.length > 0 && (
+          <p className="mt-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-600">
+            {t('selectAudience.typed.allStoresTicked', { count: selectableIds.length })}
+          </p>
         )}
       </div>
 

@@ -929,6 +929,7 @@
       "retryFailed": "Retry failed ({count})",
       "unknownError": "Unknown error",
       "unknownContact": "Unknown",
+      "typedNumber": "Typed number",
       "sendNow": "Send now",
       "sendPrompt": "Send this draft to its audience as it is now?",
       "stopSending": "Stop sending",
@@ -1008,6 +1009,25 @@
           "other_country": "Not in a WhatsApp country",
           "duplicate": "Duplicate number",
           "demo": "Demo store"
+        },
+        "typed": {
+          "title": "Typed numbers",
+          "subtitle": "Numbers that are not stores yet, e.g. for a first-time ad. Separate them with commas or new lines. A 10-digit number gets +91.",
+          "placeholder": "98765 43210, 91234 56780",
+          "entered": "{count, plural, =1 {# number entered} other {# numbers entered}}",
+          "checking": "Checking the numbers…",
+          "willGet": "{count, plural, =1 {# will get it} other {# will get it}}",
+          "statuses": {
+            "store": "{count, plural, =1 {# is a store (sent as the store)} other {# are stores (sent as the stores)}}",
+            "invalid": "{count} invalid",
+            "other_country": "{count} not in a WhatsApp country",
+            "opted_out": "{count} opted out before",
+            "duplicate": "{count} typed twice"
+          },
+          "listInvalid": "Not sent: {list}",
+          "storeNames": "Stores: {list}",
+          "allStoresTicked": "All {count, number} stores are ticked too, so they will get this broadcast as well. Deselect all to send only to the typed numbers.",
+          "tooMany": "At most 1,000 typed numbers in one broadcast."
         }
       },
       "personalize": {
@@ -1045,7 +1065,12 @@
           "review_url": "Google Review Link"
         },
         "sampleName": "John Doe",
-        "sampleCompany": "Acme Corp"
+        "sampleCompany": "Acme Corp",
+        "fallbackLabel": "For typed numbers",
+        "fallbackPlaceholder": "e.g. there",
+        "fallbackHint": "Typed numbers have no store details, so they get this instead.",
+        "previewTyped": "What a typed number gets",
+        "fallbackMissing": "Give <mono>{keys}</mono> a value for typed numbers before continuing."
       },
       "scheduleSend": {
         "title": "Review & Send",
@@ -1057,6 +1082,9 @@
         "audience": "Audience:",
         "audienceAll": "All contacts",
         "audienceSelected": "{count, plural, =1 {# chosen store} other {# chosen stores}}",
+        "audienceTyped": "{count, plural, =1 {# typed number} other {# typed numbers}}",
+        "audienceStoresAndTyped": "{stores} + {typed}",
+        "confirmSplit": "{stores, plural, =1 {# store} other {# stores}} and {typed, plural, =1 {# typed number} other {# typed numbers}}.",
         "variables": "Variables:",
         "variablesMapped": "{count} mapped",
         "saveDraft": "Save as Draft",

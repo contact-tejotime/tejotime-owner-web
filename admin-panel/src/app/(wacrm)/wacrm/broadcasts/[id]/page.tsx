@@ -669,7 +669,14 @@ export default function BroadcastDetailPage() {
                   return (
                     <TableRow key={recipient.id} className="border-border">
                       <TableCell className="font-medium text-foreground">
-                        {recipient.contact?.name ?? t('unknownContact')}
+                        {/* A number typed into the wizard has no store behind it (docs/wacrm.md §8). */}
+                        {recipient.typed_number ? (
+                          <span className="inline-flex items-center rounded-full border border-border bg-muted px-2 py-0.5 text-[11px] font-normal text-muted-foreground">
+                            {t('typedNumber')}
+                          </span>
+                        ) : (
+                          (recipient.contact?.name ?? t('unknownContact'))
+                        )}
                         {/* Only when it differs from the name, which is usually the store's name. */}
                         {recipient.contact?.company &&
                           recipient.contact.company.trim() !== (recipient.contact.name ?? '').trim() && (
@@ -687,6 +694,15 @@ export default function BroadcastDetailPage() {
                         >
                           {tStatus(rStatus.label)}
                         </span>
+                        {/* What they answered: for a typed number, the only place it shows. */}
+                        {recipient.reply_text && (
+                          <span
+                            className="mt-1 block max-w-xs truncate text-xs text-muted-foreground"
+                            title={recipient.reply_text}
+                          >
+                            “{recipient.reply_text}”
+                          </span>
+                        )}
                       </TableCell>
                       <TableCell className="text-muted-foreground">
                         {recipient.sent_at

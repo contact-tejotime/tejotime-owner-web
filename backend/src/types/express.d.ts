@@ -12,6 +12,8 @@ declare global {
        * instead of at their next login.
        */
       admin?: { id: string; mobile: string; role: 'owner' | 'employee' };
+      /** Set on MailCRM's API-key mount (/api/v1/mailcrm-api) only: the key and its scopes. */
+      mailcrmApiKey?: { id: string; scopes: string[] };
       /** Effective per-module access, resolved once per request by loadAccess(). */
       access?: ModuleAccess;
     }

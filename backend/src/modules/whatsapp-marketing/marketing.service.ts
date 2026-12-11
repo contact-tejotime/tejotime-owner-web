@@ -477,7 +477,8 @@ export async function listBatches(f: BatchListFilters) {
 interface MessageRow {
   id: string;
   batch_id: string;
-  business_id: string;
+  /** null for a number typed into a WACRM broadcast (migration 0054): no store behind it. */
+  business_id: string | null;
   store_name: string | null;
   phone: string;
   template_name: string;
@@ -524,9 +525,9 @@ const MESSAGE_SELECT = `
          m.error_code, m.error_message, m.reply_text, m.sent_at, m.delivered_at, m.read_at, m.failed_at,
          m.replied_at, m.resolved_at, m.created_at
     from whatsapp_message m
-    join business b on b.id = m.business_id`;
+    left join business b on b.id = m.business_id`;
 
-/** A batch's per-store table. */
+/** A batch's per-store table. A WACRM broadcast's typed numbers are rows with no store. */
 export async function batchMessages(batchId: string, status?: string) {
   await getBatch(batchId);
   const rows = await many<MessageRow>(

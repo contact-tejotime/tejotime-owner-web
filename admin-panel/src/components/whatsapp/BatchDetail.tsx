@@ -82,7 +82,11 @@ export default function BatchDetail({ batch, messages }: { batch: WhatsAppBatch;
               {rows.map((m) => (
                 <tr key={m.id}>
                   <td className="nm">
-                    <Link href={`/stores/${m.businessId}`}>{m.storeName || t.common.unnamed}</Link>
+                    {m.businessId ? (
+                      <Link href={`/stores/${m.businessId}`}>{m.storeName || t.common.unnamed}</Link>
+                    ) : (
+                      <span className="wa-muted">{t.whatsapp.typedNumber}</span>
+                    )}
                   </td>
                   <td style={{ whiteSpace: "nowrap" }}>{m.phoneDisplay}</td>
                   <td>

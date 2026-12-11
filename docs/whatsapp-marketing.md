@@ -350,6 +350,10 @@ transaction that inserts them; otherwise the sender would complete it as empty.
 
 **`whatsapp_message`:**
 - `id`, `batch_id`, `business_id`, `phone`, `template_name`, `language`;
+- `prospect_id`: since 0054, a WACRM broadcast's typed number ([wacrm.md](wacrm.md) §8). Such a row
+  has no `business_id` (`ck_whatsapp_message_recipient`: exactly one is set). The sender re-checks
+  and updates `wacrm_prospect` for it instead of `business`; a Stop or Meta's "stopped marketing"
+  opts the prospect out. A batch's per-store table shows it as "Typed number";
 - `components` (exactly what is sent), `wamid` (unique);
 - `status`: queued / sending / sent / delivered / read / replied / failed / skipped / cancelled;
 - `attempts`, `error_code`, `error_message`, `reply_text`;

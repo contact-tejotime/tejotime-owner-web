@@ -126,6 +126,25 @@ The bucket is private, so there is no CDN/public base URL: stored image URLs poi
 | `AUTOFILL_MODEL` | `openai/gpt-oss-120b` | Any Groq chat model that supports JSON mode |
 | `AUTOFILL_TIMEOUT_MS` | `20000` | Bounds the model call; the page fetch has its own 10s cap |
 
+### MailCRM ([mailcrm](./mailcrm.md))
+The platform owner's cold-email CRM in the admin panel. It sends through **Zoho Mail only**. It is
+always on: there is no master switch, so every API process runs its jobs. These are all of its
+variables (also in `backend/.env.example`). Engine tuning in later phases is code constants with
+Quickly's defaults, not env.
+
+| Var | Default | Notes |
+|---|---|---|
+| `MAILCRM_MAILBOXES` | — | One line of JSON: each Zoho address, its **app password** and an optional sender name, e.g. `[{"email":"support@tejotime.com","name":"TejoTime","password":"<zoho app password>"}]` ([mailcrm §4.1](./mailcrm.md#41-mailboxes-from-env)). The only way to add a mailbox. A bad entry stops the boot |
+| `MAILCRM_SMTP_HOST` / `_PORT` | `smtppro.zoho.in` / `465` | Zoho's SMTP server for the account's data centre (`zoho.in`, `zoho.com`, `zoho.eu`, …). 465 = SSL, 587 = STARTTLS |
+| `MAILCRM_IMAP_HOST` / `_PORT` | `imappro.zoho.in` / `993` | Zoho's IMAP server, for replies and bounces (needs IMAP Access on in Zoho). A blank host = send only |
+| `MAILCRM_TEST_TO` | — | Diverts **every** send to this address. Set it for any local run (backend/.env is the preprod DB) |
+| `MAILCRM_PUBLIC_BASE_URL` | `APP_BASE_URL` | Base of tracking links and unsubscribe pages (Phase 3) |
+| `MAILCRM_PANEL_URL` | — | The admin panel's address, for the "View in MailCRM" links in notification e-mails (Phase 5). Blank = e-mails without links |
+| `MAILCRM_TRACKING_CNAME_UI` | `true` | Offer "DNS setup" (a CNAME to the API's host) as a mailbox tracking option ([mailcrm §5E.3](./mailcrm.md#5e3-tracking-domains-and-beacon-tracking-domainsts-beaconts-tracking-setuproutests)). `false` where the host cannot serve HTTPS for extra hostnames; a domain already saved then shows as a legacy setting (Phase 7) |
+| `MAILCRM_TRUSTED_PROXIES` | blank | Proxies allowed to tell MailCRM a client's address: comma-separated IPs or CIDRs ([mailcrm §5E.4](./mailcrm.md#5e4-addresses-behind-proxies-client-ipts)). Opens, clicks, known IPs and the public MailCRM routes' rate limits then read `CF-Connecting-IP`, `True-Client-IP`, `X-Forwarded-For`, `X-Real-IP` or `Forwarded`, on connections from these addresses only. Blank: the address the whole API uses (`trust proxy 1`). Set it when more than one proxy sits in front, such as Cloudflare before the host. Entries that are not an IP or CIDR are ignored (Phase 7) |
+| `MAILCRM_MODE` | `production` | `development` shows the dev-only tools |
+| `MAILCRM_SMTP_ALLOW_PLAIN` | `false` | Tests only: SMTP without TLS on a port other than 465/587 |
+
 ### Observability
 | Var | Example |
 |---|---|

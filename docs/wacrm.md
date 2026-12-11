@@ -23,7 +23,7 @@ app are not involved, so the three-surface rule (CLAUDE.md §11.1) does not appl
 | Phases | **Phase 1:** Dashboard, Inbox, Notifications, Contacts, Pipelines, Broadcasts, Settings. **Phase 2:** Automations + Flows. **Phase 3:** AI Agents. Each phase ships and is tested on its own. |
 | UI | The CRM's screens and behaviour stay as they were. The UI is called **WACRM** and opens full screen, with its own sidebar and "Back to admin". It opens in **light mode** (client, 2026-12-03, §11.1); the CRM opened in dark, and the header's moon/sun button still switches. The admin sidebar shows **WACRM** right under WhatsApp Messaging, for owners only. |
 | Look | **The admin panel's colours** (client, 2026-12-04, §11.1). The light mode is the admin panel's slate and blue, copied from `app/(admin)/globals.css` and checked by `check:wacrm`. The sidebar's title is the text "WhatsApp CRM", **with no logo** (the TejoTime logo was tried and taken out the same day). **Dark mode is kept**, recoloured in the same slate and blue (the admin panel itself has no dark mode). The CRM's violet accent and its accent picker are gone. |
-| Contacts | **The stores, read-only.** No adding, importing, editing or deleting. Notes *about* a store are still allowed. |
+| Contacts | **The stores, read-only.** No adding, importing, editing or deleting. Notes *about* a store are still allowed. A broadcast can also go to **typed numbers** (client, 2026-12-10, §8), which never become contacts. |
 | Tags and custom fields | **Gone from every screen** (client, 2026-12-03, §4a). The API keeps them, so drafts saved earlier still send. |
 | Templates | The CRM's **Meta-synced** template manager stays: sync, create, edit, delete. It needs `WHATSAPP_WABA_ID`. WhatsApp Messaging keeps its own templates in code. |
 | Settings | **Removed:** WhatsApp credentials (they are env), Your profile, Login & security, Appearance, API keys. **Kept:** Overview, Templates, Quick replies, Inbox, Deals & currency, and Team members (a read-only list of the owner admins). Fields & tags was removed on 2026-12-03. Inbox gained the **auto-reply** on 2026-12-03 (§6a), and its "Reply time target" card became the auto-reply's wait the same day. Since 2026-12-04 the card sets the auto-reply's own wait (0051) and its gap (`reply_target_minutes`, also the dashboard's "late" line). |
@@ -39,13 +39,14 @@ Never ported:
 - the public `/api/v1` API and API keys;
 - outgoing webhooks and the MCP server;
 - the in-browser broadcast sender;
-- CSV contact import and the CSV broadcast audience.
+- CSV contact import and the CSV broadcast audience. (Numbers can be **typed** into a broadcast since
+  2026-12-10, §8; they are not imported as contacts.)
 
 ## 2. Where it lives
 
 | Part | Path |
 |---|---|
-| Migrations | `backend/db/migrations/0048_wacrm.sql`; `0049_wacrm_auto_reply.sql` (§6a); `0050_wacrm_pipeline_currency.sql` (§9a); `0051_wacrm_auto_reply_now.sql` (§6a) |
+| Migrations | `backend/db/migrations/0048_wacrm.sql`; `0049_wacrm_auto_reply.sql` (§6a); `0050_wacrm_pipeline_currency.sql` (§9a); `0051_wacrm_auto_reply_now.sql` (§6a); `0054_wacrm_typed_numbers.sql` (§8) |
 | API module | `backend/src/modules/wacrm/` (one `*.routes.ts` + `*.service.ts` per area, `wacrm-webhook.ts`, `stores.ts`) |
 | Pure helpers (ported with their upstream tests) | `backend/src/lib/wacrm-*.ts` |
 | Mount | `adminRouter.use('/wacrm', requireOwner, wacrmRouter)` in `modules/admin/admin.routes.ts`, so everything is under `/api/v1/admin/wacrm` |
@@ -92,6 +93,10 @@ characters, and switched on only with words: `ck_wacrm_settings_auto_reply_on`),
 `wacrm_conversation.last_auto_reply_at`, its claim (once a day until 2026-12-04, now the gap). The gap is 0048's `reply_target_minutes`.
 0051 adds `wacrm_settings.auto_reply_delay_minutes`, the auto-reply's own wait (0–1440, default 0 = straight
 away; `ck_wacrm_settings_auto_reply_delay`).
+0054 adds typed numbers (§8): `wacrm_prospect` (one row per number: `phone` unique, digits with the
+country code; `opted_out`, `invalid`, `interested`, `last_whatsapp_at`, `created_by`), and on
+`whatsapp_message` a nullable `business_id`, a new `prospect_id`, and `ck_whatsapp_message_recipient`:
+exactly one of the two is set.
 
 Existing tables, additive only:
 - **`business`:** an expression index on `coalesce(nullif(whatsapp_phone,''), phone_full)`, for
@@ -162,7 +167,7 @@ The client removed tags and custom fields from every WACRM screen:
 | Contacts | the **Filter by tags** button and the **Custom fields** button |
 | Contact detail sheet | the **Tags** and **Custom** tabs |
 | Inbox | the **Tags** section of the contact sidebar, and the **Tags** filter above the conversation list (the Company filter stays) |
-| Broadcast wizard, Audience | the **audience types** (All Contacts / Filter by Tags / Custom Field), the step's "Select Audience" heading, and **Exclude Tags**. The step is now the store tick list and the estimate. It always sends `type: 'all'`, with `contactIds` when some stores are unticked. |
+| Broadcast wizard, Audience | the **audience types** (All Contacts / Filter by Tags / Custom Field), the step's "Select Audience" heading, and **Exclude Tags**. The step is now the store tick list, the typed-numbers box (2026-12-10, §8) and the estimate. It always sends `type: 'all'`, with `contactIds` when some stores are unticked and `typedNumbers` when numbers are typed. |
 | Broadcast wizard, Personalize | the **Custom Field** source. A variable is a Static Value or a Store Detail. |
 
 - **Deleted files:** `fields-and-tags-panel.tsx`, `tag-manager.tsx`, `custom-fields-settings.tsx`,
@@ -417,6 +422,38 @@ matched by the existing webhook code.
     re-counted on every tick.
   - **The server accepts `contactIds` with any audience type**, including the old tag and
     custom-field ones a draft may still hold.
+- **Typed numbers** (client, 2026-12-10): for first-time ads to businesses that are not stores yet.
+  A separate box under the store list takes numbers separated by commas, semicolons or new lines.
+  - **What is sent:** the numbers as typed, in `audience.typedNumbers` (at most 1,000; more is a
+    400). The panel only splits the text; the server does the rest, so there is one set of rules.
+  - **Normalising** (`normalizeTypedNumber`, `lib/wacrm-broadcast.ts`): separators and `+` go, a
+    leading `00` goes, the trunk `0` of an 11-digit number goes, and a bare 10-digit number gets
+    the first of `WHATSAPP_COUNTRY_CODES` (91). Then the number is judged like a store's
+    (`recipientProblem`): invalid, or outside the WhatsApp countries.
+  - **A store's number is that store.** A typed number equal to a store's WhatsApp number
+    (`whatsapp_phone`, else `phone_full`) is sent as the store, with its details and exclusions,
+    and only once even if the store is ticked too.
+  - **The rest are prospects** (`wacrm_prospect`, 0054), made the first time one is sent to. A
+    prospect that said Stop, or whose number Meta reported as stopped, is left out of every later
+    broadcast (`opted_out`).
+  - **What the box shows:** under it, the server's verdict (`typed` in the estimate's answer, only
+    when numbers were typed): how many will get it, how many are stores (named), invalid (listed),
+    outside the WhatsApp countries, opted out before, or typed twice. Their exclusions are also in
+    the estimate's "Left out" line.
+  - **All stores still ticked:** every store starts ticked, so while any number is typed and nothing
+    is unticked the box warns that every store will get the broadcast too. "Deselect all" sends to
+    the typed numbers only; the wizard then goes on with no store ticked.
+  - **Personalize:** a typed number has no store details. Each Store Details placeholder other than
+    the number, city, area and category (which have stand-ins) gets a **"For typed numbers"** value
+    (`variables[n].fallback`, e.g. "there" for "Hi {{1}}"). Next waits for it, and the server refuses
+    the send without it (400 naming the placeholder; `needsTypedFallback`). A static value is the
+    same for everyone. The preview shows a second bubble: what a typed number gets.
+  - **Replies** (client's choice): shown on the broadcast's recipient list only, as Replied with what
+    they said (and a "Typed number" chip instead of a store name). Stop and Interested are kept on
+    the prospect. They do **not** open an Inbox conversation: the inbox is for stores
+    (`resolveStore` ignores a message with no store).
+  - **Meta's rules still apply:** marketing needs the person's opt-in, and blocks or reports lower
+    the sender's quality rating and its daily limit. Start with small batches.
 - **The estimate** (`POST /broadcasts/audience`) is worked out on the server, after WhatsApp
   Messaging's exclusions: opted out, invalid, outside the WhatsApp countries, duplicate number,
   demo. It says how many were left out and why.
@@ -463,21 +500,23 @@ matched by the existing webhook code.
   the trigger showed the raw value ("field", "phone").
 
 **Send** (`POST /broadcasts`, `mode: "send"`) is one transaction:
-1. Resolve the audience and its exclusions.
-2. Render every store's own values.
-3. Queue the messages.
+1. Resolve the audience and its exclusions (the typed numbers too).
+2. Render every store's own values; a typed number gets the fallbacks.
+3. Make the new typed numbers' `wacrm_prospect` rows, then queue the messages (a typed number's row
+   has `prospect_id` and no `business_id`).
 4. Wake the sender.
 
 The rest of the rules:
-- **Size and idempotency:** at most 5,000 stores (409 `AUDIENCE_TOO_LARGE`). The wizard sends one
+- **Size and idempotency:** at most 5,000 stores, and 5,000 recipients with the typed numbers (409
+  `AUDIENCE_TOO_LARGE`). The wizard sends one
   `requestId`, so a double click or a retried request returns the first broadcast.
 - **Draft** (`mode: "draft"`) keeps the template, audience, variables and header with no
   recipients. `POST /broadcasts/:id/send` later sends it to the audience **as it is then**.
 - **Stop** (`POST /broadcasts/:id/cancel`) cancels what is still queued. A message already on its
   way still goes.
 - **Retry failed** (`POST /broadcasts/:id/retry-failed`) puts this broadcast's failed messages back
-  in its queue, re-rendered for each store's current number. A store that has since opted out, or
-  whose number no longer qualifies, is **skipped** with its reason. This replaces the CRM's "Resume
+  in its queue, re-rendered for each store's current number. A store (or typed number) that has since
+  opted out, or whose number no longer qualifies, is **skipped** with its reason. This replaces the CRM's "Resume
   sending": a broadcast no longer depends on a browser tab.
 - **Delete** works only for a draft. **A sent broadcast is never deleted**, because its messages are
   part of each store's WhatsApp history and reply matching (409 `BROADCAST_SENT`).

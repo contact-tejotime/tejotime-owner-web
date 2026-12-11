@@ -36,6 +36,12 @@ export class SafeFetchError extends Error {
   constructor(
     readonly code: SafeFetchErrorCode,
     message: string,
+    /**
+     * The system error behind a NETWORK failure of `safePost` / `safeGet` (ENOTFOUND, ECONNREFUSED,
+     * CERT_HAS_EXPIRED, …), for a caller that explains it to the admin who typed the address. The
+     * message itself stays generic.
+     */
+    readonly reason?: string,
   ) {
     super(message);
     this.name = 'SafeFetchError';
@@ -247,23 +253,31 @@ interface Hop {
   body: Buffer;
 }
 
+/**
+ * The socket's DNS lookup with the address check inside it, so the address that was checked is the
+ * address that is connected to (see the note at the top).
+ */
+function guardedLookup(resolve: ResolveFn, isBlocked: (ip: string) => boolean) {
+  return (hostname: string, options: any, cb: (...a: any[]) => void) => {
+    resolve(hostname).then(
+      (addrs) => {
+        if (!addrs.length || addrs.some((a) => isBlocked(a.address))) {
+          return cb(new SafeFetchError('BLOCKED', 'That link points somewhere we cannot read'));
+        }
+        if (options?.all) cb(null, addrs);
+        else cb(null, addrs[0]!.address, addrs[0]!.family);
+      },
+      (err) => cb(err),
+    );
+  };
+}
+
 function requestOnce(url: URL, opts: Required<Pick<SafeFetchOptions, 'maxBytes' | 'resolve' | 'isBlocked' | 'accept'>>, deadline: number): Promise<Hop> {
   return new Promise<Hop>((resolve, reject) => {
     const remaining = deadline - Date.now();
     if (remaining <= 0) return reject(new SafeFetchError('TIMEOUT', 'The site took too long to respond'));
 
-    const lookup = (hostname: string, options: any, cb: (...a: any[]) => void) => {
-      opts.resolve(hostname).then(
-        (addrs) => {
-          if (!addrs.length || addrs.some((a) => opts.isBlocked(a.address))) {
-            return cb(new SafeFetchError('BLOCKED', 'That link points somewhere we cannot read'));
-          }
-          if (options?.all) cb(null, addrs);
-          else cb(null, addrs[0]!.address, addrs[0]!.family);
-        },
-        (err) => cb(err),
-      );
-    };
+    const lookup = guardedLookup(opts.resolve, opts.isBlocked);
 
     const lib = url.protocol === 'https:' ? https : http;
     const req = lib.request(
@@ -385,5 +399,150 @@ export async function safeFetchBuffer(rawUrl: string, options: SafeFetchOptions 
     ...options,
     maxBytes: options.maxBytes ?? 5_000_000,
     accept: options.accept ?? [...IMAGE_FETCH_TYPES],
+  });
+}
+
+// ---------------------------------------------------------------------------
+// POST and GET without redirects (MailCRM's pre-send hook, webhooks, custom email verification)
+// ---------------------------------------------------------------------------
+
+export interface SafePostOptions {
+  headers?: Record<string, string>;
+  timeoutMs?: number;
+  maxBytes?: number;
+  /**
+   * Plain http (or https) to this machine — localhost, 127.0.0.1, ::1 — on any port, for a hook
+   * running next to the API. The connection is then allowed ONLY to loopback addresses.
+   */
+  allowLoopback?: boolean;
+  /** Injectable so tests need no network. */
+  resolve?: ResolveFn;
+  /** Tests only. */
+  isBlocked?: (ip: string) => boolean;
+}
+
+export interface SafePostResult {
+  status: number;
+  contentType: string;
+  body: Buffer;
+}
+
+/**
+ * A request body too big to hold in memory (a MailCRM backup file posted to a webhook): its exact
+ * length, and a function that opens it as a fresh stream. The stream is opened only once the address
+ * checks have passed.
+ */
+export interface StreamPayload {
+  length: number;
+  open: () => NodeJS.ReadableStream;
+}
+
+const isStreamPayload = (p: unknown): p is StreamPayload =>
+  typeof p === 'object' && p !== null && !Buffer.isBuffer(p) && typeof (p as StreamPayload).open === 'function';
+
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
+const isLoopbackIp = (ip: string) => ip === '::1' || /^127\./.test(ip) || /^::ffff:127\./i.test(ip);
+
+/**
+ * One POST to a URL an admin configured, through the same address checks as the GET. Redirects are
+ * NOT followed (a 3xx comes back as its status): a hook or webhook answers where it was configured
+ * or not at all. Any port is allowed, since the address checks are what keep internal services out.
+ * Never resolves with a body over `maxBytes` (64 KB by default).
+ */
+export async function safePost(
+  rawUrl: string,
+  payload: string | Buffer | StreamPayload,
+  options: SafePostOptions = {},
+): Promise<SafePostResult> {
+  return guardedRequest('POST', rawUrl, payload, options);
+}
+
+/** The same request as `safePost` as a GET with no body (a custom verification API answers GETs). */
+export async function safeGet(rawUrl: string, options: SafePostOptions = {}): Promise<SafePostResult> {
+  return guardedRequest('GET', rawUrl, null, options);
+}
+
+async function guardedRequest(
+  method: 'GET' | 'POST',
+  rawUrl: string,
+  payload: string | Buffer | StreamPayload | null,
+  options: SafePostOptions,
+): Promise<SafePostResult> {
+  let url: URL;
+  try {
+    url = new URL(rawUrl.trim());
+  } catch {
+    throw new SafeFetchError('BAD_URL', 'That does not look like a valid link');
+  }
+  const host = url.hostname.startsWith('[') ? url.hostname.slice(1, -1) : url.hostname;
+  const loopback = options.allowLoopback === true && LOOPBACK_HOSTS.has(host.toLowerCase());
+  const isBlocked = loopback ? (ip: string) => !isLoopbackIp(ip) : (options.isBlocked ?? isBlockedIp);
+  if (loopback) {
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new SafeFetchError('BAD_URL', 'Only http and https links are supported');
+    if (url.username || url.password) throw new SafeFetchError('BAD_URL', 'Links with a username or password are not supported');
+  } else {
+    const port = Number(url.port || (url.protocol === 'https:' ? 443 : 80));
+    url = parseTarget(rawUrl, { isBlocked, allowedPorts: [port] });
+  }
+  const maxBytes = options.maxBytes ?? 64_000;
+  const timeoutMs = options.timeoutMs ?? SAFE_FETCH_TIMEOUT_MS;
+  const streamed = isStreamPayload(payload) ? payload : null;
+  const body = payload === null || streamed ? null : typeof payload === 'string' ? Buffer.from(payload, 'utf8') : (payload as Buffer);
+  const length = streamed ? streamed.length : body ? body.length : null;
+  const lookup = guardedLookup(options.resolve ?? defaultResolve, isBlocked);
+
+  return new Promise<SafePostResult>((resolve, reject) => {
+    const lib = url.protocol === 'https:' ? https : http;
+    const req = lib.request(
+      url,
+      {
+        method,
+        lookup: lookup as any,
+        headers: { 'accept-encoding': 'identity', ...options.headers, ...(length !== null ? { 'content-length': String(length) } : {}) },
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        let size = 0;
+        res.on('data', (c: Buffer) => {
+          size += c.length;
+          if (size > maxBytes) {
+            res.destroy();
+            clearTimeout(timer);
+            return reject(new SafeFetchError('TOO_LARGE', 'The answer was too large'));
+          }
+          chunks.push(c);
+        });
+        res.on('end', () => {
+          clearTimeout(timer);
+          resolve({ status: res.statusCode ?? 0, contentType: String(res.headers['content-type'] ?? ''), body: Buffer.concat(chunks) });
+        });
+        res.on('error', (err) => {
+          clearTimeout(timer);
+          reject(err instanceof SafeFetchError ? err : new SafeFetchError('NETWORK', 'The connection broke'));
+        });
+      },
+    );
+    const timer = setTimeout(() => {
+      req.destroy();
+      reject(new SafeFetchError('TIMEOUT', 'No answer in time'));
+    }, timeoutMs);
+    req.on('error', (err: any) => {
+      clearTimeout(timer);
+      reject(
+        err instanceof SafeFetchError
+          ? err
+          : new SafeFetchError('NETWORK', 'Could not reach that address', typeof err?.code === 'string' ? err.code : undefined),
+      );
+    });
+    if (streamed) {
+      const source = streamed.open();
+      source.on('error', () => {
+        clearTimeout(timer);
+        req.destroy();
+        reject(new SafeFetchError('NETWORK', 'The file could not be read'));
+      });
+      source.pipe(req);
+    } else if (body) req.end(body);
+    else req.end();
   });
 }

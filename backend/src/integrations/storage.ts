@@ -1,5 +1,14 @@
 import { randomUUID } from 'node:crypto';
-import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { createReadStream } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import type { Readable } from 'node:stream';
+import {
+  DeleteObjectCommand,
+  GetObjectCommand,
+  ListObjectsV2Command,
+  PutObjectCommand,
+  S3Client,
+} from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { env } from '../config/env';
 
@@ -137,6 +146,72 @@ export async function getObjectBytes(
     const bytes = Buffer.from(await out.Body!.transformToByteArray());
     if (bytes.length > maxBytes) throw new Error('File too large');
     return { bytes, contentType: out.ContentType || 'application/octet-stream' };
+  } catch (err) {
+    if ((err as { name?: string })?.name === 'NoSuchKey') return null;
+    throw err;
+  }
+}
+
+// ---- Large private files (MailCRM backups, docs/mailcrm.md §Backups) ----------------------------
+// Backups live under `mailcrm/backups/`, a prefix the public /media route never serves. They can be
+// hundreds of megabytes, so they go up from a file and come down as a stream, never as one Buffer.
+
+export interface StoredObject {
+  key: string;
+  size: number;
+  lastModified: Date | null;
+}
+
+/** Every object under a prefix (paged through ListObjectsV2), up to `max`. */
+export async function listObjects(prefix: string, max = 1000): Promise<StoredObject[]> {
+  const out: StoredObject[] = [];
+  let token: string | undefined;
+  do {
+    const page = await s3.send(
+      new ListObjectsV2Command({ Bucket: env.S3_BUCKET, Prefix: prefix, ContinuationToken: token, MaxKeys: 1000 }),
+    );
+    for (const o of page.Contents ?? []) {
+      if (o.Key) out.push({ key: o.Key, size: Number(o.Size ?? 0), lastModified: o.LastModified ?? null });
+      if (out.length >= max) return out;
+    }
+    token = page.IsTruncated ? page.NextContinuationToken : undefined;
+  } while (token);
+  return out;
+}
+
+/** Deletes an object. S3 answers success for a key that is already gone. */
+export async function deleteObject(fileKey: string): Promise<void> {
+  await s3.send(new DeleteObjectCommand({ Bucket: env.S3_BUCKET, Key: fileKey }));
+}
+
+/** Files up to this size go up as one plain PUT, which every S3-compatible store accepts. */
+const BUFFERED_PUT_BYTES = 64 * 1024 * 1024;
+
+/** Uploads a file from disk; a large one streams instead of being read into memory. */
+export async function putObjectFile(fileKey: string, contentType: string, path: string, size: number): Promise<void> {
+  await s3.send(
+    new PutObjectCommand({
+      Bucket: env.S3_BUCKET,
+      Key: fileKey,
+      ContentType: contentType,
+      ContentLength: size,
+      Body: size <= BUFFERED_PUT_BYTES ? await readFile(path) : createReadStream(path),
+    }),
+  );
+}
+
+/** An object as a stream, with its size. Null when it does not exist. */
+export async function getObjectStream(
+  fileKey: string,
+): Promise<{ stream: Readable; size: number | null; contentType: string } | null> {
+  try {
+    const out = await s3.send(new GetObjectCommand({ Bucket: env.S3_BUCKET, Key: fileKey }));
+    if (!out.Body) return null;
+    return {
+      stream: out.Body as Readable,
+      size: out.ContentLength ?? null,
+      contentType: out.ContentType || 'application/octet-stream',
+    };
   } catch (err) {
     if ((err as { name?: string })?.name === 'NoSuchKey') return null;
     throw err;

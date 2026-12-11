@@ -512,6 +512,19 @@ adminRouter.use('/whatsapp', requireOwner, marketingRouter);
 
 adminRouter.use('/wacrm', requireOwner, wacrmRouter);
 
+// ---- MailCRM: the platform owner's cold-email CRM (mailboxes, campaigns, leads, queue, Unibox,
+// analytics). Owner-only on every route, like WACRM (docs/mailcrm.md). ----
+// Loaded on its first request, not with this router: its ~60 modules made every re-import of the
+// admin router a third slower, and the per-route test walks re-import it once per route.
+// server.ts loads MailCRM at startup anyway (startMailcrm), so in production this import is
+// already in the module cache.
+
+let mailcrm: Promise<Router> | undefined;
+adminRouter.use('/mailcrm', requireOwner, (req: Request, res: Response, next: NextFunction) => {
+  mailcrm ??= import('../mailcrm').then((m) => m.mailcrmRouter);
+  mailcrm.then((router) => router(req, res, next)).catch(next);
+});
+
 // ---- Analytics (read-only, cross-tenant) — see admin-analytics.service.ts ----
 
 adminRouter.get(

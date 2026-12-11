@@ -8,7 +8,8 @@ import type { BroadcastCost } from '@wacrm/types';
  * a number outside WhatsApp's countries, a duplicate number. The CSV audience is gone: contacts are
  * stores, so there is no list to upload. So are the tag and custom-field audiences and Exclude Tags
  * (client, 2026-12-03: no tags or custom fields): the wizard sends every store, or the ones ticked.
- * The server still accepts the old shapes, so a draft saved with one still sends.
+ * The server still accepts the old shapes, so a draft saved with one still sends. Numbers that are
+ * not stores can be typed in (2026-12-10, `typedNumbers`): the server normalises and judges them.
  */
 
 export interface AudienceConfig {
@@ -18,6 +19,24 @@ export interface AudienceConfig {
    * store is ticked, so "all" stays all; an empty list sends to nobody (the wizard won't go on).
    */
   contactIds?: string[];
+  /**
+   * Numbers typed into the wizard, as typed (split on commas and new lines). Left out when none.
+   * The server makes each one digits with a country code (a bare 10-digit number is +91).
+   */
+  typedNumbers?: string[];
+}
+
+/** What happens to a typed number (backend broadcasts.service.ts TypedStatus). */
+export type TypedStatus = 'ok' | 'store' | 'invalid' | 'other_country' | 'opted_out' | 'duplicate';
+
+export interface TypedVerdict {
+  input: string;
+  /** Digits with the country code; null when there were none. */
+  phone: string | null;
+  status: TypedStatus;
+  /** Set when the number is a store's WhatsApp number: it is sent as that store. */
+  storeId?: string;
+  storeName?: string;
 }
 
 /** Why a store can't be messaged (WhatsApp Messaging's exclusions). */
@@ -45,6 +64,16 @@ export interface AudiencePreview {
   excluded: AudienceExclusions;
   /** More than a broadcast may reach (5,000 stores): it cannot be sent as it is. */
   truncated: boolean;
+  /** Only when typed numbers were sent: what happens to each, in the order typed. */
+  typed?: TypedVerdict[];
+}
+
+/** The typed numbers in a box's text: split on commas, semicolons and new lines. */
+export function splitTypedNumbers(text: string): string[] {
+  return text
+    .split(/[,;\n\r]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
 }
 
 export function previewAudience(config: AudienceConfig): Promise<AudiencePreview> {

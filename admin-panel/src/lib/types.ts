@@ -860,7 +860,8 @@ export interface WhatsAppBatch {
 export interface WhatsAppMessage {
   id: string;
   batchId: string;
-  businessId: string;
+  /** null for a number typed into a WACRM broadcast: no store behind it (docs/wacrm.md §8). */
+  businessId: string | null;
   storeName: string;
   phone: string;
   phoneDisplay: string;

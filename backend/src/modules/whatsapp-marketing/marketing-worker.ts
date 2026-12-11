@@ -74,7 +74,9 @@ export async function processNextMessage(): Promise<TickResult> {
   const row = await one<{
     id: string;
     batch_id: string;
-    business_id: string;
+    /** One of the two is set: a store, or a number typed into a WACRM broadcast (migration 0054). */
+    business_id: string | null;
+    prospect_id: string | null;
     phone: string;
     template_name: string;
     language: string;
@@ -89,7 +91,7 @@ export async function processNextMessage(): Promise<TickResult> {
          order by q.created_at, q.id
          limit 1
          for update of q skip locked)
-      returning m.id, m.batch_id, m.business_id, m.phone, m.template_name, m.language, m.components, m.attempts`,
+      returning m.id, m.batch_id, m.business_id, m.prospect_id, m.phone, m.template_name, m.language, m.components, m.attempts`,
     [serverTestTo()],
   );
   if (!row) {
@@ -98,11 +100,17 @@ export async function processNextMessage(): Promise<TickResult> {
   }
 
   try {
-    // Re-read the store at its turn: a Stop reply or "Mark invalid" since the batch was created wins.
-    const store = await one<{ whatsapp_opted_out: boolean; whatsapp_invalid: boolean }>(
-      'select whatsapp_opted_out, whatsapp_invalid from business where id = $1',
-      [row.business_id],
-    );
+    // Re-read the store (or typed number) at its turn: a Stop reply or "Mark invalid" since the
+    // batch was created wins.
+    const store = row.prospect_id
+      ? await one<{ whatsapp_opted_out: boolean; whatsapp_invalid: boolean }>(
+          'select opted_out as whatsapp_opted_out, invalid as whatsapp_invalid from wacrm_prospect where id = $1',
+          [row.prospect_id],
+        )
+      : await one<{ whatsapp_opted_out: boolean; whatsapp_invalid: boolean }>(
+          'select whatsapp_opted_out, whatsapp_invalid from business where id = $1',
+          [row.business_id],
+        );
     if (!store || store.whatsapp_opted_out || store.whatsapp_invalid) {
       await exec(`update whatsapp_message set status = 'skipped', error_code = $2 where id = $1`, [
         row.id,
@@ -127,7 +135,11 @@ export async function processNextMessage(): Promise<TickResult> {
           where id = $1`,
         [row.id, result.id],
       );
-      await exec('update business set last_whatsapp_at = now() where id = $1', [row.business_id]);
+      if (row.prospect_id) {
+        await exec('update wacrm_prospect set last_whatsapp_at = now() where id = $1', [row.prospect_id]);
+      } else {
+        await exec('update business set last_whatsapp_at = now() where id = $1', [row.business_id]);
+      }
       return 'sent';
     }
 
@@ -147,7 +159,8 @@ export async function processNextMessage(): Promise<TickResult> {
       [row.id, code, result.errorMessage ?? null],
     );
     if (MARKETING_STOPPED_CODES.has(code)) {
-      await exec('update business set whatsapp_opted_out = true where id = $1', [row.business_id]);
+      if (row.prospect_id) await exec('update wacrm_prospect set opted_out = true where id = $1', [row.prospect_id]);
+      else await exec('update business set whatsapp_opted_out = true where id = $1', [row.business_id]);
     }
     return 'failed';
   } finally {

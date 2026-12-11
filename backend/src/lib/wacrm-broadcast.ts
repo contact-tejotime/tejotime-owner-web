@@ -7,7 +7,10 @@ import { param } from './whatsapp-copy';
 
 export type CustomFieldOperator = 'is' | 'is_not' | 'contains';
 
-/** The CRM's AudienceConfig, without the CSV type: contacts are stores, never typed-in numbers. */
+/**
+ * The CRM's AudienceConfig, without the CSV type: contacts are stores. Numbers that are not stores
+ * come in `typedNumbers` instead (2026-12-10), and are never imported as contacts.
+ */
 export interface AudienceConfig {
   type: 'all' | 'tags' | 'custom_field';
   tagIds?: string[];
@@ -20,11 +23,22 @@ export interface AudienceConfig {
    * added since is not in it), still minus WhatsApp Messaging's exclusions.
    */
   contactIds?: string[];
+  /**
+   * Numbers typed into the wizard (2026-12-10), as typed: the server normalises them
+   * (normalizeTypedNumber). One that is a store's WhatsApp number is sent as that store; the rest
+   * go to `wacrm_prospect`s. Kept as typed in a saved draft.
+   */
+  typedNumbers?: string[];
 }
 
 export interface VariableMapping {
   type: 'static' | 'field' | 'custom_field';
   value: string;
+  /**
+   * What a typed number (no store behind it) gets for a `field` or `custom_field` placeholder,
+   * e.g. "there" for "Hi {{1}}". See needsTypedFallback.
+   */
+  fallback?: string;
 }
 
 export interface VariableContact {
@@ -43,6 +57,40 @@ export interface VariableContact {
    * `<PUBLIC_WEB_URL>/<phone>/r` (the caller decides; broadcasts.service.ts renderMessages).
    */
   reviewUrl?: string | null;
+  /** A typed number, not a store: its placeholders come from each mapping's `fallback`. */
+  typed?: boolean;
+}
+
+/**
+ * The store details a typed number can still fill without a fallback: its own number, and the
+ * stand-ins Meta-safe values city, area and category already have ("your city", ...).
+ */
+const TYPED_SAFE_FIELDS: ReadonlySet<string> = new Set(['phone', 'city', 'area', 'category']);
+
+/**
+ * Does this placeholder need a value for typed numbers? A static value is the same for everyone;
+ * a store detail other than the number (the name, page link, review link...) or a custom field has
+ * nothing behind a typed number. The admin panel's step3-personalize.tsx mirrors this rule.
+ */
+export function needsTypedFallback(v: VariableMapping): boolean {
+  if (v.type === 'static') return false;
+  if (v.type === 'field') return !TYPED_SAFE_FIELDS.has(v.value);
+  return true;
+}
+
+/**
+ * A typed number as the digits WhatsApp is sent to, before it is judged (recipientProblem):
+ * separators and a "+" are dropped, an international "00" prefix and a trunk "0" before a
+ * 10-digit number are removed, and a bare 10-digit number is given `defaultCountryCode` (India's 91
+ * by default: WHATSAPP_COUNTRY_CODES). "98765 43210", "+91 98765-43210" and "09876543210" are all
+ * 919876543210. A number with no digits at all is ''.
+ */
+export function normalizeTypedNumber(raw: string, defaultCountryCode = '91'): string {
+  let d = raw.replace(/\D/g, '');
+  if (d.startsWith('00')) d = d.slice(2);
+  else if (d.length === 11 && d.startsWith('0')) d = d.slice(1);
+  if (d.length === 10) d = `${defaultCountryCode}${d}`;
+  return d;
 }
 
 /**
@@ -78,7 +126,9 @@ export function variableKeys(variables: Record<string, VariableMapping>): string
 /**
  * One contact's body values — the CRM's `resolveVariables`: a static value as typed, a contact
  * field from the store's contact card, a custom field from the values stored about that store
- * (missing → '').
+ * (missing → ''). A typed number (`contact.typed`) has no store: its number fills `phone`, and
+ * every other field or custom field takes the mapping's `fallback` (city, area and category fall
+ * back further to their usual stand-ins).
  *
  * `order` is the template body's own placeholder order (extractTemplateVariables), which is what
  * the send builder pairs values with. The CRM sorted the mapping's keys instead, which is the same
@@ -95,6 +145,14 @@ export function resolveVariables(
     const v = variables[key];
     if (!v) return '';
     if (v.type === 'static') return v.value;
+    if (contact.typed) {
+      const fallback = (v.fallback ?? '').replace(/\s+/g, ' ').trim();
+      if (v.type === 'field' && v.value === 'phone') return contact.phone;
+      if (v.type === 'field' && v.value === 'city') return param(fallback, 'your city');
+      if (v.type === 'field' && v.value === 'area') return param(fallback, 'your area');
+      if (v.type === 'field' && v.value === 'category') return param(fallback, 'business');
+      return fallback;
+    }
     if (v.type === 'field') {
       const fields: Record<string, string | null | undefined> = {
         name: contact.name,

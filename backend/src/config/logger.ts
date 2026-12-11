@@ -11,6 +11,8 @@ const options: pino.LoggerOptions = {
     paths: [
       'req.headers.authorization',
       'req.headers.cookie',
+      // MailCRM API keys (docs/mailcrm.md §API keys) come in this header as well as in Authorization.
+      'req.headers["x-api-key"]',
       '*.password',
       '*.passwordHash',
       '*.password_hash',

@@ -14,7 +14,8 @@ import * as broadcasts from './broadcasts.service';
 const idParam = z.object({ id: z.string().uuid() });
 const uuid = z.string().uuid();
 
-// The CRM's AudienceConfig. Its 'csv' type is gone: contacts are stores, never typed-in numbers.
+// The CRM's AudienceConfig. Its 'csv' type is gone: contacts are stores. Numbers that are not
+// stores come as `typedNumbers` (2026-12-10), as typed; the service normalises and judges them.
 const audience = z
   .object({
     type: z.enum(['all', 'tags', 'custom_field']),
@@ -26,13 +27,22 @@ const audience = z
     excludeTagIds: z.array(uuid).max(100).optional(),
     // The stores ticked in the wizard's list. Bounded like a broadcast (5,000 stores).
     contactIds: z.array(uuid).max(5000).optional(),
+    // Numbers typed into the wizard. At most 1,000 a broadcast: a new sender's daily limit is far less.
+    typedNumbers: z.array(z.string().trim().min(1).max(32)).max(1000, 'At most 1,000 typed numbers').optional(),
   })
   .strict();
 
 const variables = z
   .record(
     z.string().regex(/^[A-Za-z0-9_]{1,64}$/, 'a placeholder name'),
-    z.object({ type: z.enum(['static', 'field', 'custom_field']), value: z.string().max(1024) }).strict(),
+    z
+      .object({
+        type: z.enum(['static', 'field', 'custom_field']),
+        value: z.string().max(1024),
+        // What a typed number gets for a store detail it has none of (lib/wacrm-broadcast.ts).
+        fallback: z.string().trim().max(60).optional(),
+      })
+      .strict(),
   )
   .refine((v) => Object.keys(v).length <= 60, 'At most 60 placeholders');
 

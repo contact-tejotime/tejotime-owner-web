@@ -564,6 +564,8 @@ export interface BroadcastRecipient {
    */
   template_params?: string[] | null;
   created_at: string;
+  /** A number typed into the wizard, not a store (2026-12-10): no contact behind it. */
+  typed_number?: boolean;
   contact?: Contact;
 }
 

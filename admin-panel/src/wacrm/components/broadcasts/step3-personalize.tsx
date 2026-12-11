@@ -24,10 +24,28 @@ type VariableType = 'static' | 'field';
 interface VariableMapping {
   type: VariableType;
   value: string;
+  /** What a typed number gets instead of a store detail it has none of (2026-12-10). */
+  fallback?: string;
+}
+
+/**
+ * The store details a typed number fills without a fallback: its own number, and the details the
+ * server already has stand-ins for. Mirrors backend lib/wacrm-broadcast.ts needsTypedFallback.
+ */
+const TYPED_SAFE_FIELDS: ReadonlySet<string> = new Set(['phone', 'city', 'area', 'category']);
+const TYPED_STAND_INS: Record<string, string> = { city: 'your city', area: 'your area', category: 'business' };
+/** The number the typed-number preview shows. */
+const SAMPLE_TYPED_PHONE = '+919876543210';
+
+function needsTypedFallback(m: VariableMapping): boolean {
+  if (m.type === 'static') return false;
+  return !TYPED_SAFE_FIELDS.has(m.value);
 }
 
 interface Step3Props {
   template: MessageTemplate;
+  /** The audience has typed numbers: store details they lack need a value of their own. */
+  hasTypedNumbers?: boolean;
   variables: Record<string, VariableMapping>;
   onUpdate: (variables: Record<string, VariableMapping>) => void;
   /** Media URL for an IMAGE/VIDEO/DOCUMENT header, when the template has one. */
@@ -97,6 +115,7 @@ const SAMPLE_CONTACT: Contact = {
 
 export function Step3Personalize({
   template,
+  hasTypedNumbers = false,
   variables,
   onUpdate,
   headerMediaUrl,
@@ -189,6 +208,34 @@ export function Step3Personalize({
     }
     return missing;
   }, [placeholders, variables]);
+
+  /** Mapped placeholders still without a value for typed numbers (the server refuses the send). */
+  const fallbackMissingKeys = useMemo(() => {
+    if (!hasTypedNumbers) return [];
+    return placeholders.filter((placeholder) => {
+      const mapping = variables[placeholder.replace(/^\{\{|\}\}$/g, '')];
+      return mapping?.value?.trim() && needsTypedFallback(mapping) && !mapping.fallback?.trim();
+    });
+  }, [hasTypedNumbers, placeholders, variables]);
+
+  /** What a typed number gets: the same rules as the server's resolveVariables for `typed`. */
+  const typedPreviewText = useMemo(() => {
+    if (!hasTypedNumbers) return null;
+    let text = template.body_text;
+    for (const placeholder of placeholders) {
+      const mapping = variables[placeholder.replace(/^\{\{|\}\}$/g, '')];
+      if (!mapping?.value) continue;
+      const fallback = mapping.fallback?.trim() ?? '';
+      const replacement =
+        mapping.type === 'static'
+          ? mapping.value
+          : mapping.value === 'phone'
+            ? SAMPLE_TYPED_PHONE
+            : fallback || TYPED_STAND_INS[mapping.value] || placeholder;
+      text = text.replaceAll(placeholder, replacement);
+    }
+    return text;
+  }, [hasTypedNumbers, template.body_text, placeholders, variables]);
 
   function updateVariable(key: string, patch: Partial<VariableMapping>) {
     const current = variables[key] ?? { type: 'static' as VariableType, value: '' };
@@ -394,6 +441,22 @@ export function Step3Personalize({
                     )}
                   </div>
                 </div>
+
+                {hasTypedNumbers && mapping.value && needsTypedFallback(mapping) && (
+                  <div className="mt-3">
+                    <label className="mb-1.5 block text-xs font-medium text-muted-foreground">
+                      {t('personalize.fallbackLabel')}
+                    </label>
+                    <Input
+                      value={mapping.fallback ?? ''}
+                      maxLength={60}
+                      onChange={(e) => updateVariable(key, { fallback: e.target.value })}
+                      placeholder={t('personalize.fallbackPlaceholder')}
+                      className="border-border bg-muted text-foreground placeholder:text-muted-foreground"
+                    />
+                    <p className="mt-1.5 text-xs text-muted-foreground">{t('personalize.fallbackHint')}</p>
+                  </div>
+                )}
               </div>
             );
           })}
@@ -418,7 +481,26 @@ export function Step3Personalize({
             </p>
           </div>
         </div>
+        {typedPreviewText !== null && (
+          <div className="mt-3 rounded-lg bg-muted p-3">
+            <p className="mb-2 text-xs text-muted-foreground">
+              {t('personalize.previewTyped')}
+            </p>
+            <div className="ml-auto w-fit max-w-[85%] rounded-2xl rounded-br-md bg-primary px-3 py-2 text-primary-foreground">
+              <p className="whitespace-pre-wrap break-words text-sm">{typedPreviewText}</p>
+            </div>
+          </div>
+        )}
       </div>
+
+      {fallbackMissingKeys.length > 0 && unmappedKeys.length === 0 && (
+        <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-600">
+          {t.rich('personalize.fallbackMissing', {
+            keys: fallbackMissingKeys.join(', '),
+            mono: (chunks) => <span className="font-mono font-semibold">{chunks}</span>,
+          })}
+        </div>
+      )}
 
       {unmappedKeys.length > 0 && (
         <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-600">
@@ -440,7 +522,7 @@ export function Step3Personalize({
         </Button>
         <Button
           onClick={onNext}
-          disabled={unmappedKeys.length > 0 || headerMediaError !== null}
+          disabled={unmappedKeys.length > 0 || fallbackMissingKeys.length > 0 || headerMediaError !== null}
           className="bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
         >
           {t('next')}

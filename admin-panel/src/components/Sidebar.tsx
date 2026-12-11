@@ -8,6 +8,7 @@ import { frontendUrl } from "@/lib/frontend-url";
 import { t, format } from "@/i18n";
 import { Icon } from "@/components/icons";
 import Spinner from "@/components/ui/Spinner";
+import McNavBadge from "@/components/mailcrm/McNavBadge";
 
 const FRONTEND_URL = frontendUrl();
 
@@ -68,6 +69,7 @@ export function Sidebar({
 }) {
   const isOwner = role === "owner";
   const pathname = usePathname();
+  const mailcrmActive = pathname === "/mailcrm" || pathname.startsWith("/mailcrm/");
   // Used only by the WhatsApp Messaging menu item, which is commented out below.
   // const whatsappActive = pathname === "/whatsapp" || pathname.startsWith("/whatsapp/");
   // A draft opens on the Create store route itself (`/?draft=<id>`), so which item is "current"
@@ -190,6 +192,17 @@ export function Sidebar({
             <a href="/wacrm" className="nav-link">
               <Icon name="messagesSquare" size={NAV_ICON} className="nav-ic" /> {t.nav.wacrm}
             </a>
+
+            {/* MailCRM (docs/mailcrm.md), owner-only the same way: every /admin/mailcrm endpoint
+                403s an employee. It lives inside this shell, so a <Link>. */}
+            <Link
+              href="/mailcrm"
+              className={`nav-link ${mailcrmActive ? "active" : ""}`}
+              aria-current={mailcrmActive ? "page" : undefined}
+            >
+              <Icon name="mail" size={NAV_ICON} className="nav-ic" /> {t.nav.mailcrm}
+              <McNavBadge />
+            </Link>
           </>
         )}
 

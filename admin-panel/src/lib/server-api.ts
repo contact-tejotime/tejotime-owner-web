@@ -1,7 +1,9 @@
 import { cache } from "react";
 import { unstable_cache, revalidateTag } from "next/cache";
 import { redirect } from "next/navigation";
+import { headers as requestHeaders } from "next/headers";
 import { getAdminToken, readSession } from "./session";
+import { forwardedClientIp, MAILCRM_CLIENT_IP_HEADER } from "./client-ip";
 import type {
   Category,
   AdminMe,
@@ -374,4 +376,39 @@ export async function listWhatsAppFailed(filters: { template?: string; from?: st
 /** The WhatsApp card on a store's Overview. */
 export async function getStoreWhatsApp(id: string): Promise<StoreWhatsApp | null> {
   return getFresh<StoreWhatsApp>(`/admin/whatsapp/businesses/${encodeURIComponent(id)}/messages`);
+}
+
+/**
+ * A MailCRM read for a server-rendered page (docs/mailcrm.md). Unlike `getFresh` it keeps the
+ * failure, because a MailCRM page explains it rather than showing an empty list (a backend that
+ * predates MailCRM answers 404).
+ * Never cached: mailbox state changes with every send, and other admins don't share it.
+ */
+export type MailcrmRead<T> = { ok: true; data: T } | { ok: false; status: number; code: string | null; message: string };
+
+export async function getMailcrm<T>(path: string): Promise<MailcrmRead<T>> {
+  const token = await getAdminToken();
+  const headers: Record<string, string> = {};
+  if (token) headers.authorization = `Bearer ${token}`;
+  // The browser's address, for the known-IP list (src/lib/client-ip.ts).
+  const ip = forwardedClientIp(await requestHeaders());
+  if (ip) headers[MAILCRM_CLIENT_IP_HEADER] = ip;
+  let res: Response;
+  try {
+    res = await fetch(`${BACKEND}/admin/mailcrm/${path}`, {
+      headers,
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      cache: "no-store",
+    });
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    console.error(`[server-api] GET /admin/mailcrm/${path}: ${message}`);
+    return { ok: false, status: 502, code: "BACKEND_UNREACHABLE", message };
+  }
+  if (res.status === 401) redirect("/login");
+  const json = (await res.json().catch(() => ({}))) as T & { error?: { code?: string; message?: string } };
+  if (!res.ok) {
+    return { ok: false, status: res.status, code: json.error?.code ?? null, message: json.error?.message ?? `HTTP ${res.status}` };
+  }
+  return { ok: true, data: json };
 }

@@ -1,0 +1,43 @@
+{
+  "name": "n8n-nodes-tejotime-mailcrm",
+  "version": "1.0.0",
+  "description": "n8n node for TejoTime MailCRM: campaigns, leads, mailboxes, the Unibox and the rest of the MailCRM API, with an API key",
+  "license": "UNLICENSED",
+  "private": true,
+  "keywords": [
+    "n8n-community-node-package",
+    "n8n",
+    "tejotime",
+    "mailcrm",
+    "email",
+    "campaigns",
+    "leads"
+  ],
+  "main": "dist/nodes/MailCrm/MailCrm.node.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node scripts/copy-icons.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && node test/static.mjs",
+    "test:live": "npm run build && node test/live.mjs"
+  },
+  "files": [
+    "dist"
+  ],
+  "n8n": {
+    "n8nNodesApiVersion": 1,
+    "credentials": [
+      "dist/credentials/MailCrmApi.credentials.js"
+    ],
+    "nodes": [
+      "dist/nodes/MailCrm/MailCrm.node.js"
+    ]
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "n8n-workflow": "^1.82.0",
+    "typescript": "^5.6.0"
+  },
+  "peerDependencies": {
+    "n8n-workflow": "*"
+  }
+}
