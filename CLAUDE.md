@@ -1116,7 +1116,10 @@ Checklist for any owner-facing change:
   suite runs with no `backend/.env`, as in CI. A test file that skipped its own stubs once died there on
   "Invalid environment configuration". To check, run with `DOTENV_CONFIG_PATH=/nonexistent/.env`. The
   config also blanks `ENCRYPTION_DATA_KEY`, so tests see customers in plain text
-  whatever `backend/.env` holds. A local `backend/.env` with MailCRM's `MAILCRM_MODE=development` or a
+  whatever `backend/.env` holds. Its setup file `tests/setup/loopback-servers.ts` keeps every server a
+  test starts on `127.0.0.1` (2026-12-11). On macOS, a supertest server listening on all interfaces
+  could be handed a port held by another file's `127.0.0.1` stand-in, which then answered: stray 404s
+  in parallel runs. `test-servers.test.ts` pins this. A local `backend/.env` with MailCRM's `MAILCRM_MODE=development` or a
   `MAILCRM_PANEL_URL` fails MailCRM tests; run with `MAILCRM_MODE=production MAILCRM_PANEL_URL=` then.
   Ten cover **pure functions** (`queue-engine`, `eta-notify`, `ttl-cache`, `sms`,
   `service-pricing`, `chat-faq`, `chat-platform`, `open-status` — the microsite's open/closed + next-opening arithmetic, clock frozen with
