@@ -839,10 +839,15 @@ export interface WhatsAppBatch {
   id: string;
   templateName: string;
   templateLabel: string;
-  /** "wacrm" for a WACRM broadcast (docs/wacrm.md); History shows it under its broadcast name. */
-  source: "messaging" | "wacrm";
-  /** The WACRM broadcast name; null for a WhatsApp Messaging batch. */
+  /**
+   * "wacrm" for a WACRM broadcast, "wacrm_campaign" for one send of a WACRM campaign (docs/wacrm.md);
+   * History shows both under their WACRM name.
+   */
+  source: "messaging" | "wacrm" | "wacrm_campaign";
+  /** The WACRM broadcast's name, or "<campaign> · Batch N"; null for a WhatsApp Messaging batch. */
   name: string | null;
+  /** A campaign send's campaign, which History opens; null otherwise. */
+  campaignId: string | null;
   createdAt: string;
   finishedAt: string | null;
   // History never lists a WACRM draft or scheduled broadcast, but a batch read by id can be one.
@@ -860,7 +865,8 @@ export interface WhatsAppBatch {
 export interface WhatsAppMessage {
   id: string;
   batchId: string;
-  businessId: string;
+  /** null for a number typed into a WACRM broadcast: no store behind it (docs/wacrm.md §8). */
+  businessId: string | null;
   storeName: string;
   phone: string;
   phoneDisplay: string;

@@ -122,9 +122,31 @@ The bucket is private, so there is no CDN/public base URL: stored image URLs poi
 | Var | Default | Notes |
 |---|---|---|
 | `AUTOFILL_ENABLED` | `false` | Master switch: `POST /admin/store-import` answers 503 while off |
-| `AUTOFILL_API_KEY` | — | A **Groq** key; server-side only, never `NEXT_PUBLIC_*`. Separate from `CHATBOT_API_KEY` on purpose |
-| `AUTOFILL_MODEL` | `openai/gpt-oss-120b` | Any Groq chat model that supports JSON mode |
+| `AUTOFILL_API_KEY` | — | A **Groq** key; server-side only, never `NEXT_PUBLIC_*`. Separate from `CHATBOT_API_KEY` on purpose. **MailCRM's AI reply classifier uses it too** (since 2026-12-11, [mailcrm §5D.1](./mailcrm.md#5d1-ai-reply-classification-aiprovidersts-aiclassifierts)); its switch is in MailCRM Settings, and `AUTOFILL_ENABLED` doesn't gate it |
+| `AUTOFILL_MODEL` | `openai/gpt-oss-120b` | Any Groq chat model that supports JSON mode. Also the MailCRM reply classifier's model |
 | `AUTOFILL_TIMEOUT_MS` | `20000` | Bounds the model call; the page fetch has its own 10s cap |
+
+### MailCRM ([mailcrm](./mailcrm.md))
+The platform owner's cold-email CRM in the admin panel. It sends through **Zoho Mail only**. It is
+always on: there is no master switch, so every API process runs its jobs. These are all of its
+variables (also in `backend/.env.example`). Engine tuning in later phases is code constants with
+Quickly's defaults, not env. Its AI reply classifier has no variables of its own: it reads the Groq
+`AUTOFILL_API_KEY` and `AUTOFILL_MODEL` above. Email verification takes its Mailtester Ninja key
+from `MAILCRM_MAILTESTER_API_KEY` below, the same way (owner, 2026-12-11).
+
+| Var | Default | Notes |
+|---|---|---|
+| `MAILCRM_MAILBOXES` | — | One line of JSON: each Zoho address, its **app password** and an optional sender name, e.g. `[{"email":"support@tejotime.com","name":"TejoTime","password":"<zoho app password>"}]` ([mailcrm §4.1](./mailcrm.md#41-mailboxes-from-env)). The only way to add a mailbox. A bad entry stops the boot |
+| `MAILCRM_SMTP_HOST` / `_PORT` | `smtppro.zoho.in` / `465` | Zoho's SMTP server for the account's data centre (`zoho.in`, `zoho.com`, `zoho.eu`, …). 465 = SSL, 587 = STARTTLS |
+| `MAILCRM_IMAP_HOST` / `_PORT` | `imappro.zoho.in` / `993` | Zoho's IMAP server, for replies and bounces (needs IMAP Access on in Zoho). A blank host = send only |
+| `MAILCRM_TEST_TO` | — | Diverts **every** send to this address. Set it for any local run (backend/.env is the preprod DB) |
+| `MAILCRM_PUBLIC_BASE_URL` | `APP_BASE_URL` | Base of every email's tracking links and unsubscribe page (Phase 3). There is no other tracking address: the Beacon relay and DNS setup, and with them `MAILCRM_TRACKING_CNAME_UI`, were removed on 2026-12-11 ([mailcrm §5E.3](./mailcrm.md#5e3-where-tracking-links-point-configts)) |
+| `MAILCRM_PANEL_URL` | — | The admin panel's address, for the "View in MailCRM" links in notification e-mails (Phase 5). Blank = e-mails without links |
+| `MAILCRM_TRUSTED_PROXIES` | blank | Proxies allowed to tell MailCRM a client's address: comma-separated IPs or CIDRs ([mailcrm §5E.4](./mailcrm.md#5e4-addresses-behind-proxies-client-ipts)). Opens, clicks, known IPs and the public MailCRM routes' rate limits then read `CF-Connecting-IP`, `True-Client-IP`, `X-Forwarded-For`, `X-Real-IP` or `Forwarded`, on connections from these addresses only. Blank: the address the whole API uses (`trust proxy 1`). Set it when more than one proxy sits in front, such as Cloudflare before the host. Entries that are not an IP or CIDR are ignored (Phase 7) |
+| `MAILCRM_MAILTESTER_API_KEY` | blank | The **Mailtester Ninja** key for email verification ([mailcrm §5D.2](./mailcrm.md#5d2-email-verification-verificationts)), since 2026-12-11. Server-side only: no screen shows or stores it. Verification has no screen either, since later that day: it is switched on with `POST /admin/mailcrm/settings/email-verification` `{"enabled":true}`, which runs the connection test first. Blank = verification can't be switched on, and a campaign's Verify (API) answers 409. Restart the API after setting it |
+| `MAILCRM_MAILTESTER_URL` | `https://happy.mailtester.ninja/ninja` | Tests only: points verification at a stand-in (`smoke-mailcrm-campaigns.mjs`) |
+| `MAILCRM_MODE` | `production` | `development` opens the dev-only API routes: the time offset, simulated opens and clicks, and add-opens. It also allows loopback webhook and backup targets. Since 2026-12-11 the panel has no dev tools: Settings' Dev tab was removed (the routes stay), and the mode shows only in About |
+| `MAILCRM_SMTP_ALLOW_PLAIN` | `false` | Tests only: SMTP without TLS on a port other than 465/587 |
 
 ### Observability
 | Var | Example |

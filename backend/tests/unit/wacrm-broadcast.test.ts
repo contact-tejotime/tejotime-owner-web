@@ -3,10 +3,13 @@ import {
   LEGACY_DETAIL_FIELDS,
   STORE_DETAIL_FIELDS,
   broadcastStatus,
+  needsTypedFallback,
+  normalizeTypedNumber,
   recipientStatus,
   resolveVariables,
   variableKeys,
 } from '../../src/lib/wacrm-broadcast';
+import { recipientProblem } from '../../src/lib/whatsapp-marketing-render';
 
 /** WACRM broadcasts' pure pieces (src/lib/wacrm-broadcast.ts, docs/wacrm.md "Broadcasts"). */
 
@@ -96,6 +99,53 @@ describe('resolveVariables', () => {
     // The body reads "Hi {{shop}} team, {{name}}…": the CRM's sort would send the name first.
     expect(resolveVariables(variables, contact)).toEqual(['Asha Owner', 'Asha Salon']);
     expect(resolveVariables(variables, contact, undefined, ['shop', 'name'])).toEqual(['Asha Salon', 'Asha Owner']);
+  });
+});
+
+// Typed numbers (2026-12-10): numbers that are not stores, typed into the wizard's audience step.
+describe('typed numbers', () => {
+  it('normalised to the digits WhatsApp is sent to; a bare 10-digit number is Indian', () => {
+    for (const raw of ['98765 43210', '+91 98765-43210', '(+91) 98765 43210', '09876543210', '0091 9876543210', '919876543210']) {
+      expect(normalizeTypedNumber(raw), raw).toBe('919876543210');
+    }
+    expect(normalizeTypedNumber('9876543210', '971')).toBe('9719876543210');
+    expect(normalizeTypedNumber('+1 415 555 0100')).toBe('14155550100');
+    expect(normalizeTypedNumber('call me')).toBe('');
+  });
+
+  it('then judged like a store’s number: too short is invalid, another country is other_country', () => {
+    const judgeTyped = (raw: string) => recipientProblem(normalizeTypedNumber(raw), ['91']);
+    expect(judgeTyped('98765 43210')).toBeNull();
+    expect(judgeTyped('12345')).toBe('invalid');
+    expect(judgeTyped('')).toBe('invalid');
+    expect(judgeTyped('91 98765 4321')).toBe('invalid'); // +91 with 9 digits
+    expect(judgeTyped('+1 415 555 0100')).toBe('other_country');
+  });
+
+  it('a placeholder needs a value of its own for typed numbers unless it is static, the number, or has a stand-in', () => {
+    expect(needsTypedFallback({ type: 'static', value: 'there' })).toBe(false);
+    for (const value of ['phone', 'city', 'area', 'category']) expect(needsTypedFallback({ type: 'field', value })).toBe(false);
+    for (const value of ['company', 'name', 'email', 'page_url', 'review_url']) expect(needsTypedFallback({ type: 'field', value })).toBe(true);
+    expect(needsTypedFallback({ type: 'custom_field', value: 'field-plan' })).toBe(true);
+  });
+
+  it('a typed number’s values: its own number, the fallbacks, and the usual stand-ins; never a store’s details', () => {
+    const typed = { typed: true, name: '', phone: '+919876543210', email: null, company: null };
+    expect(
+      resolveVariables(
+        {
+          1: { type: 'field', value: 'company', fallback: '  there ' },
+          2: { type: 'static', value: 'TejoTime' },
+          3: { type: 'field', value: 'phone' },
+          4: { type: 'field', value: 'city' },
+          5: { type: 'field', value: 'area', fallback: 'Surat' },
+          6: { type: 'custom_field', value: 'field-plan', fallback: 'Gold' },
+          7: { type: 'field', value: 'page_url', fallback: 'https://www.tejotime.com' },
+        },
+        typed,
+        new Map([['field-plan', 'a store value']]),
+      ),
+    ).toEqual(['there', 'TejoTime', '+919876543210', 'your city', 'Surat', 'Gold', 'https://www.tejotime.com']);
   });
 });
 

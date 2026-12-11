@@ -2,6 +2,7 @@ import rateLimit from 'express-rate-limit';
 import { Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
 import { env } from '../config/env';
+import { mailcrmClientIp } from '../modules/mailcrm/client-ip';
 
 /**
  * In-memory limiter classes (single instance). Swap the store for Redis when
@@ -23,6 +24,8 @@ const userKey = (req: Request) => req.principal?.userId ?? req.admin?.id ?? req.
 
 /** Keyed by admin id (admin routes have no `principal`). */
 const adminKey = (req: Request) => req.admin?.id ?? req.ip ?? 'anon';
+/** MailCRM's public and API-key routes count per client address as client-ip.ts works it out (MAILCRM_TRUSTED_PROXIES). */
+const mailcrmIpKey = (req: Request) => mailcrmClientIp(req) ?? 'anon';
 
 /**
  * The global ceiling's key: the signed-in account when the request carries a valid owner or admin
@@ -178,5 +181,37 @@ export const limiters = {
   wacrmSend: rateLimit({ ...base, windowMs: 60_000, limit: 60, keyGenerator: adminKey }),
   wacrmTemplateWrite: rateLimit({ ...base, windowMs: 60 * 60_000, limit: 30, keyGenerator: adminKey }),
   wacrmUpload: rateLimit({ ...base, windowMs: 60 * 60_000, limit: 120, keyGenerator: adminKey }),
+  // MailCRM (docs/mailcrm.md), per admin unless public. Probes (Test, Diagnose, Send test) open real
+  // connections to Zoho, so they are counted apart and tightly; they also have a 20 s per-mailbox
+  // cooldown. Public tracking hits come from recipients' mail apps, keyed per IP.
+  mailcrmRead: rateLimit({ ...base, ...countFailuresOnly, windowMs: 60_000, limit: 600, keyGenerator: adminKey }),
+  mailcrmWrite: rateLimit({ ...base, ...countFailuresOnly, windowMs: 60_000, limit: 120, keyGenerator: adminKey }),
+  mailcrmPoll: rateLimit({ ...base, ...countFailuresOnly, windowMs: 60_000, limit: 240, keyGenerator: adminKey }),
+  mailcrmProbe: rateLimit({ ...base, windowMs: 10 * 60_000, limit: 30, keyGenerator: adminKey }),
+  mailcrmSend: rateLimit({ ...base, windowMs: 60_000, limit: 60, keyGenerator: adminKey }),
+  mailcrmUpload: rateLimit({ ...base, windowMs: 60 * 60_000, limit: 60, keyGenerator: adminKey }),
+  mailcrmPublic: rateLimit({ ...base, windowMs: 60_000, limit: 60, keyGenerator: mailcrmIpKey }),
+  mailcrmTracking: rateLimit({ ...base, windowMs: 60_000, limit: 600, keyGenerator: mailcrmIpKey }),
+  // MailCRM backups: each one reads every MailCRM table, and a restore replaces them.
+  mailcrmBackup: rateLimit({ ...base, windowMs: 10 * 60_000, limit: 20, keyGenerator: adminKey }),
+  // Password tries on an uploaded backup, Quickly's 30 an hour.
+  mailcrmRestorePreview: rateLimit({ ...base, windowMs: 60 * 60_000, limit: 30, keyGenerator: adminKey }),
+  // MailCRM's API-key mount (/api/v1/mailcrm-api): rejected keys per IP (only 401s count, so a busy
+  // integration's own 4xx answers never lock it out), then every request per key on top of the
+  // per-route buckets it shares with its owner.
+  mailcrmApiAuth: rateLimit({
+    ...base,
+    windowMs: 10 * 60_000,
+    limit: 30,
+    skipSuccessfulRequests: true,
+    requestWasSuccessful: (_req: Request, res: Response) => res.statusCode !== 401,
+    keyGenerator: mailcrmIpKey,
+  }),
+  mailcrmApiKey: rateLimit({
+    ...base,
+    windowMs: 60_000,
+    limit: 600,
+    keyGenerator: (req: Request) => req.mailcrmApiKey?.id ?? mailcrmIpKey(req),
+  }),
   global: rateLimit({ ...base, ...countFailuresOnly, windowMs: 60_000, limit: 600, keyGenerator: globalKey }),
 };

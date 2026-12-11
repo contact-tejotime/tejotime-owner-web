@@ -105,8 +105,8 @@ async function proxy(req: NextRequest, ctx: Ctx, method: Method): Promise<NextRe
       ...(err.requestId ? { requestId: err.requestId } : {}),
     });
   }
-  // A broadcast sent, retried or cancelled shows in WhatsApp Messaging's History.
-  if (method !== "GET" && path[0] === "broadcasts") revalidateTags(TAGS.whatsapp);
+  // A broadcast or a campaign's batch sent, retried or cancelled shows in WhatsApp Messaging's History.
+  if (method !== "GET" && (path[0] === "broadcasts" || path[0] === "campaigns")) revalidateTags(TAGS.whatsapp);
   return NextResponse.json(json, { status: res.status, headers: { "cache-control": "no-store" } });
 }
 

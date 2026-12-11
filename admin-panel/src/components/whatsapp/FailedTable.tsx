@@ -248,7 +248,8 @@ export default function FailedTable({
         />
       )}
 
-      {editing && (
+      {/* The Failed list is WhatsApp Messaging's own batches: always a store (never a typed number). */}
+      {editing?.businessId && (
         <WhatsAppNumberDialog
           storeId={editing.businessId}
           storeName={editing.storeName}

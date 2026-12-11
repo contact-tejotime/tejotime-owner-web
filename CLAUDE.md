@@ -57,7 +57,7 @@ app has its own `package.json`, `package-lock.json`, and `node_modules`.
 |---|---|---|---|
 | `backend/` | `tejotime-api` | Express 4 + TypeScript + Postgres (no ORM) + Socket.IO + node-cron | 8080 |
 | `frontend/` | `tejotime-web` | Next.js 16 / React 19 — marketing site + public customer microsite | 3000 |
-| `admin-panel/` | `tejotime-admin` | Next.js 16 — **platform** admin (provisioning, analytics, billing, WhatsApp Messaging, WACRM) | 3001 |
+| `admin-panel/` | `tejotime-admin` | Next.js 16 — **platform** admin (provisioning, analytics, billing, WhatsApp Messaging, WACRM, MailCRM) | 3001 |
 | `owner-web/` | `tejotime-owner-web` | Next.js 16 — **business owner/staff** portal | 3002 |
 | `app/` | `tejotime-mobile` | Expo 56 / React Native 0.85 / expo-router — owner mobile app | Expo |
 | `docs/` | — | Written specification (see caveat below) | — |
@@ -213,6 +213,26 @@ observability/     health.ts (/healthz liveness, /readyz db-readiness), customer
   - **Broadcasts** are `whatsapp_batch` rows with `source='wacrm'`, sent by WhatsApp Messaging's
     background sender with the same exclusions. WhatsApp Messaging's Failed list and retry cover
     `source='messaging'` only.
+  - **Campaigns** (0058, client 2026-12-11, [docs/wacrm.md](docs/wacrm.md) §8a) are a separate sidebar
+    item under Broadcasts, which they leave unchanged. A campaign sends one approved template to many
+    STORES in batches of N, one batch at a time.
+    - **Each batch has its own date and time** (0059, client 2026-12-11), or none ("by hand": Send now).
+      By default it is 10:00 in the campaign's zone: Batch 1 today if 10:00 is still to come, else
+      tomorrow, then a day apart (`defaultSchedule`). The times are set in the wizard, which also lists
+      each batch's stores, and edited on the campaign page (`PATCH /campaigns/:id/schedule`; only that
+      batch, or "Reschedule the rest"). Batches still go in order: a batch whose time came waits behind
+      an earlier one, a by-hand one included. 0058's daily auto-send switch is gone.
+    - **Sending:** each send is a `whatsapp_batch` with `source='wacrm_campaign'` + `campaign_id`, on the
+      same sender and webhook. A recipient reads its status from its current `whatsapp_message`
+      (`message_id`).
+    - **The daily limit:** `WHATSAPP_DAILY_CAP` (default 200) counts unique numbers sent a template in
+      the last 24 h. Over it, a manual send gets 409 `DAILY_LIMIT` and the page offers "Send only N
+      now"; a batch whose time has come sends what fits and tops up each minute (`campaignSweep`).
+    - **Retries are manual**, by the pure `retryVerdict` (`lib/wacrm-campaign.ts`): 131026 once after
+      24 h then Undeliverable, 131049 after 24 h, 131048 never in "retry all", never a delivered store,
+      at most 3 sends.
+    - **WhatsApp Messaging:** History lists campaign sends and opens the campaign. Its own Cancel answers
+      409 `CAMPAIGN_SEND` for them, and its Failed list leaves them out.
   - **A broadcast's cost** is Meta's charge in **rupees plus 18% GST** (2026-12-03, rupees since
     2026-12-08): an estimate on the Send step, and on **delivered** messages only in the history. The
     rates, by country and template category, live only in `backend/src/config/whatsapp-pricing.ts`.
@@ -258,6 +278,59 @@ observability/     health.ts (/healthz liveness, /readyz db-readiness), customer
   - It feeds three consumers, each in its own `try`: the customer messages, WhatsApp Messaging, and
     WACRM. WACRM takes store owners' messages to the marketing sender, and template review events
     ([docs/wacrm.md](docs/wacrm.md) §6).
+- **MailCRM** (`/admin/mailcrm/*`, [docs/mailcrm.md](docs/mailcrm.md), all 7 phases built
+  2026-12-10 to 2026-12-11) re-implements the functionality of Quickly (MIT, an Instantly-style
+  cold-email tool) for the platform owner: the admin panel's `/mailcrm`, owner-only, right under
+  WACRM. Its migrations (0053, 0055–0057) have been on the preprod database since 2026-12-11;
+  production has none.
+  - **Zoho Mail only** (owner decision 2026-12-10): SMTP to send, IMAP for replies. Gmail,
+    Outlook, OAuth and panel-added mailboxes were removed; don't bring them back without asking.
+  - **Built:** Zoho mailboxes and warm-up, campaigns, sequences and leads (CSV import), the sending
+    engine (queue, audit, tracking, unsubscribe), the Inbox, analytics, health, notifications, AI reply
+    classification, verification, webhooks, API keys, MCP, backups and the n8n node, on the durable
+    job runner (`mailcrm_job`). The parity checklist against Quickly is docs/mailcrm.md §13.
+  - **Mailboxes come only from env:** `MAILCRM_MAILBOXES` holds each address and its Zoho app
+    password, and `MAILCRM_SMTP_*` / `MAILCRM_IMAP_*` hold the shared servers. Passwords are read
+    from env on every use and never stored; the panel can't add a mailbox or edit its connection.
+  - **Always on: no `MAILCRM_ENABLED` switch** (owner decision). Every API process runs its jobs,
+    so set `MAILCRM_TEST_TO` (diverts every send) for any local run against a shared database.
+  - **The AI reply classifier's provider comes from env** (owner, 2026-12-11): Groq, with the
+    store autofill's `AUTOFILL_API_KEY` and `AUTOFILL_MODEL`; `AUTOFILL_ENABLED` doesn't gate it. Its
+    on switch (which runs the connection test first) and Test connection are API-only (see below).
+  - **Email verification is Mailtester Ninja, with its key from env** (owner, 2026-12-11):
+    `MAILCRM_MAILTESTER_API_KEY`, read the way the AI classifier reads Groq's. Its on switch and Test
+    connection are API-only (see below). Quickly's custom verification API was removed
+    (docs/mailcrm.md §5D.2).
+  - **Five sections are left off Settings** (owner, 2026-12-11; screens only): Webhooks, MCP, the
+    Dev tab (test mode, time offset), Backups (with its encryption card) and Known IPs.
+    - Their routes, API-key scopes, n8n operations and jobs stay. Known IPs are still learned and
+      skipped.
+    - Test mode is turned off from its banner. Backups and restore have no screen at all.
+    - Don't bring the screens back without asking (docs/mailcrm.md §1, §8).
+  - **AI, email verification and notification emails are off the panel too** (owner, later on
+    2026-12-11; screens only). Gone: Settings' whole Features tab, Notifications → Preferences,
+    Health's AI and verification checks, and verification on the leads screens.
+    - Their routes, API-key scopes, n8n operations, jobs and data stay. Preprod has all three off.
+    - The panel never asks for an address check: adding leads sends no `verifyEmails`, and recovery
+      sends `verifyEmail: false`, because the API checks by default there.
+    - Don't bring them back without asking (docs/mailcrm.md §1).
+  - **A sent email makes no notification** (owner, 2026-12-11): `SILENT_EVENTS` in
+    `notifications.service.ts`. Webhooks still get `email.sent`.
+  - **Tracking links use the API's own address only** (owner, 2026-12-11): the Beacon relay and DNS
+    setup (a tracking hostname per mailbox) were removed; don't bring them back without asking.
+    Their columns stay in the database, unread (docs/mailcrm.md §5E.3).
+  - **Mail scanners' opens and clicks are not counted** (owner, 2026-12-11; `mail-scanners.ts`,
+    docs/mailcrm.md §5A.3). Two services fired with nobody behind them:
+    - Google's delivery-time scanner, known by its made-up Edge 12 user agent, loads the pixel.
+    - Zoho's own servers follow the links in every reply that lands in the mailbox. A click from
+      Zoho's networks is never counted; an open from them still is.
+
+    Both still get the pixel or the redirect, but nothing is recorded or notified.
+  - **A campaign sends only after Start** (owner, 2026-12-11): the panel creates it "Not started"
+    (paused); leads added before Start wait with no queue slot.
+  - **The Unibox is called Inbox** (owner, 2026-12-11): the tab, `/mailcrm/inbox` (the old
+    `/mailcrm/unibox` redirects in `next.config.ts`), every string, the API-key area label and the n8n
+    names. Code, API paths, the `unibox` scope, n8n values and live events keep `unibox` (docs/mailcrm.md §1).
 
 ### Realtime (Socket.IO)
 
@@ -357,6 +430,28 @@ from the currency most of its deals used, and `fk_wacrm_deal_pipeline_currency`,
 deal in another currency than its pipeline was relabelled, its written amount kept.
 
 0052 drops `customer`'s two trigram indexes: they can't search encrypted text.
+
+0053 is MailCRM ([docs/mailcrm.md](docs/mailcrm.md) §6): every `mailcrm_*` table for all seven
+phases at once (mailboxes, leads, campaigns, queue, tracking, Inbox, integrations, jobs). It holds
+no mailbox credential (Zoho passwords are env-only); later phases' secrets are sealed with
+`seal()`; lead data is not (owner to confirm, §6.2). **Applied only to a throwaway database so far,
+not preprod.**
+
+0058 is WACRM Campaigns ([docs/wacrm.md](docs/wacrm.md) §8a):
+- `wacrm_campaign`: the frozen template, batch size, time zone, status, and the daily auto-send
+  (time + once-a-day claim) that 0059 retired.
+- `wacrm_campaign_batch`: its status is worked out when read.
+- `wacrm_campaign_recipient`: `unique (campaign_id, business_id)`, so a store is in one batch;
+  `state`, `attempts` ≤ 3, `not_before`, and `message_id`.
+- `whatsapp_batch`: the source `wacrm_campaign` and `campaign_id`.
+
+It sorts after MailCRM's 0053–0057, so migrating a database that lacks those (production) applies
+them too.
+
+0059 gives each campaign batch a time: `wacrm_campaign_batch.scheduled_at` (null = by hand) and a
+partial index for the sweep. It backfills 0058 auto-send campaigns a day apart at their send time, and
+keeps 0058's auto-send columns, unused and commented as retired, so the image before it still runs
+during a deploy.
 
 **Customer names and phones are encrypted** (client 2026-12-08,
 [docs/customer-data-encryption.md](docs/customer-data-encryption.md)):
@@ -876,8 +971,9 @@ blank = the same sender, and `WHATSAPP_MARKETING_SEND_INTERVAL_MS`, default 1000
 does **not** depend on `WHATSAPP_ENABLED`: it sends whenever the token and a phone number ID are set,
 while that flag switches only the customer messages; see
 [docs/whatsapp-marketing.md](docs/whatsapp-marketing.md). WACRM adds `WHATSAPP_WABA_ID` (its Meta
-template manager; blank = read-only) and the optional `WHATSAPP_APP_ID` (image, video and document
-template headers), and it ignores that flag too; see [docs/wacrm.md](docs/wacrm.md) §13),
+template manager; blank = read-only), the optional `WHATSAPP_APP_ID` (image, video and document
+template headers) and `WHATSAPP_DAILY_CAP` (default 200: Campaigns' daily limit of unique numbers in
+24 h, and their default batch size), and it ignores that flag too; see [docs/wacrm.md](docs/wacrm.md) §13),
 `EMAIL_ENABLED`, `CHATBOT_ENABLED` (+ `CHATBOT_PROVIDER` `none|gemini|groq|openai`,
 `CHATBOT_API_KEY`, `CHATBOT_MODEL` — server-side only; no key needed for the FAQ-only mode),
 `AUTOFILL_ENABLED` (+ `AUTOFILL_API_KEY` — a Groq key, `AUTOFILL_MODEL`, `AUTOFILL_TIMEOUT_MS`; admin
@@ -939,14 +1035,20 @@ And `npm run check:wacrm` guards WACRM's code in the admin panel (`src/wacrm`, `
 code was ported from a Supabase app, and the guard fails on any of:
 - an `@supabase` import;
 - a `fetch("/api/…")` that isn't `/api/wacrm/…`;
-- a link to a CRM screen without the `/wacrm` prefix;
+- a link to a CRM screen without the `/wacrm` prefix (its `SCREENS` list includes `campaigns`);
 - a colour of WACRM's light mode (`app/(wacrm)/wacrm.css`) that no longer equals the admin panel's
   (`app/(admin)/globals.css` `:root`). Change the admin palette, and `wacrm.css` must follow.
 
 `npm run test:wacrm-events` checks the de-duplication in its poller
 (`admin-panel/src/wacrm/realtime/dedupe.ts`, import-free). `npm run test:wacrm-dates` checks the
 deal date helpers (`admin-panel/src/wacrm/lib/date-only.ts`, import-free) in New York time, where a
-UTC parse of "YYYY-MM-DD" gives the day before. `admin-panel/src/wacrm` is a one-time
+UTC parse of "YYYY-MM-DD" gives the day before. `npm run test:wacrm-campaigns` holds the panel's
+import-free copy of the campaign batch split (`admin-panel/src/wacrm/lib/campaign-batches.ts`, the
+wizard's live preview) and of the batch schedule (`campaign-schedule.ts`: "today" in a zone, the
+10:00 defaults, Reschedule the rest, the row notes) equal to the backend's `lib/wacrm-campaign.ts`.
+It also runs every Campaigns request body the panel builds (`admin-panel/src/wacrm/lib/campaign-requests.ts`, import-free) through
+the route's own `.strict()` definition (`backend/src/modules/wacrm/campaigns.schemas.ts`): the Contacts
+step once sent `templateId` for `template_id`, and every call was a 400. `admin-panel/src/wacrm` is a one-time
 port, not a mirror: no generator keeps it in step with the CRM's upstream.
 
 > These checks are **not wired into CI**. Run them manually after touching the theme engine, the
@@ -1009,9 +1111,13 @@ Checklist for any owner-facing change:
 
 ### 12.1 What exists today
 
-- `backend/tests/unit/` — **72 vitest files, 1055 tests** (2026-12-08), run with `npm test` in `backend/`
-  (`vitest run`; `vitest.config.mts` only blanks `ENCRYPTION_DATA_KEY`, so tests see customers in plain text
-  whatever `backend/.env` holds).
+- `backend/tests/unit/` — **89 vitest files, 1384 tests** (2026-12-11), run with `npm test` in `backend/`
+  (`vitest run`). `vitest.config.mts` sets stand-ins for every variable `config/env.ts` requires, so the
+  suite runs with no `backend/.env`, as in CI. A test file that skipped its own stubs once died there on
+  "Invalid environment configuration". To check, run with `DOTENV_CONFIG_PATH=/nonexistent/.env`. The
+  config also blanks `ENCRYPTION_DATA_KEY`, so tests see customers in plain text
+  whatever `backend/.env` holds. A local `backend/.env` with MailCRM's `MAILCRM_MODE=development` or a
+  `MAILCRM_PANEL_URL` fails MailCRM tests; run with `MAILCRM_MODE=production MAILCRM_PANEL_URL=` then.
   Ten cover **pure functions** (`queue-engine`, `eta-notify`, `ttl-cache`, `sms`,
   `service-pricing`, `chat-faq`, `chat-platform`, `open-status` — the microsite's open/closed + next-opening arithmetic, clock frozen with
   `vi.setSystemTime`, no DB — and `category-content` + `amenities` for store-autofill-from-name).
@@ -1150,7 +1256,7 @@ Checklist for any owner-facing change:
   `smoke-recurring.mjs` (running API + seeded throwaway DB; spends 8 public writes), and for Phase 2
   `smoke-recurring-edit.mjs` (same setup; ~10 public writes — fresh API) plus the Phase 2 half of
   `smoke-recurring-sweep.ts`. See [docs/recurring-appointments.md](docs/recurring-appointments.md) §16.
-  WACRM has two scripts and a hand tool ([docs/wacrm.md](docs/wacrm.md) §14):
+  WACRM has three scripts and a hand tool ([docs/wacrm.md](docs/wacrm.md) §14):
   - `backend/scripts/smoke-wacrm.mjs` proves Phase 1 over HTTP.
     - **Needs:** a running API, and a **migrated** (not seeded) throwaway DB that it also reads and
       writes (`SMOKE_DATABASE_URL`). It runs its own Meta stand-in, and S3 points nowhere.
@@ -1177,6 +1283,22 @@ Checklist for any owner-facing change:
   - `backend/scripts/smoke-wacrm-webhook-db.ts` (`npx tsx`; a migrated throwaway DB; refuses
     `backend/.env`'s DB) runs the real webhook SQL of all three consumers together and deletes what
     it made.
+  - `backend/scripts/smoke-wacrm-campaigns.mjs` proves Campaigns ([docs/wacrm.md](docs/wacrm.md) §8a).
+    - **Needs:** the same setup as `smoke-wacrm.mjs`, with the API started with `WHATSAPP_DAILY_CAP=250`,
+      and a fresh API, because it spends all 30 of the hour's batch sends.
+    - **Proves:**
+      - owner-only;
+      - 1,100 stores in Batches 1–6 (200 × 5 + 100), with every exclusion counted;
+      - batches in order, and statuses, Interested and Stop through the signed webhook;
+      - every retry rule on the real database (backdated failures);
+      - Pause / Resume / Cancel / Duplicate;
+      - the daily limit and "Send only N";
+      - a time for each batch on the real clock: Batch 1 goes by itself, Batch 3 waits behind a by-hand
+        Batch 2; the audience's batch order is each batch's stores; editing a time, `BATCH_STARTED`,
+        a zone change keeping 09:00, the retry batch's time;
+      - not on Broadcasts or the Failed list, and on History with its campaign.
+    - **Cost:** about three minutes. It closes the chats it opens, which would otherwise crowd
+      `smoke-wacrm.mjs`'s six-row reply queue on a shared database.
   - `backend/scripts/wacrm-webhook-replay.mjs` posts signed sample deliveries (text, reply, photo,
     reaction, stop, status, template event) to a local API, for trying the screens by hand. It
     refuses a remote API without `--allow-remote`.

@@ -358,8 +358,10 @@ export async function createBatch(adminId: string, input: AudienceInput & { requ
 interface BatchRow {
   id: string;
   template_name: string;
-  source: 'messaging' | 'wacrm';
+  /** 'wacrm_campaign': one send of a WACRM campaign's batch (docs/wacrm.md "Campaigns"). */
+  source: 'messaging' | 'wacrm' | 'wacrm_campaign';
   name: string | null;
+  campaign_id: string | null;
   created_at: Date;
   finished_at: Date | null;
   status: 'draft' | 'scheduled' | 'sending' | 'completed' | 'cancelled';
@@ -381,7 +383,7 @@ interface BatchRow {
  * also delivered and sent, so each count includes the ones after it.
  */
 const BATCH_SELECT = `
-  select b.id, b.template_name, b.source, b.name, b.created_at, b.finished_at, b.status, b.total, b.retry_of, b.test_to,
+  select b.id, b.template_name, b.source, b.name, b.campaign_id, b.created_at, b.finished_at, b.status, b.total, b.retry_of, b.test_to,
          a.name as created_by_name,
          count(m.id) filter (where m.status in ('queued', 'sending')) as pending,
          count(m.id) filter (where m.status in ('sent', 'delivered', 'read', 'replied')) as sent,
@@ -404,6 +406,8 @@ function batchDto(r: BatchRow) {
     /** 'wacrm' for a WACRM broadcast; History shows those under their broadcast name. */
     source: r.source,
     name: r.name,
+    /** A campaign send's campaign: History opens it there (docs/wacrm.md "Campaigns"). */
+    campaignId: r.campaign_id,
     createdAt: r.created_at,
     finishedAt: r.finished_at,
     status: r.status,
@@ -477,7 +481,8 @@ export async function listBatches(f: BatchListFilters) {
 interface MessageRow {
   id: string;
   batch_id: string;
-  business_id: string;
+  /** null for a number typed into a WACRM broadcast (migration 0054): no store behind it. */
+  business_id: string | null;
   store_name: string | null;
   phone: string;
   template_name: string;
@@ -524,9 +529,9 @@ const MESSAGE_SELECT = `
          m.error_code, m.error_message, m.reply_text, m.sent_at, m.delivered_at, m.read_at, m.failed_at,
          m.replied_at, m.resolved_at, m.created_at
     from whatsapp_message m
-    join business b on b.id = m.business_id`;
+    left join business b on b.id = m.business_id`;
 
-/** A batch's per-store table. */
+/** A batch's per-store table. A WACRM broadcast's typed numbers are rows with no store. */
 export async function batchMessages(batchId: string, status?: string) {
   await getBatch(batchId);
   const rows = await many<MessageRow>(
@@ -538,7 +543,12 @@ export async function batchMessages(batchId: string, status?: string) {
 
 /** Stop a batch: what is still queued is cancelled; a message already on its way still goes. */
 export async function cancelBatch(id: string) {
-  await getBatch(id);
+  const batch = await getBatch(id);
+  // A campaign's send is stopped from the campaign (Pause or Cancel), which puts its stores back in
+  // line. Cancelling it here would leave them marked sent, out of the campaign for good.
+  if (batch.source === 'wacrm_campaign') {
+    throw Errors.conflict('CAMPAIGN_SEND', 'This is a send of a WACRM campaign. Pause or cancel it from the campaign.');
+  }
   await transaction(async (client) => {
     await client.query(
       `update whatsapp_batch set status = 'cancelled', finished_at = now() where id = $1 and status = 'sending'`,

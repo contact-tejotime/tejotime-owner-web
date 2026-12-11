@@ -548,7 +548,7 @@ describe('WACRM routes', { timeout: 60_000 }, () => {
       ...over,
     });
 
-    it('the CSV audience is gone: contacts are stores, never typed-in numbers (400)', async () => {
+    it('the CSV audience is gone: contacts are stores; numbers come as typedNumbers instead (400)', async () => {
       const res = await call('post', '/broadcasts', body({ audience: { type: 'csv', csvContacts: [{ phone: '+15550000000' }] } }));
       expect(res.status).toBe(400);
       expect(transaction).not.toHaveBeenCalled();
@@ -684,6 +684,75 @@ describe('WACRM routes', { timeout: 60_000 }, () => {
       expect(sql).toMatch(/b\.id = any\(\$\d+::uuid\[\]\)/);
       expect(params).toContainEqual([ASHA, BAY]);
       expect(transaction).not.toHaveBeenCalled();
+    });
+
+    // Typed numbers (2026-12-10): first-contact ads to numbers that are not stores.
+    it('typed numbers: each is normalised and judged; a store’s number is that store; a prospect that said Stop is left out', async () => {
+      many.mockResolvedValueOnce([]); // the audience's stores: none ticked
+      many.mockResolvedValueOnce([storeRow(ASHA, 'Asha Salon', '919800000001')]); // typed numbers that are stores
+      many.mockResolvedValueOnce([{ phone: '919812345678', opted_out: true, invalid: false }]); // known prospects
+      const typedNumbers = ['98765 43210', '+91 98765-43210', '12345', '+1 415 555 0100', '09812345678', '919800000001'];
+      const res = await call('post', '/broadcasts/audience', { audience: { type: 'all', contactIds: [], typedNumbers } });
+      expect(res.status).toBe(200);
+      expect(res.body.typed.map((v: { phone: string | null; status: string }) => [v.phone, v.status])).toEqual([
+        ['919876543210', 'ok'],
+        ['919876543210', 'duplicate'],
+        ['12345', 'invalid'],
+        ['14155550100', 'other_country'],
+        ['919812345678', 'opted_out'],
+        ['919800000001', 'store'],
+      ]);
+      expect(res.body.typed[5]).toMatchObject({ storeId: ASHA, storeName: 'Asha Salon' });
+      // The new number and the store: two messages. Each typed reason is counted once.
+      expect(res.body.count).toBe(2);
+      expect(res.body.excluded).toMatchObject({ duplicate: 1, invalid: 1, other_country: 1, opted_out: 1 });
+      const [, stores, prospects] = many.mock.calls as [string, unknown[]][];
+      expect(stores[0]).toMatch(/coalesce\(nullif\(b\.whatsapp_phone, ''\), b\.phone_full\) = any\(\$2::text\[\]\)/);
+      expect(stores[1]?.[1]).toEqual(['919876543210', '919812345678', '919800000001']);
+      expect(prospects[1]).toEqual([['919876543210', '919812345678']]);
+
+      // No typed numbers: no `typed` key, as before.
+      many.mockClear();
+      const plain = await call('post', '/broadcasts/audience', { audience: { type: 'all' } });
+      expect(plain.body).not.toHaveProperty('typed');
+      expect((await call('post', '/broadcasts/audience', { audience: { type: 'all', typedNumbers: Array(1001).fill('9876543210') } })).status).toBe(400);
+    });
+
+    it('typed numbers need a value of their own for a store detail they lack (400 names it); with one they are queued as prospects', async () => {
+      const typedAudience = { type: 'all', contactIds: [], typedNumbers: ['98765 43210'] };
+      one.mockResolvedValueOnce(template());
+      const bare = await call(
+        'post',
+        '/broadcasts',
+        body({ audience: typedAudience, variables: { 1: { type: 'field', value: 'company' }, 2: { type: 'static', value: 'TejoTime' } } }),
+      );
+      expect(bare.status).toBe(400);
+      expect(bare.body.error.message).toContain('{{1}}');
+      expect(bare.body.error.message).toContain('typed numbers');
+      expect(transaction).not.toHaveBeenCalled();
+
+      vi.resetModules();
+      one.mockReset();
+      one.mockResolvedValueOnce(template()); // then the read-back finds nothing (stubbed): a 404
+      const query = vi.fn(async (_sql: string, _params?: unknown[]) => ({ rows: [{ id: UUID }] }));
+      transaction.mockImplementation(async (fn: (c: { query: typeof query }) => unknown) => fn({ query }));
+      await call(
+        'post',
+        '/broadcasts',
+        body({
+          audience: typedAudience,
+          variables: { 1: { type: 'field', value: 'company', fallback: 'there' }, 2: { type: 'static', value: 'TejoTime' } },
+        }),
+      );
+      const [batch, prospect, messages] = query.mock.calls;
+      expect(batch[0]).toMatch(/insert into whatsapp_batch/);
+      expect(prospect[0]).toMatch(/insert into wacrm_prospect/);
+      expect(prospect[1]).toEqual([['919876543210'], ADMIN_ID]);
+      expect(messages[0]).toMatch(/left join wacrm_prospect p on x\.business_id is null and p\.phone = x\.phone/);
+      const rendered = JSON.parse(String(messages[1]?.[3]));
+      expect(rendered).toHaveLength(1);
+      expect(rendered[0]).toMatchObject({ business_id: null, phone: '919876543210' });
+      expect(JSON.stringify(rendered[0].components)).toContain('"text":"there"');
     });
 
     // The cost (client, 2026-12-03, docs/wacrm.md §8): Meta's INR rate per delivered message, by the

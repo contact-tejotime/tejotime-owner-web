@@ -227,6 +227,17 @@ WhatsApp CRM sends its broadcasts as batches here (`whatsapp_batch.source = 'wac
 - **Left out:** WACRM drafts and scheduled broadcasts. They have sent nothing and have no message
   rows, so they are not history.
 
+**WACRM campaign sends in History** (since 2026-12-11, [wacrm.md](wacrm.md) §8a). Each send of a
+WACRM campaign's batch is a batch here too (`source = 'wacrm_campaign'`, with `campaign_id`, migration
+0058):
+- **Name:** `<campaign> · Batch N` (or `· Retry`), with the **WACRM** badge.
+- **Opening one:** the row opens the campaign (`/wacrm/campaigns/:campaignId`).
+- **Cancel:** this page refuses to cancel one (409 `CAMPAIGN_SEND`). It would leave the campaign's
+  stores marked sent and out of the campaign; the campaign's own Pause or Cancel puts them back in
+  line.
+- **Failed list:** campaign failures stay off it and are retried from the campaign, like a
+  broadcast's.
+
 **Failed messages.** Every failed message not yet dealt with, from **both** sources: the send
 call's own error and a later webhook "failed". Each row has the store, phone, template, date,
 Meta's code and a plain-English reason (`backend/src/lib/whatsapp-errors.ts`).
@@ -340,7 +351,8 @@ became singular, like every other table here, and `store_id` is `business_id`.
 idempotency key), `test_to`, `created_at`, `finished_at`.
 
 Migration 0048 ([wacrm.md](wacrm.md) §3) adds WACRM's broadcast columns:
-- `source` (`messaging`, the default, or `wacrm`);
+- `source` (`messaging`, the default, or `wacrm`; since 0058 also `wacrm_campaign`, with a nullable
+  `campaign_id`, [wacrm.md](wacrm.md) §8a);
 - `name`, `template_id`, `template_language`, `template_variables`, `header_media_key` and
   `scheduled_at`;
 - the statuses `draft` and `scheduled`.
@@ -350,6 +362,10 @@ transaction that inserts them; otherwise the sender would complete it as empty.
 
 **`whatsapp_message`:**
 - `id`, `batch_id`, `business_id`, `phone`, `template_name`, `language`;
+- `prospect_id`: since 0054, a WACRM broadcast's typed number ([wacrm.md](wacrm.md) §8). Such a row
+  has no `business_id` (`ck_whatsapp_message_recipient`: exactly one is set). The sender re-checks
+  and updates `wacrm_prospect` for it instead of `business`; a Stop or Meta's "stopped marketing"
+  opts the prospect out. A batch's per-store table shows it as "Typed number";
 - `components` (exactly what is sent), `wamid` (unique);
 - `status`: queued / sending / sent / delivered / read / replied / failed / skipped / cancelled;
 - `attempts`, `error_code`, `error_message`, `reply_text`;
@@ -370,8 +386,8 @@ only forwards plain path segments to `/admin/whatsapp/*`.
 | `POST /audience` | `{ templateName, filters, selection }` → recipients, exclusions, 7-day list, first-store preview, cost |
 | `POST /test` | `{ templateName, businessId? }` → sent to the admin's own mobile (20/hour) |
 | `POST /batches` | `{ templateName, filters, selection, requestId? }` → 201 batch (30/hour) |
-| `GET /batches?template&from&to&status`, `GET /batches/:id`, `GET /batches/:id/messages?status` | history, progress, per-store rows. Each batch carries `source` (`messaging` \| `wacrm`) and `name` (a WACRM broadcast's name, else null); drafts and scheduled WACRM broadcasts are not listed |
-| `POST /batches/:id/cancel` | stop a sending batch |
+| `GET /batches?template&from&to&status`, `GET /batches/:id`, `GET /batches/:id/messages?status` | history, progress, per-store rows. Each batch carries `source` (`messaging` \| `wacrm` \| `wacrm_campaign`), `name` (a WACRM broadcast's name or `<campaign> · Batch N`, else null) and `campaignId` (a campaign send's campaign, else null); drafts and scheduled WACRM broadcasts are not listed |
+| `POST /batches/:id/cancel` | stop a sending batch; 409 `CAMPAIGN_SEND` for a WACRM campaign's send (stopped from the campaign) |
 | `GET /failed?template&from&to`, `GET /failed/count`, `POST /failed/retry` | the Failed tab and its badge; `source = 'messaging'` batches only |
 | `GET /businesses/:id/messages` | the Overview card |
 | `PUT /stores/:id/invalid`, `PUT /stores/:id/whatsapp-phone` | mark invalid / valid; set or clear the WhatsApp number |

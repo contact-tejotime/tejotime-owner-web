@@ -21,7 +21,7 @@ import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const DIRS = ["admin-panel/src/wacrm", "admin-panel/src/app/(wacrm)"];
-const SCREENS = "dashboard|inbox|notifications|contacts|pipelines|broadcasts|settings|automations|flows|agents";
+const SCREENS = "dashboard|inbox|notifications|contacts|pipelines|broadcasts|campaigns|settings|automations|flows|agents";
 
 const RULES = [
   { name: "Supabase import", re: /from\s+["'](?:@supabase\/[^"']+|@wacrm\/lib\/supabase[^"']*)["']/ },

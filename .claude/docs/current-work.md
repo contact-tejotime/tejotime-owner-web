@@ -1,6 +1,6 @@
 # Current work
 
-**Last updated:** 2026-12-08 · branch `paypal`.
+**Last updated:** 2026-12-11 · branch `paypal`.
 
 This is the living document. Update it when the state of play changes; the other five docs describe
 the system as designed, this one describes where it actually is.
@@ -8,6 +8,359 @@ the system as designed, this one describes where it actually is.
 ---
 
 ## 1. What is in flight
+
+### MailCRM: AI, email verification and notification emails off the panel (2026-12-11, uncommitted on `paypal`)
+
+- **What (owner, later on 2026-12-11):** with screenshots of Settings → Features and Notifications →
+  Preferences, "remove AI feature, Email verification, Email notifications".
+  - Done as screens only, like the entry below. The routes, API-key scopes, n8n operations, jobs and
+    data stay.
+- **Panel:**
+  - **Settings:** the tabs are Mailbox, General, Setup and Integrating.
+    - The whole Features tab is gone: the AI reply classifier, the notification-email card and email
+      verification.
+    - An old `#features` link, or `?section=ai`, `verification` or `notifications`, opens Mailbox.
+    - `SettingsAi.tsx` and `SettingsVerification.tsx` are deleted. The settings page no longer fetches
+      `settings/ai`, `settings/email-verification` or `notifications/config`.
+  - **Notifications:** All and Unread only; an old `?tab=preferences` opens All. A feature error's
+    notification opens nothing, because its link went to the Features tab.
+  - **Health:** five checks; the AI and email-verification checks are gone. `GET /health` still
+    reports both.
+  - **Leads screens:** no verification at all: no Verify all, no "Verify emails after adding", no
+    Verified filter, no result badge and no polling. The Leads column is now "Enrollments".
+  - **Behaviour change:** the panel never asks for an address check.
+    - Adding and importing leads send no `verifyEmails`; the API's default there is off.
+    - Recovery (one lead, bulk, or a CSV) sends `verifyEmail: false` / `verifyEmails=false`, because
+      the API's default there is to check.
+  - **Tour and tips:** they no longer point at the removed screens.
+  - **CSS:** 19 rules and one selector that only those screens used are gone.
+  - **API keys:** the form's Settings area still names AI and email verification. It says what a key
+    can reach (backend `api-keys.ts`), and that is unchanged.
+- **Backend:** one message. Verify all's 409 `VERIFICATION_OFF` told the caller to switch
+  verification on in Settings → Features; it now names `POST /settings/email-verification`. A
+  comment in `env.ts` follows. No test pinned the old wording.
+- **n8n:** unchanged. Each of the three is now switched on through the API only:
+  - AI: `POST /admin/mailcrm/settings/ai/:featureId`;
+  - verification: `POST /admin/mailcrm/settings/email-verification` `{"enabled":true}`;
+  - notification emails: `PUT /admin/mailcrm/notifications/config`.
+- **Preprod** (read-only check, 2026-12-11): nothing is stranded.
+  - There are no AI, verification or notification-settings rows, so all three are off.
+  - Its 3 leads were never checked.
+  - There are no feature-error or interest notifications.
+- **Tests (run 2026-12-11):**
+  - **Admin panel:** `npx tsc --noEmit`, eslint on the MailCRM files, `npm run build` and
+    `npm run check:wacrm` pass.
+  - **Browser check:** 62/62 (docs/mailcrm.md §11).
+    - **Setup:** headless Chrome and a scratch script, against a throwaway Docker Postgres, the test
+      API on its own port and a production build of the panel.
+    - **Covers:** each removed screen and its old links, and the requests the panel sends (no
+      `verifyEmails`; `verifyEmail: false` on recovery). It also checks that no page shows the removed
+      screens' words, and that the API's log has no call to the removed settings.
+    - **First run:** 56/62, from two bugs in the check and the API-key area text above.
+  - **Backend, for the `VERIFICATION_OFF` wording:**
+    - **Unit:** a new `mailcrm-extras.test.ts` test pins both messages. Run against the old wording it
+      failed, and it passes now: the file is 41/41 (it was 40).
+    - **Whole suite:** 88 files, 1381 tests on the second run. The first run had two stray 404s (the
+      port collision in the entry below), in `mailcrm-routes` and `public-chat`; both pass alone.
+    - **Other checks:** `tsc` shows only the 4 known errors, and eslint is clean.
+    - **E2E:** `smoke-mailcrm-campaigns.mjs` gained the check (Verify all while off → 409 naming the
+      route): 202/202, on its own throwaway database and API.
+  - **Not run:** the n8n tests. The node is unchanged, and none of its tests reads this message.
+- **Not changed, worth knowing:** the API-key form's Backups row still says "restoring needs the
+  panel". That hasn't been true since the backup screen went (the entry below). It is backend text,
+  in `api-keys.ts`.
+
+### MailCRM Settings: five sections off the screen; the verification key from env (2026-12-11, uncommitted on `paypal`)
+
+- **What (owner, 2026-12-11):** "remove unused Webhooks, MCP, Dev, Backups, encryption, Known IPs;
+  enable verification".
+  - Settings no longer shows **Webhooks, MCP, the Dev tab** (test mode and time offset), **Backups**
+    (with the backup encryption card) **or Known IPs**. The owner chose "Settings screens only": the
+    backend routes, jobs, tables, API-key scopes and n8n operations all stay.
+  - **Email verification** is Mailtester Ninja only, with the key in env as
+    `MAILCRM_MAILTESTER_API_KEY`, the same way the AI classifier reads Groq's. The custom
+    verification API is gone.
+- **Panel:**
+  - Settings tabs were Mailbox, General, Setup, Features and Integrating; an old `#dev` link opens
+    Mailbox. Features went later that day (the entry above).
+  - `SettingsWebhooks.tsx`, `SettingsMcp.tsx`, `SettingsBackup.tsx` and `SettingsKnownIps.tsx` are
+    deleted, and the settings page no longer fetches their data.
+  - API keys lost the "MCP tools" preset. Their example address now comes from
+    `settings/server-info`.
+  - The test-mode banner turns test mode off itself, after a confirm, since the Dev tab that did it
+    is gone. Health's test-mode issue has no link.
+  - `SettingsVerification.tsx` was made to match `SettingsAi.tsx`: the on switch (which runs the
+    connection test first), "Set from MAILCRM_MAILTESTER_API_KEY" or a warning, Test connection
+    and the last error. Health warned when verification was on with no key, and a campaign's Verify
+    showed only when both were there. All of that went later that day (the entry above).
+  - Known IPs are still learned and skipped: the heartbeat in `McTabs.tsx` stays.
+- **Backend:**
+  - `verification.ts`:
+    - Save takes `{ enabled }` and Test takes `{}`, both strict.
+    - Switching on runs the test unless this key already passed one. That is recorded as
+      `testedFp`, a fingerprint, never the key.
+    - `/settings/email-verification/test-custom` is gone.
+    - A row saved earlier keeps its provider and sealed key until its next save, which drops them.
+      Nothing reads them.
+  - `env.ts` adds `MAILCRM_MAILTESTER_API_KEY` (default blank) and `MAILCRM_MAILTESTER_URL` (tests
+    only). The key is in the four `backend/.env*.example` files.
+  - No migration.
+- **n8n node:**
+  - Update Email Verification is only on/off, and Test Email Verification has no fields.
+  - Test Custom Verification is gone; the parity test lists it as excluded, with the reason.
+  - README: 101 mapped, 10 left out. It also gained the missing Verify Tracking Domain row.
+- **To deploy** (only if verification is to be switched on, which since the entry above is
+  API-only):
+  1. Put the Mailtester Ninja key in `backend/.env` and in Coolify's backend env as
+     `MAILCRM_MAILTESTER_API_KEY`.
+  2. Restart the API.
+  3. Switch verification on with `POST /admin/mailcrm/settings/email-verification`
+     `{"enabled":true}`.
+
+  Without the key, verification stays off and nothing else changes.
+- **The time offset** now has no screen. One set earlier (development mode only) still applies, and
+  Schedule shows "offset N days". Reset it with `POST /admin/mailcrm/settings/time-offset`
+  `{"timeOffsetDays":0}` on a development-mode API. Preprod has none: there is no `time_offset_days`
+  row, nor a `test_mode` row (read on 2026-12-11).
+- **Tests (run 2026-12-11):**
+  - **Unit:**
+    - `mailcrm-extras.test.ts`: verification block rewritten, 40 tests.
+    - `mailcrm-routes.test.ts`: +1, 18 tests. Its `exec` stub got typed parameters, so the new
+      test adds no TS2493; `tsc` is back to the 4 known errors.
+    - The MailCRM files are still 14 files / 249 tests. The whole suite,
+      `MAILCRM_MODE=production MAILCRM_PANEL_URL= npm test`, passed: 88 files / 1380 tests.
+  - **E2E:** `smoke-mailcrm-campaigns.mjs` now runs verification through a Mailtester stand-in.
+    - Start the API with `MAILCRM_MAILTESTER_API_KEY=smoke-mailtester-key
+      MAILCRM_MAILTESTER_URL=http://127.0.0.1:9197/ninja`.
+    - Result: 201 passed, 0 failed, on a throwaway Docker Postgres and a fresh API.
+  - **n8n:**
+    - Static checks pass: 15 resources, 123 operations; 101 of Quickly's 111 mapped, 10 left out.
+    - The live test (`test/live.mjs`), against that API with keys of two scopes and a mail sink:
+      64 passed, 0 failed, in 169 API calls.
+    - Its first run had 2 failures from the AI change below: two steps still called
+      `listAiProviders` and the `getAiProviders` dropdown. They now check the env-based AI settings
+      instead.
+    - Inbox → Send Email needs a mail sink, because test mode never simulated an Inbox reply.
+      Without one it fails with ECONNREFUSED; the test's header says so now.
+  - **Admin panel:** `tsc`, eslint on MailCRM and `npm run build` pass. The build passed again
+    after the CSS cleanup, and `npm run check:wacrm` passes.
+  - **Not covered:** no browser test of the Settings screens.
+- **Flaky unit runs (not from this change, not fixed):**
+  - **What:** 1 of 3 full runs, and 4 of 6 runs of the 14 MailCRM files alone, had a supertest
+    request answered 404 on a random route (`login-rate-limit`, `mailcrm-routes`, `mailcrm-api`).
+    Every file passes alone.
+  - **Cause, shown on this Mac with two node processes:**
+    - supertest listens on all interfaces at an OS-chosen port, and several unit files keep
+      `127.0.0.1` stand-ins open in other workers.
+    - Once the port counter wraps, an all-interfaces listen is handed a port a loopback stand-in
+      already holds. It got all 200 such ports in one test run.
+    - The loopback socket then answers requests to `127.0.0.1:<port>`.
+  - **Fix (not done):** every test server listens on `127.0.0.1` explicitly.
+- **CSS:** what only the removed screens used is gone from `admin-panel/src/app/(admin)/globals.css`.
+  - That is 36 rules, plus two selectors (`.mc-webhook form > …`) taken out of a rule still in
+    use.
+  - They held 23 classes (backup, webhook, verification wizard, known-IP, MCP), plus the webhook
+    dot's `.mc-dot.is-on` / `.is-off`.
+  - Each class was checked for no use anywhere in `admin-panel/src`, including class names built
+    at runtime.
+
+### MailCRM: the Unibox is called Inbox (2026-12-11, uncommitted on `paypal`)
+
+- **What (owner, 2026-12-11):** everything a person reads says "Inbox":
+  - the tab and the page, now at `/mailcrm/inbox` (moved from `mailcrm/unibox/`). `next.config.ts`
+    redirects the old `/mailcrm/unibox` there with a 307, keeping `?thread=`;
+  - every string in `admin-panel/src/i18n/en.json` (values only, the keys stay), the lead page's
+    links, and Settings → Setup's "Inbox sync";
+  - the API-key area label (`api-keys.ts`), and the n8n node's resource, operation names,
+    descriptions and README.
+- **Kept as `unibox`, on purpose:** code and file names (`UniboxView`, `unibox/`), the API paths
+  (`/admin/mailcrm/unibox/*`, `/mailcrm-api/unibox/*`), the API-key scope `unibox:*`, the n8n values
+  (`unibox`, `getUniboxSettings`), the live events and the Settings section id. Keys, workflows and
+  MCP clients made before keep working. docs/mailcrm.md §1 has the decision.
+- **Checked:**
+  - admin panel: tsc, eslint and `npm run build`;
+  - backend: MailCRM unit tests 249/249;
+  - n8n: `npm test`;
+  - a browser check against a throwaway API: 34/34 (docs/mailcrm.md §11).
+
+### MailCRM: mail scanners' opens and clicks are not counted (2026-12-11, uncommitted on `paypal`)
+
+- **Why (owner's live test):** a "Link clicked" notification arrived for a link nobody clicked.
+  - It was Zoho, MailCRM's own mail provider: it follows every link in a message that lands in the
+    mailbox, ~20 s after it lands. A lead's reply quotes our email, tracked links included.
+  - The fetch came from 103.89.75.x (AS56201) with a made-up Windows Chrome 121, 19–20 s after both
+    replies that quoted our link, and never at any other time.
+  - Google's delivery-time scanner also made an "Email opened" ~18 s after every send, before anyone
+    opened the email. Its user agent is a made-up 2015 Edge followed by a second "Mozilla/5.0".
+- **Change:** `backend/src/modules/mailcrm/mail-scanners.ts` (`mailScanner`), used by
+  `tracking-events.ts`.
+  - Google's scanner (by user agent; opens and clicks) and clicks from Zoho's networks (every
+    prefix Zoho announced on 2026-12-11, from RIPEstat) get the GIF or the redirect but no row, no
+    event and no notification. Each skip is logged at info.
+  - Opens from Zoho's network still count (Zoho Mail may proxy a reader's images), as do Gmail's
+    image proxy and everything else. No migration. docs/mailcrm.md §1, §5A.3, §14.
+- **Not covered:** other companies' scanners (Microsoft Safe Links, Mimecast …) and Apple Mail
+  Privacy Protection's opens.
+  - A general fix would be a hidden trap link that only machines follow. It is not built: it adds an
+    invisible link to every email.
+  - Events recorded before the change (the live test's) stay.
+- **Tests:**
+  - Unit: `mailcrm-scanners.test.ts`, 12 tests.
+  - `smoke-mailcrm-tracking.mjs` gained a scanner section. On the old code it ran 24 passed,
+    5 failed; with the fix, 29/29.
+  - The whole backend suite: 88 files, 1380 tests passed.
+
+### MailCRM: Start button; tracking links on the app address only (2026-12-11, uncommitted on `paypal`)
+
+- **Start (owner, 2026-12-11):** adding leads used to queue and send them at once.
+  - The panel now creates a campaign paused, shown as "Not started" (`paused && emailsSent === 0`).
+    A Start button sits where Pause is.
+  - Leads added before Start wait with no queue slot; Start (`PATCH paused:false`) queues them.
+    After Start, an added lead is queued at once.
+  - A duplicate starts not started too. The API's own default stays unpaused for API-key, MCP and
+    n8n clients. No migration was needed. See docs/mailcrm.md §1 and the campaign page.
+- **Tracking (owner, 2026-12-11):** the Beacon relay and DNS setup (tracking hostname per mailbox)
+  were removed from the backend, the panel, Health, the n8n node and env. Every link uses the
+  API's address (docs/mailcrm.md §5E.3).
+  - Their columns and `mailcrm_tracking_domain_pending` stay in the database, unread; no migration.
+  - `beacon.ts`, `tracking-domains.ts` and `tracking-setup.routes.ts` are deleted. `/settings/server-info`
+    moved to `settings.routes.ts`.
+  - A `trackingDomain` in a mailbox edit is now a 400.
+- **Also fixed:** the open pixel is sent with `Cross-Origin-Resource-Policy: cross-origin`. Helmet's
+  same-origin default made webmail refuse the image.
+- **Tests:**
+  - `smoke-mailcrm-campaigns.mjs` gained a Not started section.
+  - `smoke-mailcrm-tracking.mjs` was rewritten to prove the removal through a real send.
+  - Unit: `mailcrm-tracking.test.ts` rewritten, `mailcrm-routes.test.ts` +3, and the n8n static
+    checks.
+- **Tried for real once:** a Gmail open, click and reply through a public tunnel to a local API
+  (docs/mailcrm.md §14).
+
+### MailCRM: AI provider from env, no "Email sent" notifications (2026-12-11, uncommitted on `paypal`)
+
+- **What (owner, 2026-12-11):**
+  - Settings → Features → AI takes its provider from the env already in use: Groq, with
+    `AUTOFILL_API_KEY` and `AUTOFILL_MODEL`. The provider, model and key inputs are gone. (The
+    whole card went later that day: the first entry above.)
+  - A sent email no longer makes a notification. 50 scheduled sends made 50 of them.
+- **Backend:**
+  - `ai/classifier.ts`: `AI_ENV` / `envAiCredentials()`. Save takes `{ enabled }` only. Switching on
+    runs the test when the env's settings haven't passed one. Verify takes `{}`. The provider and
+    model routes are gone.
+  - A feature row saved earlier keeps its old provider and sealed key until its next save, which
+    drops them. Nothing reads them.
+  - `notifications.service.ts`: `SILENT_EVENTS = ['email.sent']`, checked at enqueue and in the job.
+- **Panel:**
+  - `SettingsAi.tsx` shows the provider, model and key read-only.
+  - Notification preferences no longer offer "Email sent", with a note saying so.
+- **n8n node:** Update AI Feature is only on/off; Test AI Feature has no fields. Get AI Providers and
+  Get AI Models are gone (listed as excluded in the parity test).
+- **Tests:**
+  - Unit: `mailcrm-extras.test.ts` (AI block rewritten) and `mailcrm-insight.test.ts` (3 new; 2 of
+    them fail on the old code).
+  - New `scripts/smoke-mailcrm-ai.mjs`.
+  - `smoke-mailcrm-send.mjs` gained a NOTIFICATIONS section.
+  - n8n static checks.
+- **Not done:** no real Groq call was made (the smoke ran with the key blank on purpose). "Email
+  sent" notifications already in the database were left alone.
+
+### WACRM Campaigns: a date and time for each batch (2026-12-11, uncommitted on `paypal`)
+
+- **What (client, 2026-12-11):** the Batches step lists every batch (its number, store count and, under
+  Show stores, exactly which stores), and each batch gets its own date and time, editable after creation
+  too. docs/wacrm.md §8a "The schedule".
+- **Client choices:**
+  - The defaults are 10:00 in the campaign's zone: Batch 1 today if 10:00 is still to come, else
+    tomorrow, then a day apart.
+  - The daily auto-send switch is gone. A batch with no time goes by hand (Send now), and batches still
+    go in order.
+  - Editing a time changes that batch only. "Reschedule the rest" sets every later unstarted batch a
+    day apart from it.
+- **Built:**
+  - Migration **0059**: `wacrm_campaign_batch.scheduled_at`, with a backfill for 0058 auto-send campaigns.
+  - The sweep sends the next batch once its time has come.
+  - `PATCH /campaigns/:id/schedule`; the create takes `schedule`; `withOrder` on the audience.
+  - The panel's batch list (`batch-schedule.tsx`), the campaign page's Goes column, the edit dialog and
+    the Schedule card.
+  - `src/wacrm/lib/campaign-schedule.ts`, the panel's import-free copy of the rules.
+- **Deploy:**
+  - **0059 must run before the new backend**, on preprod and, with 0058, on production.
+  - The old auto-send columns stay, so the image from before 0059 runs on the new schema during a deploy.
+  - Backend and admin panel go together: the new panel sends `schedule`, which the old API refuses
+    (400), and the old panel sends `autoSend`, which the new API refuses.
+- **Verified (run, 2026-12-11, local throwaway Postgres, never the preprod database):**
+  - 0059 on a fresh database; its backfill on made-up 0058 campaigns (23:59 Kolkata → today; New York's
+    passed 00:00 → tomorrow; a started batch keeps its start; a claimed day → tomorrow; by-hand and
+    cancelled stay null); a second run changed 0 rows. Rolled back.
+  - `wacrm-campaign.test.ts` 51 + `wacrm-campaigns-routes.test.ts` 19 passed.
+  - `npm run test:wacrm-campaigns`: 432 passed. `npm run check:wacrm` passed.
+  - `smoke-wacrm-campaigns.mjs`: 107 passed, 0 failed. The first run had 4 failures: the script itself
+    went one call over the 30-an-hour batch limiter, so "Send only N" got a 429. The create-with-
+    `autoSend` 400 moved to the route unit test, and the script now spends exactly 30.
+  - Backend `tsc`: only the 4 old TS2493 errors; eslint clean. admin-panel: `tsc` clean, eslint 0 errors
+    (2 old warnings), `npm run build` passed.
+  - `smoke-wacrm.mjs` (the Broadcasts regression), on a fresh database: 163 passed, 0 failed, as before.
+  - `npm test`: 87 files, 1368 passed on a quiet machine (`MAILCRM_MODE=production MAILCRM_PANEL_URL=`).
+    While a smoke test loaded the machine, router-walk tests in `wacrm-routes`, `mailcrm-api`,
+    `mailcrm-routes` and `optional-store-data` sometimes failed with a 404. Each passed alone and in the
+    quiet run. The cause was not found; none of those four test files changed here.
+- **Not verified:** the screens in a browser (there is no browser test), and a real Meta send.
+- **Preprod database:** **0059 applied** (2026-12-11, at the client's request); it was the only pending
+  file. The one campaign there had the old auto-send off, so the backfill gave it no times: its
+  Batches 2–3 are by hand until a time is set. Production was not touched (it needs 0053–0059).
+
+### WACRM Campaigns: one template to many stores, a batch at a time (2026-12-11, uncommitted on `paypal`)
+
+- **What (client, 2026-12-11):**
+  - A new **Campaigns** item right under Broadcasts in WACRM, which leaves Broadcasts unchanged.
+  - A campaign is cut into batches of N, each sent with "Send now" (next batch only) or by a daily
+    auto-send. The same day the auto-send became a time per batch (0059, the entry above).
+  - It has its own store tick list, counts, retries by Meta's error code, Pause / Resume / Cancel /
+    Duplicate, and a CSV.
+  - Write-up: docs/wacrm.md §8a.
+- **Client choices:** search + tick list only; stores only; the existing Interested flag; manual
+  retries. The env var is `WHATSAPP_DAILY_CAP` (the spec said `WA_DAILY_CAP`).
+- **Deploy:**
+  - Migration **0058** sorts after MailCRM's 0053–0057, which production does not have.
+  - Add `WHATSAPP_DAILY_CAP` (default 200) at or below the sender's Meta tier.
+  - Backend and admin panel go together: the panel reads the new `/admin/wacrm/campaigns` routes and
+    History's `campaignId`.
+- **WhatsApp Messaging changed a little:**
+  - History lists campaign sends under "<campaign> · Batch N" and opens the campaign.
+  - `POST /admin/whatsapp/batches/:id/cancel` refuses a campaign send (409 `CAMPAIGN_SEND`).
+- **Verified (run, 2026-12-11, local throwaway Postgres, never the preprod database):**
+  - `npm test`: 87 files, 1378 passed, run with `MAILCRM_MODE=production MAILCRM_PANEL_URL=`. The local
+    `backend/.env`'s MailCRM settings fail some MailCRM tests otherwise. After the History change, the
+    17 WhatsApp / WACRM files passed again (323).
+  - Backend `tsc`: only the 4 old TS2493 errors. Backend eslint is clean.
+  - `smoke-wacrm-campaigns.mjs`: 91 passed, 0 failed.
+  - `smoke-wacrm.mjs` (the Broadcasts regression): 163 passed, 0 failed on a fresh database. It was run
+    before the History / cancel change.
+  - `smoke-whatsapp-marketing.mjs`: 73 passed, 0 failed, after it.
+  - `npm run test:wacrm-campaigns`: 80 passed. `npm run check:wacrm` passed.
+- **Fixed after the first try on preprod (2026-12-11):**
+  - **The symptom:** the Contacts step said "Could not load the stores" and "Could not count the
+    stores".
+  - **The cause:** the panel sent `templateId`, the strict route wants `template_id`, and both calls
+    were a 400. The smoke test posts to the API itself, so it never saw the panel's body.
+  - **The fix:** every Campaigns request body is now built in
+    `admin-panel/src/wacrm/lib/campaign-requests.ts`. `npm run test:wacrm-campaigns` checks each one
+    against the routes' own definitions (`backend/src/modules/wacrm/campaigns.schemas.ts`), and the
+    route test pins the server side.
+  - **The check:** before the fix, 3 failed with the same "Unrecognized key 'templateId'"; after it,
+    80 passed.
+  - admin-panel: `tsc` clean, eslint 0 errors (2 warnings in Campaigns, the same load-in-effect pattern as
+    Broadcasts), and `npm run build` passed.
+- **Not verified:** the screens in a browser (there is no browser test in the repo), and a real Meta
+  send.
+- **Preprod database (2026-12-11):**
+  - **0058 applied** (2026-12-11, at the client's request): the three `wacrm_campaign*` tables and
+    `whatsapp_batch.campaign_id` are there. Production was not touched.
+  - The two image templates `tejotime_intro` / `tejotime_intro_v2` now have their own header image,
+    stored with `scripts/wacrm-template-image.ts` (docs/wacrm.md §9), so neither wizard asks for an
+    image URL. Production needs the same command once.
+- **Left as is:** the History badge's tooltip still reads "A WACRM broadcast" for a campaign send. Its
+  text is in `admin-panel/src/i18n/en.json`, which was being edited for MailCRM at the same time.
 
 ### Customer names and phones are encrypted (2026-12-08, uncommitted on `paypal`)
 

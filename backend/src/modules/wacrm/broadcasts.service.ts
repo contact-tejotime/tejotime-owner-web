@@ -1,14 +1,16 @@
 import type { PoolClient } from 'pg';
-import { env } from '../../config/env';
+import { env, whatsappCountryCodes } from '../../config/env';
 import { exec, many, one, transaction } from '../../db/pool';
 import { AppError, Errors } from '../../domain/errors';
 import { marketingSendingReady, uploadWhatsAppMedia } from '../../integrations/whatsapp';
 import { plainErrorReason } from '../../lib/whatsapp-errors';
 import { costCategory, costOfCounts, costOfPhones, marketCaseSql, marketFor } from '../../lib/whatsapp-cost';
-import { storePageUrl } from '../../lib/whatsapp-marketing-render';
+import { recipientDigits, recipientProblem, storePageUrl } from '../../lib/whatsapp-marketing-render';
 import { buildSendComponents, extractTemplateVariables, isMediaHeaderKind } from '../../lib/wacrm-templates';
 import {
   broadcastStatus,
+  needsTypedFallback,
+  normalizeTypedNumber,
   recipientStatus,
   resolveVariables,
   STORE_DETAIL_FIELDS,
@@ -23,6 +25,7 @@ import {
   countExclusions,
   judge,
   storesByIds,
+  toStore,
   type ExclusionReason,
   type Judged,
   type StoreRow,
@@ -57,7 +60,7 @@ function serverTestTo(): string | null {
   return env.WHATSAPP_TEST_TO.replace(/\D/g, '') || null;
 }
 
-function assertSendingReady(): void {
+export function assertSendingReady(): void {
   if (!marketingSendingReady()) {
     throw Errors.conflict(
       'WHATSAPP_NOT_CONFIGURED',
@@ -73,7 +76,7 @@ function assertSendingReady(): void {
  * is / is not / contains a value; minus stores with any excluded tag. `is_not` matches only stores
  * that have a value (the CRM's `neq` never matched a missing one). Demo stores are never contacts.
  */
-async function audienceRows(cfg: AudienceConfig): Promise<{ rows: StoreRow[]; truncated: boolean }> {
+export async function audienceRows(cfg: AudienceConfig): Promise<{ rows: StoreRow[]; truncated: boolean }> {
   const params: unknown[] = [DEMO_PHONES];
   const p = (v: unknown) => {
     params.push(v);
@@ -118,6 +121,136 @@ async function audienceRows(cfg: AudienceConfig): Promise<{ rows: StoreRow[]; tr
   return { rows: rows.slice(0, MAX_STORES), truncated: rows.length > MAX_STORES };
 }
 
+// ---- Typed numbers (2026-12-10) ---------------------------------------------------------------------
+
+/**
+ * What happens to one typed number (the wizard lists it under the box):
+ *   ok             it gets the broadcast, as a prospect (`wacrm_prospect`, migration 0054)
+ *   store          it is a store's WhatsApp number, so the store gets it, with its own details
+ *   invalid        not a phone number WhatsApp can take, or marked invalid before
+ *   other_country  outside WHATSAPP_COUNTRY_CODES
+ *   opted_out      it said Stop before (as a prospect, or as the store it is)
+ *   duplicate      typed twice
+ */
+export type TypedStatus = 'ok' | 'store' | 'invalid' | 'other_country' | 'opted_out' | 'duplicate';
+
+export interface TypedVerdict {
+  /** As typed. */
+  input: string;
+  /** Digits with the country code; null when there were none. */
+  phone: string | null;
+  status: TypedStatus;
+  /** Set when the number is a store's: that store, which is sent to (or left out) as a store. */
+  storeId?: string;
+  storeName?: string;
+}
+
+interface TypedAudience {
+  verdicts: TypedVerdict[];
+  /** The stores some typed numbers are, to be judged with the rest of the audience. */
+  storeRows: StoreRow[];
+  /** The prospects' numbers that get the broadcast. */
+  phones: string[];
+}
+
+/**
+ * The typed numbers, judged: normalised (a bare 10-digit number gets the first of
+ * WHATSAPP_COUNTRY_CODES), checked like a store's number, de-duplicated, then matched to stores
+ * (demo stores are never contacts) and to what earlier broadcasts learnt about each prospect.
+ */
+async function typedAudience(cfg: AudienceConfig): Promise<TypedAudience> {
+  const typed = cfg.typedNumbers ?? [];
+  if (typed.length === 0) return { verdicts: [], storeRows: [], phones: [] };
+  const defaultCode = whatsappCountryCodes[0] ?? '91';
+  const seen = new Set<string>();
+  const verdicts: TypedVerdict[] = typed.map((input) => {
+    const phone = normalizeTypedNumber(input, defaultCode);
+    const problem = recipientProblem(phone, whatsappCountryCodes);
+    if (problem) return { input, phone: phone || null, status: problem };
+    if (seen.has(phone)) return { input, phone, status: 'duplicate' };
+    seen.add(phone);
+    return { input, phone, status: 'ok' };
+  });
+  const candidates = [...seen];
+  if (candidates.length === 0) return { verdicts, storeRows: [], phones: [] };
+
+  const storeRows = await many<StoreRow>(
+    `${STORE_SELECT}
+      where coalesce(nullif(b.whatsapp_phone, ''), b.phone_full) = any($2::text[])
+        and not (coalesce(b.phone_full, '') = any($1::text[])) and coalesce(b.slug, '') <> 'demo-store'
+      order by b.created_at, b.id`,
+    [DEMO_PHONES, candidates],
+  );
+  // Several stores can share one number: the oldest names it (judge() keeps the oldest too).
+  const storeByPhone = new Map<string, StoreRow>();
+  for (const r of storeRows) {
+    const digits = recipientDigits(toStore(r));
+    if (!storeByPhone.has(digits)) storeByPhone.set(digits, r);
+  }
+  const unknown = candidates.filter((c) => !storeByPhone.has(c));
+  const prospects = unknown.length
+    ? await many<{ phone: string; opted_out: boolean; invalid: boolean }>(
+        'select phone, opted_out, invalid from wacrm_prospect where phone = any($1::text[])',
+        [unknown],
+      )
+    : [];
+  const known = new Map(prospects.map((p) => [p.phone, p]));
+
+  const phones: string[] = [];
+  for (const v of verdicts) {
+    if (v.status !== 'ok' || !v.phone) continue;
+    const store = storeByPhone.get(v.phone);
+    if (store) {
+      v.status = 'store';
+      v.storeId = store.id;
+      v.storeName = store.name?.trim() || 'Unnamed store';
+      continue;
+    }
+    const p = known.get(v.phone);
+    if (p?.opted_out) v.status = 'opted_out';
+    else if (p?.invalid) v.status = 'invalid';
+    else phones.push(v.phone);
+  }
+  return { verdicts, storeRows, phones };
+}
+
+/** The audience's stores plus the stores typed numbers turned out to be, each once. */
+function withTypedStores(rows: StoreRow[], typed: TypedAudience): StoreRow[] {
+  if (typed.storeRows.length === 0) return rows;
+  const ids = new Set(rows.map((r) => r.id));
+  return [...rows, ...typed.storeRows.filter((r) => !ids.has(r.id))];
+}
+
+/**
+ * A typed number that is a store shares the store's fate: opted out, invalid... as judged with
+ * the rest of the audience. 'duplicate' is not passed on: the number still gets the broadcast,
+ * through the store that shares it.
+ */
+function settleTypedStores(typed: TypedAudience, items: Judged[]): void {
+  if (typed.storeRows.length === 0) return;
+  const byId = new Map(items.map((i) => [i.row.id, i]));
+  for (const v of typed.verdicts) {
+    if (!v.storeId) continue;
+    const ex = byId.get(v.storeId)?.exclusion;
+    if (ex && ex !== 'duplicate') v.status = ex === 'demo' ? 'invalid' : ex;
+  }
+}
+
+/** The stores' exclusions plus the typed numbers' (a typed store is already counted as a store). */
+function allExclusions(items: Judged[], typed: TypedAudience): Record<ExclusionReason, number> {
+  const counts = countExclusions(items);
+  for (const v of typed.verdicts) {
+    if (v.storeId || v.status === 'ok' || v.status === 'store') continue;
+    counts[v.status] += 1;
+  }
+  return counts;
+}
+
+/** Everything the audience could reach: its stores (judged) and the typed numbers that are not stores. */
+function matchedCount(items: Judged[], typed: TypedAudience): number {
+  return items.length + typed.verdicts.filter((v) => !v.storeId).length;
+}
+
 /** One row of the wizard's store list. `exclusion` set = it can't be messaged, and why. */
 export interface AudienceStore {
   id: string;
@@ -140,25 +273,28 @@ export interface AudienceStore {
  * template that is gone is no cost, not an error: the estimate is only a guide.
  */
 export async function previewAudience(cfg: AudienceConfig, opts: { withStores?: boolean; templateId?: string } = {}) {
-  const { rows, truncated } = await audienceRows(cfg);
-  const items = judge(rows);
+  const [{ rows, truncated }, typed] = await Promise.all([audienceRows(cfg), typedAudience(cfg)]);
+  const items = judge(withTypedStores(rows, typed));
+  settleTypedStores(typed, items);
   const recipients = items.filter((i) => !i.exclusion);
+  const count = recipients.length + typed.phones.length;
   const template = opts.templateId
     ? await one<{ category: string }>('select category from wacrm_template where id = $1', [opts.templateId])
     : null;
   const testTo = serverTestTo();
+  const phones = [...recipients.map((r) => r.phone ?? ''), ...typed.phones];
   const preview = {
-    count: recipients.length,
-    matched: rows.length,
-    excluded: countExclusions(items),
-    truncated,
+    count,
+    matched: matchedCount(items, typed),
+    excluded: allExclusions(items, typed),
+    truncated: truncated || count > MAX_STORES,
     ...(opts.templateId
       ? {
-          cost: template
-            ? costOfPhones(costCategory(template.category), recipients.map((r) => testTo ?? r.phone ?? ''), 'estimate')
-            : null,
+          cost: template ? costOfPhones(costCategory(template.category), phones.map((p) => testTo ?? p), 'estimate') : null,
         }
       : {}),
+    // Only when numbers were typed: the wizard lists what happens to each.
+    ...(cfg.typedNumbers ? { typed: typed.verdicts } : {}),
   };
   if (!opts.withStores) return preview;
   const listed = cfg.contactIds ? judge((await audienceRows({ ...cfg, contactIds: undefined })).rows) : items;
@@ -176,25 +312,37 @@ export async function previewAudience(cfg: AudienceConfig, opts: { withStores?: 
 }
 
 async function resolveRecipients(cfg: AudienceConfig) {
-  const { rows, truncated } = await audienceRows(cfg);
+  const [{ rows, truncated }, typed] = await Promise.all([audienceRows(cfg), typedAudience(cfg)]);
   if (truncated) {
     throw Errors.conflict('AUDIENCE_TOO_LARGE', `More than ${MAX_STORES.toLocaleString('en-US')} stores match. Narrow the audience.`);
   }
-  const items = judge(rows);
+  const items = judge(withTypedStores(rows, typed));
+  settleTypedStores(typed, items);
   const recipients = items.filter((i) => !i.exclusion);
-  if (recipients.length === 0) throw Errors.conflict('EMPTY_AUDIENCE', 'None of the stores in this audience can be messaged.');
-  return { items, recipients, matched: rows.length };
+  const total = recipients.length + typed.phones.length;
+  if (total > MAX_STORES) {
+    throw Errors.conflict('AUDIENCE_TOO_LARGE', `More than ${MAX_STORES.toLocaleString('en-US')} recipients. Narrow the audience.`);
+  }
+  if (total === 0) {
+    throw Errors.conflict(
+      'EMPTY_AUDIENCE',
+      cfg.typedNumbers?.length
+        ? 'None of the stores or typed numbers in this audience can be messaged.'
+        : 'None of the stores in this audience can be messaged.',
+    );
+  }
+  return { items, recipients, typed, matched: matchedCount(items, typed) };
 }
 
 // ---- The template, its values and its header --------------------------------------------------------
 
-async function templateById(id: string): Promise<TemplateRow> {
+export async function templateById(id: string): Promise<TemplateRow> {
   const row = await one<TemplateRow>('select * from wacrm_template where id = $1', [id]);
   if (!row) throw Errors.notFound('Template not found. Sync templates and choose it again.');
   return row;
 }
 
-function assertApproved(t: TemplateRow): void {
+export function assertApproved(t: TemplateRow): void {
   if (t.status !== 'APPROVED') {
     throw Errors.conflict(
       'TEMPLATE_NOT_APPROVED',
@@ -207,7 +355,11 @@ function assertApproved(t: TemplateRow): void {
  * Every placeholder needs a value or a source (the CRM's wizard blocks Next until it has one), a
  * contact field must be one the contact card has, and a custom field must still exist.
  */
-async function checkVariables(template: TemplateRow, variables: Record<string, VariableMapping>): Promise<string[]> {
+export async function checkVariables(
+  template: TemplateRow,
+  variables: Record<string, VariableMapping>,
+  hasTyped = false,
+): Promise<string[]> {
   const keys = extractTemplateVariables(template.body_text);
   const unmapped = keys.filter((k) => !variables[k] || !variables[k].value.trim());
   if (unmapped.length) {
@@ -230,6 +382,15 @@ async function checkVariables(template: TemplateRow, variables: Record<string, V
       throw Errors.validation(`The custom field behind ${gone.map((k) => `{{${k}}}`).join(', ')} was deleted. Choose another source.`);
     }
   }
+  // A typed number has no store behind it: a store detail it can't fill needs a value of its own.
+  if (hasTyped) {
+    const bare = keys.filter((k) => needsTypedFallback(variables[k]) && !variables[k].fallback?.trim());
+    if (bare.length) {
+      throw Errors.validation(
+        `Typed numbers have no store details: give ${bare.map((k) => `{{${k}}}`).join(', ')} a value for typed numbers.`,
+      );
+    }
+  }
   return keys;
 }
 
@@ -237,7 +398,7 @@ async function checkVariables(template: TemplateRow, variables: Record<string, V
  * A media header's file, uploaded to Meta once for the whole broadcast. The source is the file the
  * wizard sent (our own upload or a public link), else the template's own sample.
  */
-async function prepareHeader(template: TemplateRow, source: string | null | undefined): Promise<{ key: string | null; mediaId?: string }> {
+export async function prepareHeader(template: TemplateRow, source: string | null | undefined): Promise<{ key: string | null; mediaId?: string }> {
   const kind = template.header_type;
   if (!isMediaHeaderKind(kind)) return { key: null };
   const src = source?.trim() || (template.header_media_key ? `${OWN_MEDIA_PREFIX}${template.header_media_key}` : '');
@@ -275,25 +436,27 @@ async function customValueIndex(businessIds: string[], fieldIds: string[]): Prom
   return out;
 }
 
-interface Rendered {
-  business_id: string;
+export interface Rendered {
+  /** null for a typed number (a prospect): insertMessages finds or makes its wacrm_prospect. */
+  business_id: string | null;
   phone: string;
   components: unknown[];
 }
 
-/** Each recipient's message, rendered now: the queue sends exactly this. */
-async function renderMessages(
+/** Each recipient's message, rendered now: the queue sends exactly this. Typed numbers come last. */
+export async function renderMessages(
   template: TemplateRow,
   variables: Record<string, VariableMapping>,
   keys: string[],
   recipients: Judged[],
   headerMediaId: string | undefined,
+  typedPhones: string[] = [],
 ): Promise<Rendered[]> {
   const ids = recipients.map((r) => r.row.id);
   const fieldIds = [...new Set(keys.map((k) => variables[k]).filter((v) => v?.type === 'custom_field').map((v) => v.value))];
   const [contacts, custom, forSend] = await Promise.all([contactsByIds(ids), customValueIndex(ids, fieldIds), templateForSend(template)]);
   try {
-    return recipients.map((r) => {
+    const stores: Rendered[] = recipients.map((r) => {
       const c = contacts.get(r.row.id);
       const body = resolveVariables(
         variables,
@@ -317,6 +480,15 @@ async function renderMessages(
       );
       return { business_id: r.row.id, phone: r.phone, components: buildSendComponents(forSend, { body, headerMediaId }) };
     });
+    const typed: Rendered[] = typedPhones.map((phone) => ({
+      business_id: null,
+      phone,
+      components: buildSendComponents(forSend, {
+        body: resolveVariables(variables, { typed: true, name: '', phone: `+${phone}`, email: null, company: null }, undefined, keys),
+        headerMediaId,
+      }),
+    }));
+    return [...stores, ...typed];
   } catch (e) {
     // The same for every store (a header text or URL button value the wizard can't supply).
     throw Errors.validation(e instanceof Error ? e.message : 'This template needs values the broadcast cannot fill.');
@@ -328,11 +500,24 @@ async function insertMessages(
   batchId: string,
   template: TemplateRow,
   messages: Rendered[],
+  adminId: string | null,
 ): Promise<void> {
+  // A typed number is remembered as a prospect the first time it is sent to, so a Stop it replies
+  // with holds for every later broadcast.
+  const typedPhones = messages.filter((m) => m.business_id === null).map((m) => m.phone);
+  if (typedPhones.length) {
+    await client.query(
+      `insert into wacrm_prospect (phone, created_by)
+       select p, $2 from unnest($1::text[]) as p
+       on conflict (phone) do nothing`,
+      [typedPhones, adminId],
+    );
+  }
   await client.query(
-    `insert into whatsapp_message (batch_id, business_id, phone, template_name, language, components)
-     select $1, x.business_id, x.phone, $2, $3, x.components
-       from jsonb_to_recordset($4::jsonb) as x(business_id uuid, phone text, components jsonb)`,
+    `insert into whatsapp_message (batch_id, business_id, prospect_id, phone, template_name, language, components)
+     select $1, x.business_id, p.id, x.phone, $2, $3, x.components
+       from jsonb_to_recordset($4::jsonb) as x(business_id uuid, phone text, components jsonb)
+       left join wacrm_prospect p on x.business_id is null and p.phone = x.phone`,
     [batchId, template.name, template.language, JSON.stringify(messages)],
   );
 }
@@ -496,7 +681,8 @@ export async function listRecipients(id: string, status?: RecipientStatus) {
   const rows = await many<{
     id: string;
     batch_id: string;
-    business_id: string;
+    business_id: string | null;
+    prospect_id: string | null;
     phone: string;
     status: string;
     error_code: string | null;
@@ -510,14 +696,14 @@ export async function listRecipients(id: string, status?: RecipientStatus) {
     failed_at: Date | null;
     created_at: Date;
   }>(
-    `select id, batch_id, business_id, phone, status, error_code, error_message, wamid, reply_text,
+    `select id, batch_id, business_id, prospect_id, phone, status, error_code, error_message, wamid, reply_text,
             sent_at, delivered_at, read_at, replied_at, failed_at, created_at
        from whatsapp_message
       where batch_id = $1 ${status ? 'and status = any($2::text[])' : ''}
       order by created_at desc, id`,
     status ? [id, RECIPIENT_DB_STATUSES[status]] : [id],
   );
-  const contacts = await contactsByIds([...new Set(rows.map((r) => r.business_id))]);
+  const contacts = await contactsByIds([...new Set(rows.map((r) => r.business_id).filter((b): b is string => b !== null))]);
   return {
     recipients: rows.map((r) => ({
       id: r.id,
@@ -535,7 +721,9 @@ export async function listRecipients(id: string, status?: RecipientStatus) {
       error_message: r.error_code && (r.status === 'failed' || r.status === 'skipped') ? plainErrorReason(r.error_code, r.error_message) : null,
       whatsapp_message_id: r.wamid,
       created_at: r.created_at,
-      contact: contacts.get(r.business_id) ?? null,
+      /** A number typed into the wizard, not a store: there is no contact behind it. */
+      typed_number: r.prospect_id !== null,
+      contact: r.business_id ? (contacts.get(r.business_id) ?? null) : null,
     })),
   };
 }
@@ -561,15 +749,15 @@ async function byRequestId(requestId: string | undefined) {
 async function prepareSend(template: TemplateRow, input: Pick<BroadcastInput, 'audience' | 'variables' | 'headerMediaUrl'>) {
   assertSendingReady();
   assertApproved(template);
-  const keys = await checkVariables(template, input.variables);
-  const { items, recipients, matched } = await resolveRecipients(input.audience);
+  const keys = await checkVariables(template, input.variables, (input.audience.typedNumbers?.length ?? 0) > 0);
+  const { items, recipients, typed, matched } = await resolveRecipients(input.audience);
   const header = await prepareHeader(template, input.headerMediaUrl);
-  const messages = await renderMessages(template, input.variables, keys, recipients, header.mediaId);
+  const messages = await renderMessages(template, input.variables, keys, recipients, header.mediaId, typed.phones);
   return {
     messages,
     headerKey: header.key,
     // The category is kept because Meta prices a message by it, and a template's can change later.
-    filtersUsed: { audience: input.audience, matched, excluded: countExclusions(items), category: template.category },
+    filtersUsed: { audience: input.audience, matched, excluded: allExclusions(items, typed), category: template.category },
   };
 }
 
@@ -634,7 +822,7 @@ export async function sendNew(adminId: string, input: BroadcastInput) {
       const existing = await client.query<{ id: string }>('select id from whatsapp_batch where request_id = $1', [input.requestId]);
       return existing.rows[0].id;
     }
-    await insertMessages(client, inserted.rows[0].id, template, prepared.messages);
+    await insertMessages(client, inserted.rows[0].id, template, prepared.messages, adminId);
     return inserted.rows[0].id;
   });
   pokeMarketingWorker();
@@ -667,7 +855,7 @@ export async function sendDraft(id: string) {
     );
     // Sent by someone else in the meantime: this one's messages must not be queued as well.
     if (!claimed.rows[0]) throw Errors.conflict('BROADCAST_ALREADY_SENT', 'This broadcast has already been sent.');
-    await insertMessages(client, id, template, prepared.messages);
+    await insertMessages(client, id, template, prepared.messages, row.created_by);
   });
   pokeMarketingWorker();
   return getBroadcast(id);
@@ -696,8 +884,8 @@ export async function retryFailed(id: string) {
   if (row.status === 'draft' || row.status === 'scheduled') {
     throw Errors.conflict('BROADCAST_NOT_SENT', 'This broadcast has not been sent yet.');
   }
-  const failed = await many<{ id: string; business_id: string }>(
-    `select id, business_id from whatsapp_message where batch_id = $1 and status = 'failed' order by created_at, id`,
+  const failed = await many<{ id: string; business_id: string | null; prospect_id: string | null }>(
+    `select id, business_id, prospect_id from whatsapp_message where batch_id = $1 and status = 'failed' order by created_at, id`,
     [id],
   );
   if (failed.length === 0) throw Errors.conflict('NOTHING_TO_RETRY', 'No message in this broadcast has failed.');
@@ -709,24 +897,48 @@ export async function retryFailed(id: string) {
   if (!template) throw Errors.notFound('Template not found. Sync templates and choose it again.');
   assertApproved(template);
   const variables = row.template_variables ?? {};
-  const keys = await checkVariables(template, variables);
+  const prospectIds = [...new Set(failed.map((f) => f.prospect_id).filter((p): p is string => p !== null))];
+  const keys = await checkVariables(template, variables, prospectIds.length > 0);
 
-  const items = judge(await storesByIds([...new Set(failed.map((f) => f.business_id))]));
+  const storeIds = [...new Set(failed.map((f) => f.business_id).filter((b): b is string => b !== null))];
+  const items = judge(await storesByIds(storeIds));
   const byStore = new Map(items.map((i) => [i.row.id, i]));
   const recipients = items.filter((i) => !i.exclusion);
-  const header = recipients.length
+  // A typed number is left out now if it said Stop, was marked invalid, or no longer passes the
+  // country rule, like a store.
+  const prospects = prospectIds.length
+    ? await many<{ id: string; phone: string; opted_out: boolean; invalid: boolean }>(
+        'select id, phone, opted_out, invalid from wacrm_prospect where id = any($1::uuid[])',
+        [prospectIds],
+      )
+    : [];
+  const prospectExclusion = (p: (typeof prospects)[number]): string | null =>
+    p.opted_out ? 'opted_out' : p.invalid ? 'invalid' : recipientProblem(p.phone, whatsappCountryCodes);
+  const byProspect = new Map(prospects.map((p) => [p.id, p]));
+  const typedPhones = prospects.filter((p) => !prospectExclusion(p)).map((p) => p.phone);
+
+  const header = recipients.length || typedPhones.length
     ? await prepareHeader(template, row.header_media_key ? `${OWN_MEDIA_PREFIX}${row.header_media_key}` : row.filters_used?.headerMediaUrl)
     : { key: row.header_media_key };
-  const rendered = new Map((await renderMessages(template, variables, keys, recipients, header.mediaId)).map((m) => [m.business_id, m]));
+  const all = await renderMessages(template, variables, keys, recipients, header.mediaId, typedPhones);
+  const rendered = new Map(all.filter((m) => m.business_id !== null).map((m) => [m.business_id as string, m]));
+  const renderedTyped = new Map(all.filter((m) => m.business_id === null).map((m) => [m.phone, m]));
 
   const requeue: { id: string; phone: string; components: unknown[] }[] = [];
   const skip: { id: string; reason: string }[] = [];
   for (const f of failed) {
+    if (f.prospect_id) {
+      const p = byProspect.get(f.prospect_id);
+      const m = p ? renderedTyped.get(p.phone) : undefined;
+      if (m) requeue.push({ id: f.id, phone: m.phone, components: m.components });
+      else skip.push({ id: f.id, reason: (p && prospectExclusion(p)) || 'opted_out' });
+      continue;
+    }
     // One row per store in a batch, so one rendered message per failed row. A store left out now
     // (opted out since, number now shared with another failed store…) is skipped with its reason.
-    const m = rendered.get(f.business_id);
+    const m = f.business_id ? rendered.get(f.business_id) : undefined;
     if (m) requeue.push({ id: f.id, phone: m.phone, components: m.components });
-    else skip.push({ id: f.id, reason: byStore.get(f.business_id)?.exclusion ?? 'opted_out' });
+    else skip.push({ id: f.id, reason: (f.business_id && byStore.get(f.business_id)?.exclusion) || 'opted_out' });
   }
 
   await transaction(async (client) => {
