@@ -1111,9 +1111,12 @@ Checklist for any owner-facing change:
 
 ### 12.1 What exists today
 
-- `backend/tests/unit/` — **88 vitest files, 1381 tests** (2026-12-11), run with `npm test` in `backend/`
-  (`vitest run`; `vitest.config.mts` only blanks `ENCRYPTION_DATA_KEY`, so tests see customers in plain text
-  whatever `backend/.env` holds). A local `backend/.env` with MailCRM's `MAILCRM_MODE=development` or a
+- `backend/tests/unit/` — **89 vitest files, 1384 tests** (2026-12-11), run with `npm test` in `backend/`
+  (`vitest run`). `vitest.config.mts` sets stand-ins for every variable `config/env.ts` requires, so the
+  suite runs with no `backend/.env`, as in CI. A test file that skipped its own stubs once died there on
+  "Invalid environment configuration". To check, run with `DOTENV_CONFIG_PATH=/nonexistent/.env`. The
+  config also blanks `ENCRYPTION_DATA_KEY`, so tests see customers in plain text
+  whatever `backend/.env` holds. A local `backend/.env` with MailCRM's `MAILCRM_MODE=development` or a
   `MAILCRM_PANEL_URL` fails MailCRM tests; run with `MAILCRM_MODE=production MAILCRM_PANEL_URL=` then.
   Ten cover **pure functions** (`queue-engine`, `eta-notify`, `ttl-cache`, `sms`,
   `service-pricing`, `chat-faq`, `chat-platform`, `open-status` — the microsite's open/closed + next-opening arithmetic, clock frozen with
