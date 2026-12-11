@@ -1,19 +1,12 @@
-import MailboxesManager from "@/components/mailcrm/MailboxesManager";
-import McUnavailable from "@/components/mailcrm/McUnavailable";
-import type { Mailbox, ServerInfo } from "@/components/mailcrm/types";
-import { getMailcrm } from "@/lib/server-api";
-
-export const dynamic = "force-dynamic";
+import { redirect } from "next/navigation";
 
 /**
- * MailCRM → Mailboxes: the Zoho Mail addresses campaigns send from (listed in the backend's
- * MAILCRM_MAILBOXES), their limits, warm-up, tracking and health. ?mailbox= opens one. The owner check
- * is the layout's. The server details only explain the tracking options, so the page loads without them.
+ * The old Mailboxes page. The owner moved it into Settings → Mailbox on 2026-12-11, since MailCRM
+ * sends from one address. This address stays so bookmarks and older links still land: it sends
+ * them to the tab, keeping ?mailbox=<id>.
  */
 export default async function MailboxesPage({ searchParams }: { searchParams: Promise<{ mailbox?: string }> }) {
-  const [mailboxes, info, sp] = await Promise.all([getMailcrm<Mailbox[]>("mailboxes"), getMailcrm<ServerInfo>("settings/server-info"), searchParams]);
-  if (!mailboxes.ok) return <McUnavailable read={mailboxes} />;
-  const open = sp.mailbox?.slice(0, 64) ?? null;
-  // Keyed by ?mailbox=, so following a second link from Health or Notifications selects that mailbox.
-  return <MailboxesManager key={open ?? ""} initial={mailboxes.data} open={open} serverInfo={info.ok ? info.data : null} />;
+  const sp = await searchParams;
+  const id = sp.mailbox?.slice(0, 64);
+  redirect(id ? `/mailcrm/settings?section=mailbox&mailbox=${encodeURIComponent(id)}` : "/mailcrm/settings?section=mailbox");
 }

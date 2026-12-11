@@ -18,8 +18,23 @@ import type { DiagnosticReport, Mailbox, MailboxUsage, SendTestResult, SmtpAccou
 
 const mb = () => t.mailcrm.mailboxes;
 
-/** Pause: Quickly's two choices for the leads this mailbox was about to email. */
-export function PauseDialog({ mailbox, onClose, onPaused }: { mailbox: Mailbox; onClose: () => void; onPaused: (m: Mailbox) => void }) {
+/**
+ * Pause: Quickly's two choices for the leads this mailbox was about to email. "Move them to other
+ * mailboxes" needs another mailbox that can send; without one (MailCRM sends from one address,
+ * 2026-12-11) the leads simply wait, and the dialog says so instead of offering a choice.
+ */
+export function PauseDialog({
+  mailbox,
+  canMove,
+  onClose,
+  onPaused,
+}: {
+  mailbox: Mailbox;
+  /** Whether another mailbox that isn't paused could take the leads. */
+  canMove: boolean;
+  onClose: () => void;
+  onPaused: (m: Mailbox) => void;
+}) {
   const [action, setAction] = useState<"pause_leads" | "reassign">("pause_leads");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -50,24 +65,26 @@ export function PauseDialog({ mailbox, onClose, onPaused }: { mailbox: Mailbox; 
         </>
       }
     >
-      <p className="mc-lead">{p.intro}</p>
+      <p className="mc-lead">{canMove ? p.intro : p.introOne}</p>
       {error && <div className="alert err">{error}</div>}
-      <div className="mc-choice-list" role="radiogroup">
-        {(
-          [
-            ["pause_leads", p.pauseLeads, p.pauseLeadsHint],
-            ["reassign", p.reassign, p.reassignHint],
-          ] as const
-        ).map(([value, label, hint]) => (
-          <label key={value} className={`mc-choice ${action === value ? "selected" : ""}`}>
-            <input type="radio" name="mc-pause" checked={action === value} onChange={() => setAction(value)} />
-            <span>
-              <b>{label}</b>
-              <span className="hint">{hint}</span>
-            </span>
-          </label>
-        ))}
-      </div>
+      {canMove && (
+        <div className="mc-choice-list" role="radiogroup">
+          {(
+            [
+              ["pause_leads", p.pauseLeads, p.pauseLeadsHint],
+              ["reassign", p.reassign, p.reassignHint],
+            ] as const
+          ).map(([value, label, hint]) => (
+            <label key={value} className={`mc-choice ${action === value ? "selected" : ""}`}>
+              <input type="radio" name="mc-pause" checked={action === value} onChange={() => setAction(value)} />
+              <span>
+                <b>{label}</b>
+                <span className="hint">{hint}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+      )}
     </McModal>
   );
 }

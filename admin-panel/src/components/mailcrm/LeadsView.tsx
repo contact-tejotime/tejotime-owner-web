@@ -10,7 +10,7 @@ import { useMcToast } from "./McToast";
 import { useInBrowser } from "./hooks";
 import McConfirm from "./McConfirm";
 import FilterPill from "./FilterPill";
-import { enrollmentBadge, verifyBadge, verifyLabel } from "./campaign-utils";
+import { enrollmentBadge } from "./campaign-utils";
 import { ENROLLMENT_STATUSES, LEAD_INTERESTS } from "./types";
 import type { LeadCounts, LeadListItem, LeadPage, RecoverResult } from "./types";
 
@@ -36,7 +36,11 @@ type Asking =
   | { kind: "recoverCsv"; file: File }
   | null;
 
-/** A lead that bounced or whose address failed the check: the ones a corrected address can bring back. */
+/**
+ * A lead that bounced or whose address failed a check: the ones a corrected address can bring back
+ * (the backend's Bad leads rule). The panel runs no checks since 2026-12-11 (owner), so a failed
+ * check can only come from the API.
+ */
 function isRecoverable(x: LeadListItem): boolean {
   return x.verificationStatus === "invalid" || x.campaigns.some((c) => c.status === "bounced");
 }
@@ -213,10 +217,12 @@ export default function LeadsView({ initialTab, initialPage, initialCounts }: { 
         const r = await mcFetch<{ updated: number }>("leads/bulk-status", { method: "POST", body: { ...selectionBody(), enrollmentStatus: asking.status } });
         toast.ok(plural(r.updated, l.statusSetOne, l.statusSet));
       } else if (asking.kind === "reenroll") {
-        const r = await mcFetch<RecoverResult>("leads/bulk-recover", { method: "POST", body: { items: asking.items, verifyEmail: true } });
+        // The API checks a corrected address unless told not to; the panel no longer offers email
+        // verification (owner, 2026-12-11), so it never asks for a check.
+        const r = await mcFetch<RecoverResult>("leads/bulk-recover", { method: "POST", body: { items: asking.items, verifyEmail: false } });
         recoveredToast(r);
       } else {
-        const r = await mcUploadCsv<RecoverResult>("leads/recover-import", asking.file, { verifyEmails: true });
+        const r = await mcUploadCsv<RecoverResult>("leads/recover-import", asking.file, { verifyEmails: false });
         recoveredToast(r);
       }
       setAsking(null);
@@ -232,9 +238,8 @@ export default function LeadsView({ initialTab, initialPage, initialCounts }: { 
   function recoveredToast(r: RecoverResult) {
     const msg = plural(r.recovered, l.recoveredOne, l.recovered);
     const skipped = r.errors.length ? ` ${plural(r.errors.length, l.skippedOne, l.skipped)} ${skippedWhy(r.errors)}` : "";
-    const verify = r.verificationQueued ? ` ${l.verifying}` : "";
-    if (r.errors.length) toast.warn(msg + skipped + verify);
-    else toast.ok(msg + verify);
+    if (r.errors.length) toast.warn(msg + skipped);
+    else toast.ok(msg);
   }
 
   async function recoverOne(x: LeadListItem) {
@@ -245,7 +250,7 @@ export default function LeadsView({ initialTab, initialPage, initialCounts }: { 
     }
     setRowBusy(x.id);
     try {
-      await mcFetch(`leads/${x.id}/recover`, { method: "POST", body: { email, verifyEmail: true } });
+      await mcFetch(`leads/${x.id}/recover`, { method: "POST", body: { email, verifyEmail: false } });
       toast.ok(format(l.recoveredLead, { email }));
       setDrafts((d) => {
         const next = { ...d };
@@ -462,11 +467,6 @@ export default function LeadsView({ initialTab, initialPage, initialCounts }: { 
                   <td>{x.name || <span className="mc-muted">—</span>}</td>
                   <td>
                     <span className="mc-badges">
-                      {x.verificationStatus && (
-                        <span className={`badge ${verifyBadge(x.verificationStatus)}`} title={l.verifyHint}>
-                          {verifyLabel(x.verificationStatus)}
-                        </span>
-                      )}
                       {x.campaigns.slice(0, 3).map((c) => (
                         <span
                           key={c.campaignId}
@@ -477,7 +477,7 @@ export default function LeadsView({ initialTab, initialPage, initialCounts }: { 
                         </span>
                       ))}
                       {x.campaigns.length > 3 && <span className="mc-muted">+{x.campaigns.length - 3}</span>}
-                      {x.campaigns.length === 0 && !x.verificationStatus && <span className="mc-muted">—</span>}
+                      {x.campaigns.length === 0 && <span className="mc-muted">—</span>}
                     </span>
                   </td>
                   <td>

@@ -6,8 +6,7 @@ import { newMessageId } from '../../integrations/mail/mime';
 import { isMailSendError } from '../../integrations/mail/types';
 import { mayReceiveSends } from './campaign-lead-status';
 import type { CampaignRow } from './campaigns.service';
-import { trackingBaseFor } from './config';
-import { beaconCredsOf, registerBeaconItems, reportSendRegistrationFailure, sendItems, type BeaconCreds, type BeaconItem } from './beacon';
+import { trackingBase } from './config';
 import { inAuthCooldown, smtpCredentials } from './credentials';
 import { emitMailcrmEvent, type MailcrmEvent } from './events';
 import { onMailcrmLifecycle } from './lifecycle';
@@ -114,11 +113,6 @@ interface MailboxRow {
   ramp_up_started_at: Date | null;
   ramp_up_paused_at: Date | null;
   created_at: Date;
-  tracking_domain: string | null;
-  beacon_inbox_id: string;
-  beacon_connected: boolean;
-  beacon_base_url: string | null;
-  beacon_setup_token_sealed: string | null;
 }
 
 interface EnrollmentRow {
@@ -155,7 +149,6 @@ export type SendSlotResult =
   | 'kept:rate_limit'
   | 'kept:no_credentials'
   | 'kept:hook_hold'
-  | 'kept:beacon_failed'
   | 'dropped:not_sendable'
   | 'dropped:already_sent'
   | 'dropped:replied'
@@ -184,11 +177,6 @@ interface Ready {
   unsubscribeUrl: string | null;
   oneClick: boolean;
   simulate: boolean;
-  /**
-   * The mailbox's links go through a Beacon relay: this email's links, to register before it is
-   * sent. `creds` is null when the relay's address or token can no longer be read.
-   */
-  beacon: { creds: BeaconCreds | null; items: BeaconItem[] } | null;
 }
 
 type Prepared =
@@ -477,7 +465,7 @@ async function prepare(db: Db, slotId: string, now: Date, testMode: boolean, hoo
   const token = (
     await db.query<{ token: string }>('select token from mailcrm_unsub_token where lead_id = $1 and campaign_id = $2', [lead.lead_id, campaign.id])
   ).rows[0]!.token;
-  const base = trackingBaseFor(mailbox);
+  const base = trackingBase();
   const unsubscribeUrl = `${base}/u/${token}`;
   const data = { ...vars, unsubscribe_link: unsubscribeUrl };
 
@@ -498,11 +486,9 @@ async function prepare(db: Db, slotId: string, now: Date, testMode: boolean, hoo
     )
   ).rows[0]!;
 
-  let trackedLinks: { token: string; url: string }[] = [];
   if (isHtml && (campaign.track_opens || campaign.track_clicks)) {
     const tracked = injectTracking(sendBody, base, { trackOpens: campaign.track_opens, trackClicks: campaign.track_clicks, openToken: log.open_token });
     sendBody = tracked.html;
-    trackedLinks = tracked.links;
     if (tracked.links.length) {
       await db.query(
         `insert into mailcrm_tracked_link (token, email_log_id, original_url)
@@ -546,9 +532,6 @@ async function prepare(db: Db, slotId: string, now: Date, testMode: boolean, hoo
       unsubscribeUrl: campaign.add_unsubscribe_header ? unsubscribeUrl : null,
       oneClick: campaign.add_one_click_unsubscribe,
       simulate: testMode,
-      beacon: mailbox.beacon_connected
-        ? { creds: beaconCredsOf(mailbox), items: sendItems(Number(mailbox.beacon_inbox_id), log.open_token, trackedLinks, token) }
-        : null,
     },
   };
 }
@@ -740,20 +723,6 @@ export async function sendSlot(slotId: string): Promise<SendSlotResult> {
     return prepared.result;
   }
   const r = prepared.ready;
-  // Quickly's order: the relay learns the links before the email exists anywhere it could be opened.
-  // If it does not take them, the email is undone (its log row goes) and the slot waits for the next scan.
-  if (r.beacon) {
-    try {
-      if (!r.beacon.creds) throw new Error('the Beacon address or setup token is missing: connect the Beacon again');
-      await registerBeaconItems(r.beacon.creds, r.beacon.items);
-    } catch (err) {
-      await exec('delete from mailcrm_email_log where id = $1', [r.logId]).catch((e) =>
-        logger.warn({ err: e, logId: r.logId }, 'MailCRM could not undo an email the Beacon refused'),
-      );
-      await reportSendRegistrationFailure(r.mailbox, err);
-      return 'kept:beacon_failed';
-    }
-  }
   let messageId: string;
   let threadId: string | null;
   if (r.simulate) {

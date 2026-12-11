@@ -8,8 +8,12 @@
 //   MAILCRM_TEST_SENDS=1   (optional) a mail sink takes the mailboxes' SMTP, so test emails must succeed
 //   MAILCRM_TEST_MAILBOX   (optional) the mailbox to use; default: the first one
 //
-// Local stand-ins on 127.0.0.1 receive the webhook and answer the custom verification test, so the
-// API must allow loopback targets (development mode does).
+// A local stand-in on 127.0.0.1 receives the webhook, so the API must allow loopback targets
+// (development mode does).
+//
+// Inbox → Send Email always reaches the mailbox's SMTP server: test mode simulates campaign sends
+// only, never an Inbox reply. Without a mail server or sink there, that one step fails with
+// ECONNREFUSED, whatever MAILCRM_TEST_SENDS says (seen 2026-12-11).
 import { createServer } from 'node:http';
 import { csvItem, makeHttp, pick, run } from './harness.mjs';
 
@@ -63,15 +67,8 @@ const hookServer = createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'application/json' }).end('{"ok":true}');
   });
 });
-const verifyServer = createServer((req, res) => {
-  const email = new URL(req.url, 'http://x').searchParams.get('email') ?? '';
-  const status = email.startsWith('good') ? 'deliverable' : email.startsWith('bad') ? 'undeliverable' : 'unclear';
-  res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ data: { status } }));
-});
 await new Promise((r) => hookServer.listen(0, '127.0.0.1', r));
-await new Promise((r) => verifyServer.listen(0, '127.0.0.1', r));
 const hookUrl = `http://127.0.0.1:${hookServer.address().port}/hook`;
-const verifyUrl = `http://127.0.0.1:${verifyServer.address().port}/check?email={email}`;
 
 const ids = {};
 const leads = {};
@@ -394,10 +391,6 @@ await step('Settings → strategy, offset, test mode, server info, MCP setup (re
   const mcp = await one({ resource: 'settings', operation: 'getMcpSetup' });
   return (Boolean(strategy && w && info.version && mcp?.mcpHttpUrl) && typeof o.timeOffsetDays === 'number' && typeof t.testMode === 'boolean') || { s, o, t };
 });
-await step('Settings → Verify Tracking Domain says why a hostname fails', async () => {
-  const v = await one({ resource: 'settings', operation: 'verifyTrackingDomain', domain: 'track.nowhere.invalid' });
-  return (v.ok === false && typeof v.error === 'string') || v;
-});
 await step('Settings → Known IPs: list, add, delete, heartbeat', async () => {
   const add = await one({ resource: 'settings', operation: 'addKnownIp', ipAddress: '203.0.113.77', permanent: false });
   const list = await one({ resource: 'settings', operation: 'listKnownIps' });
@@ -409,28 +402,18 @@ await step('Settings → Known IPs: list, add, delete, heartbeat', async () => {
   if (hb?.knownIpId && !had.has(hb.knownIpId)) await one({ resource: 'settings', operation: 'deleteKnownIp', knownIpId: rl(hb.knownIpId) });
   return (Boolean(add && row && hb?.ok) && !after.knownIps.some((k) => k.id === row.id) && after.knownIps.some((k) => k.id === hb.knownIpId)) || { row, hb };
 });
-await step('Settings → AI settings, one feature and the providers (nothing sent to a provider)', async () => {
+// The provider, model and key come from the backend env since 2026-12-11 (Groq, AUTOFILL_*), so the
+// node lost List AI Providers: the feature names the env variables and says whether the key is set.
+await step('Settings → AI settings and one feature: Groq from the backend env, the key never shown (nothing sent to a provider)', async () => {
   const a = await one({ resource: 'settings', operation: 'getAiSettings' });
   const f = await one({ resource: 'settings', operation: 'getAiFeature', featureId: 'reply_classifier' });
-  const p = await one({ resource: 'settings', operation: 'listAiProviders' });
-  return (Array.isArray(a.features) && f && Array.isArray(p.providers)) || { a, p };
+  return (Array.isArray(a.features) && f?.keyVar === 'AUTOFILL_API_KEY' && f.modelVar === 'AUTOFILL_MODEL' && typeof f.apiKeySet === 'boolean' && !('apiKey' in f) && !('apiKeyMasked' in f)) || { a, f };
 });
-await step('Settings → Email Verification: read it, and test a custom API (a local stand-in)', async () => {
+await step('Settings → Email Verification: read it; the Mailtester key is the backend env’s and never shown', async () => {
   const g = await one({ resource: 'settings', operation: 'getEmailVerification' });
-  const r = await one({
-    resource: 'settings',
-    operation: 'testEmailVerificationCustom',
-    customTestUrl: verifyUrl,
-    customTestFieldPath: 'data.status',
-    customTestValid: 'deliverable',
-    customTestInvalid: 'undeliverable',
-    customTestEmails: 'good@one.test, bad@two.test',
-  });
-  const results = r.results ?? r.items ?? [];
-  const by = Object.fromEntries(results.map((x) => [x.email, x.status]));
-  return (g && by['good@one.test'] === 'valid' && by['bad@two.test'] === 'invalid') || r;
+  return (g && g.keyVar === 'MAILCRM_MAILTESTER_API_KEY' && typeof g.apiKeySet === 'boolean' && !('apiKeyMasked' in g) && !('customUrl' in g)) || g;
 });
-await step('Settings → Pre-Send Hook and Unibox settings (read, and written back unchanged)', async () => {
+await step('Settings → Pre-Send Hook and Inbox settings (read, and written back unchanged)', async () => {
   const h = await one({ resource: 'settings', operation: 'getPreSendHook' });
   const u = await one({ resource: 'settings', operation: 'getUniboxSettings' });
   const w = await one({ resource: 'settings', operation: 'updateUniboxSettings', syncIntervalMinutes: u.syncIntervalMinutes });
@@ -465,7 +448,7 @@ await step('Webhook → Delete', async () => {
   return !list.some((x) => x.id === ids.webhook) || 'still listed';
 });
 
-console.log('Notifications and the Unibox');
+console.log('Notifications and the Inbox');
 await step('Notification → Get Many (limit), unread count, settings written back unchanged', async () => {
   const list = await all({ resource: 'notification', operation: 'list', returnAll: false, limit: 2 });
   const n = await one({ resource: 'notification', operation: 'unreadCount' });
@@ -494,7 +477,7 @@ await step('Notification → Delete', async () => {
   const list = await all({ resource: 'notification', operation: 'list', returnAll: true });
   return !list.some((x) => x.id === ids.notification) || 'still listed';
 });
-await step('Unibox → conversations (limit), sync status, unread count, a thread and mark read', async () => {
+await step('Inbox → conversations (limit), sync status, unread count, a thread and mark read', async () => {
   const list = await all({ resource: 'unibox', operation: 'listConversations', returnAll: false, limit: 3, uniboxFilters: { leadsOnly: false } });
   const st = await one({ resource: 'unibox', operation: 'getSyncStatus' });
   const n = await one({ resource: 'unibox', operation: 'getUnreadCount' });
@@ -505,12 +488,12 @@ await step('Unibox → conversations (limit), sync status, unread count, a threa
   }
   return (list.length <= 3 && Boolean(st) && typeof n.count === 'number') || { n: list.length, st, count: n };
 });
-await step('Unibox → Sync and Load Older Mail', async () => {
+await step('Inbox → Sync and Load Older Mail', async () => {
   const s = await errorOf({ resource: 'unibox', operation: 'sync', syncMailboxId: ids.mailbox });
   const l = await errorOf({ resource: 'unibox', operation: 'loadMore', windowDays: 1 });
   return (!s && !l) || { s: s?.message, l: l?.message };
 });
-await step('Unibox → Send Email (in test mode: simulated, nothing delivered)', async () => {
+await step('Inbox → Send Email (sent through SMTP even in test mode; see the header)', async () => {
   const was = (await one({ resource: 'settings', operation: 'getTestMode' })).testMode;
   await one({ resource: 'settings', operation: 'setTestMode', testMode: true });
   try {
@@ -585,7 +568,7 @@ await step('searchable lists: webhooks, known IPs, threads, sent emails, notific
   }
   return true;
 });
-await step('dropdowns: mailboxes, campaigns, leads, campaign leads, events (Quickly’s were empty), AI features and providers', async () => {
+await step('dropdowns: mailboxes, campaigns, leads, campaign leads, events (Quickly’s were empty), AI features', async () => {
   const mb = await pick(http, 'loadOptions', 'getMailboxes');
   const any = await pick(http, 'loadOptions', 'getMailboxesOrAll');
   const camps = await pick(http, 'loadOptions', 'getCampaigns');
@@ -593,7 +576,6 @@ await step('dropdowns: mailboxes, campaigns, leads, campaign leads, events (Quic
   const cl = await pick(http, 'loadOptions', 'getCampaignLeads', { campaignId: rl(ids.campaign) });
   const ev = await pick(http, 'loadOptions', 'getEvents');
   const f = await pick(http, 'loadOptions', 'getAiFeatures');
-  const p = await pick(http, 'loadOptions', 'getAiProviders');
   const ok =
     mb.some((o) => o.value === ids.mailbox) &&
     any[0].value === '' &&
@@ -601,9 +583,8 @@ await step('dropdowns: mailboxes, campaigns, leads, campaign leads, events (Quic
     ls.some((o) => o.value === leads.a) &&
     cl.length === 2 &&
     ev.some((o) => o.value === 'email.sent') &&
-    f.some((o) => o.value === 'reply_classifier') &&
-    p.some((o) => o.value === 'openai');
-  return ok || { mb: mb.length, camps: camps.length, ls: ls.length, cl: cl.length, ev: ev.length, f: f.length, p: p.length };
+    f.some((o) => o.value === 'reply_classifier');
+  return ok || { mb: mb.length, camps: camps.length, ls: ls.length, cl: cl.length, ev: ev.length, f: f.length };
 });
 
 console.log('Clean-up');
@@ -624,6 +605,5 @@ await step('Campaign → Delete both; Lead → Bulk Delete what is left', async 
 });
 
 hookServer.close();
-verifyServer.close();
 console.log(`\n${pass} passed, ${fail} failed (${http.calls.length} API calls)`);
 process.exit(fail ? 1 : 0);

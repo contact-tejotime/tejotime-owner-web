@@ -3,8 +3,7 @@ import path from 'path';
 import { env } from '../../config/env';
 import { logger } from '../../config/logger';
 import { many, pool } from '../../db/pool';
-import { safeFetchText } from '../../lib/safe-fetch';
-import { PUBLIC_PREFIX, mailServers } from './config';
+import { mailServers } from './config';
 import { jobBacklog, type JobBacklog } from './jobs';
 import { listMailboxes } from './mailboxes.service';
 import { queueHealth } from './queue/audit';
@@ -13,7 +12,6 @@ import { listSmtpAccounts } from './smtp.service';
 import { aiHealth } from './ai/classifier';
 import { verificationHealth } from './verification';
 import { uniboxSyncStatus, type UniboxSyncStatus } from './unibox/sync';
-import { reconcileBeacons, type BeaconHealthFields } from './beacon';
 
 /**
  * Quickly's GET /api/system-health: one snapshot of everything that can stop MailCRM from sending or
@@ -24,14 +22,10 @@ import { reconcileBeacons, type BeaconHealthFields } from './beacon';
  * - No Google or Microsoft OAuth sections: MailCRM sends through the Zoho mailboxes in
  *   MAILCRM_MAILBOXES only.
  * - Unibox reports IMAP polling (there is no push) and each mailbox's last sync error.
- * - The tracking-domain probe keeps TLS verification on. A domain whose certificate is broken also
- *   breaks the pixel in mail clients, so it is reported as an error, not passed on a second
- *   unverified try.
+ * - No tracking-domain or Beacon checks: every link uses the API's own address (owner, 2026-12-11).
  */
 
 export const HEALTH_CACHE_SECONDS = 15;
-
-export type ProbeStatus = 'ok' | 'error';
 
 export interface HealthMailbox {
   id: string;
@@ -48,16 +42,6 @@ export interface HealthMailbox {
   lastTestAt: string | null;
   lastTestError: string;
   effectiveMaxPerDay: number;
-  trackingDomain: string | null;
-  trackingDomainStatus: ProbeStatus | null;
-  beaconConnected: boolean;
-  beaconBaseUrl: string | null;
-  beaconStatus: ProbeStatus | null;
-  beaconRegistrationExpected: number | null;
-  beaconRegistrationActual: number | null;
-  beaconRegistrationOk: boolean | null;
-  beaconRegistrationNote: string | null;
-  beaconRegistrationRepaired: boolean;
 }
 
 export interface AiFeatureHealth {
@@ -70,10 +54,13 @@ export interface AiFeatureHealth {
   lastErrorAt: string | null;
 }
 
+/** The key is MAILCRM_MAILTESTER_API_KEY (`keyVar`), from the env since 2026-12-11. */
 export interface VerificationHealth {
   enabled: boolean;
   provider: string;
+  providerLabel: string;
   apiKeySet: boolean;
+  keyVar: string;
   connectionTested: boolean;
   lastError: string;
   lastErrorAt: string | null;
@@ -115,7 +102,6 @@ export interface HealthPayload {
     /** MAILCRM_TEST_TO: every send goes to this address instead. Blank = off. */
     testTo: string;
   };
-  beaconReconciliation: { repairedMailboxIds: string[] };
 }
 
 // ---- Version ----
@@ -133,30 +119,6 @@ export function appVersion(): string {
     }
   }
   return version;
-}
-
-// ---- Probes ----
-
-/**
- * Quickly's tracking-domain probe: the custom domain must answer our probe route over HTTPS with
- * `{"ok": true}`. Goes through the SSRF-guarded fetch, so a domain pointed at a private address is
- * an error, never a request. A redirect to another host is an error too (Quickly followed none).
- */
-export async function probeTrackingDomain(domain: string): Promise<ProbeStatus> {
-  const host = domain.trim().toLowerCase();
-  if (!host) return 'error';
-  try {
-    const res = await safeFetchText(`https://${host}${PUBLIC_PREFIX}/tracking-probe`, {
-      timeoutMs: 15_000,
-      maxBytes: 4096,
-      accept: ['application/json'],
-    });
-    if (new URL(res.finalUrl).hostname.toLowerCase() !== host) return 'error';
-    const data = JSON.parse(res.body) as { ok?: unknown };
-    return data?.ok === true ? 'ok' : 'error';
-  } catch {
-    return 'error';
-  }
 }
 
 // ---- Snapshot ----
@@ -180,23 +142,6 @@ async function buildHealth(): Promise<HealthPayload> {
     aiHealth(),
     verificationHealth(),
     getSetting<boolean>(SETTING.testMode, false),
-  ]);
-
-  // Probe each distinct tracking domain once, in parallel, while every Beacon relay is asked about
-  // its mailboxes (and given any links it is missing).
-  const domains = [...new Set(mailboxes.filter((m) => !m.detached && m.trackingDomain).map((m) => m.trackingDomain!.toLowerCase()))];
-  const probes = new Map<string, ProbeStatus>();
-  const beaconCheck = reconcileBeacons(mailboxes.filter((m) => !m.detached && m.beaconConnected).map((m) => m.id)).catch((err) => {
-    logger.warn({ err }, 'MailCRM Health could not check the Beacon relays');
-    return { fields: new Map<string, BeaconHealthFields>(), repaired: [] as string[] };
-  });
-  const [beacons] = await Promise.all([
-    beaconCheck,
-    Promise.all(
-      domains.map(async (d) => {
-        probes.set(d, await probeTrackingDomain(d));
-      }),
-    ),
   ]);
 
   const byId = new Map(mailboxes.map((m) => [m.id, m]));
@@ -246,24 +191,11 @@ async function buildHealth(): Promise<HealthPayload> {
       lastTestAt: m.lastTestAt,
       lastTestError: m.lastTestError,
       effectiveMaxPerDay: m.effectiveMaxPerDay,
-      trackingDomain: m.trackingDomain,
-      trackingDomainStatus: m.trackingDomain && !m.detached ? (probes.get(m.trackingDomain.toLowerCase()) ?? 'error') : null,
-      beaconConnected: m.beaconConnected,
-      beaconBaseUrl: m.beaconBaseUrl,
-      ...(beacons.fields.get(m.id) ?? {
-        beaconStatus: null,
-        beaconRegistrationExpected: null,
-        beaconRegistrationActual: null,
-        beaconRegistrationOk: null,
-        beaconRegistrationNote: null,
-        beaconRegistrationRepaired: false,
-      }),
     })),
     uniboxSync: unibox,
     aiFeatures,
     emailVerification,
     flags: { testMode: testMode === true, mode: env.MAILCRM_MODE, testTo: env.MAILCRM_TEST_TO },
-    beaconReconciliation: { repairedMailboxIds: beacons.repaired },
   };
 }
 

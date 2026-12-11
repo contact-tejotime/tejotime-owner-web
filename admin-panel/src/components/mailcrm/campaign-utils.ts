@@ -21,7 +21,11 @@ export function daysSummary(days: number[]): string {
   return s.map(dayLabel).join(", ");
 }
 
-/** Quickly's defaults for a new campaign: Mon–Fri 09:00–17:00, stop on reply, tracking off. */
+/**
+ * Quickly's defaults for a new campaign: Mon–Fri 09:00–17:00, stop on reply, tracking off. Unlike
+ * Quickly it starts paused, i.e. not started (owner, 2026-12-11): leads added while it is being
+ * written are not queued, and nothing is sent until Start.
+ */
 export function newCampaignDraft(): CampaignInput {
   return {
     name: "",
@@ -31,7 +35,7 @@ export function newCampaignDraft(): CampaignInput {
     sendingHoursEnd: "17:00",
     timezone: browserTimeZone(),
     stopOnReply: true,
-    paused: false,
+    paused: true,
     priority: 0,
     trackOpens: false,
     trackClicks: false,
@@ -112,12 +116,19 @@ export function searchTimeZones(q: string, limit = 100): { zone: string; offset:
   return out;
 }
 
-export type CampaignState = "paused" | "completed" | "needsWriting" | "draft" | "active";
+export type CampaignState = "notStarted" | "paused" | "completed" | "needsWriting" | "draft" | "active";
 
 /**
- * The list's status, by Quickly's rules: Paused; Completed (nothing left queued, something sent);
- * Needs writing (every lead still waits for a custom email); Draft (no lead the queue can send
- * to); else Active.
+ * Not started: paused and nothing ever sent (owner, 2026-12-11). A new campaign is created paused,
+ * and Start is the same change as Resume (`paused: false`), which queues its leads. A campaign
+ * paused before its first email reads "Not started" too, which is what it is.
+ */
+export const notStarted = (c: Campaign): boolean => c.paused && c.stats.emailsSent === 0;
+
+/**
+ * The list's status, by Quickly's rules plus Not started: Not started; Paused; Completed (nothing
+ * left queued, something sent); Needs writing (every lead still waits for a custom email); Draft (no
+ * lead the queue can send to); else Active.
  *
  * Fix: Quickly tests `totalLeads === needsCustomEmail`, but `totalLeads` counts only leads the
  * queue can send to (active or contacted), never one waiting for a custom email. So "Needs
@@ -126,6 +137,7 @@ export type CampaignState = "paused" | "completed" | "needsWriting" | "draft" | 
  */
 export function campaignState(c: Campaign): CampaignState {
   const s = c.stats;
+  if (notStarted(c)) return "notStarted";
   if (c.paused) return "paused";
   if (s.scheduled === 0 && s.emailsSent > 0) return "completed";
   if (s.needsCustomEmail > 0 && s.totalLeads === 0) return "needsWriting";
@@ -134,6 +146,7 @@ export function campaignState(c: Campaign): CampaignState {
 }
 
 export const STATE_BADGE: Record<CampaignState, string> = {
+  notStarted: "badge-inactive",
   paused: "badge-amber",
   completed: "badge-blue",
   needsWriting: "badge-purple",
@@ -153,6 +166,7 @@ export function progressOf(c: Campaign): { fraction: number; caption: string } {
   const s = c.stats;
   const p = t.mailcrm.campaigns.progress;
   const state = campaignState(c);
+  if (state === "notStarted") return { fraction: 0, caption: plural(s.totalLeads, p.notStartedOne, p.notStarted) };
   if (state === "paused") {
     return {
       fraction: s.totalLeads ? Math.min(1, s.emailsSent / s.totalLeads) : 0,
@@ -273,24 +287,10 @@ export function interestBadge(s: string): string {
   return "badge-inactive";
 }
 
-/** An address check result: valid green, invalid and risky red, catch-all amber. */
-export function verifyBadge(s: string): string {
-  if (s === "valid") return "badge-active";
-  if (s === "invalid" || s === "risky") return "badge-red";
-  if (s === "catch_all") return "badge-amber";
-  if (s === "pending") return "badge-blue";
-  return "badge-inactive";
-}
-
 /** Quickly's provider colours: Google blue, Microsoft orange, unknown grey, anything else purple. */
 export function providerBadge(provider: string): string {
   if (provider === "Google Workspace") return "badge-blue";
   if (provider === "Office 365") return "badge-amber";
   if (provider === "Unknown") return "badge-inactive";
   return "badge-purple";
-}
-
-/** "Verify: Invalid", the address check shown next to a lead. */
-export function verifyLabel(s: string): string {
-  return format(t.mailcrm.leadsPage.verifyPill, { status: (t.mailcrm.verifyStatus as Record<string, string>)[s] ?? s });
 }

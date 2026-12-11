@@ -13,6 +13,7 @@ import { handleAuditJob, listIncidents, queueHealth, setQueueMode } from './queu
 import { timeOffsetDays } from './time';
 import { appVersion, clearHealthCache } from './health.service';
 import { env } from '../../config/env';
+import { publicBaseUrl, trackingBase } from './config';
 
 /**
  * Settings that drive sending (Quickly's /api/settings: test-mode, time-offset, scheduling-strategy,
@@ -170,4 +171,13 @@ mailcrmRouter.post(
  */
 mailcrmRouter.get('/settings/about', limiters.mailcrmRead, (_req: Request, res: Response) => {
   res.json({ version: appVersion(), mode: env.MAILCRM_MODE });
+});
+
+/**
+ * The address every tracking link uses (MAILCRM_PUBLIC_BASE_URL, else APP_BASE_URL), for the
+ * mailbox form's Tracking line and the n8n node. Quickly's also carried the CNAME target and the
+ * tls-ask address for its DNS setup, which the owner removed with the Beacon relay on 2026-12-11.
+ */
+mailcrmRouter.get('/settings/server-info', limiters.mailcrmRead, (_req: Request, res: Response) => {
+  res.json({ version: appVersion(), mode: env.MAILCRM_MODE, baseUrl: publicBaseUrl(), trackingBaseUrl: trackingBase() });
 });

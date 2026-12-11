@@ -9,6 +9,12 @@ import type { Campaign, CampaignInput, Mailbox } from "./types";
 
 type Toggle = "stopOnReply" | "paused" | "trackOpens" | "trackClicks" | "addUnsubscribeHeader" | "addOneClickUnsubscribe" | "sendFirstAsText" | "sendAllAsText";
 
+/** The id of the one mailbox that can be used (not detached), or null when there are none or several. */
+function soleMailboxId(mailboxes: Mailbox[]): string | null {
+  const usable = mailboxes.filter((m) => !m.detached);
+  return usable.length === 1 ? usable[0].id : null;
+}
+
 /**
  * A campaign's settings: the New campaign page and the campaign's Settings tab. The rules between
  * the switches are Quickly's: one-click unsubscribe needs the List-Unsubscribe header, and "all as
@@ -22,6 +28,7 @@ export default function CampaignForm({
   campaignId,
   onSaved,
   onCancel,
+  notStarted = false,
 }: {
   mode: "create" | "edit";
   initial: CampaignInput;
@@ -29,6 +36,8 @@ export default function CampaignForm({
   campaignId?: string;
   onSaved: (c: Campaign) => void;
   onCancel?: () => void;
+  /** Not started yet: no "Pause" tick box, whose untick would start it without Start's confirmation. */
+  notStarted?: boolean;
 }) {
   const f = t.mailcrm.campaignForm;
   const [draft, setDraft] = useState<CampaignInput>(initial);
@@ -38,13 +47,23 @@ export default function CampaignForm({
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [tzQuery, setTzQuery] = useState(initial.timezone ?? "");
 
+  // One sending address (owner, 2026-12-11): with a single mailbox, "Send from" is that address as
+  // plain text, not a choice, and every campaign is pinned to it. Two or more bring the checkboxes back.
+  const usable = mailboxes.filter((m) => !m.detached);
+  const only = usable.length === 1 ? usable[0] : null;
+  const onlyId = soleMailboxId(mailboxes);
+
   const changed = useMemo(() => {
+    // Compared as pinned, so an older campaign without the address doesn't open as "unsaved".
+    const onlyId = soleMailboxId(mailboxes);
+    const a = onlyId ? { ...draft, mailboxIds: [onlyId] } : draft;
+    const b = onlyId ? { ...saved, mailboxIds: [onlyId] } : saved;
     const out: Partial<CampaignInput> = {};
-    for (const k of Object.keys(draft) as (keyof CampaignInput)[]) {
-      if (JSON.stringify(draft[k]) !== JSON.stringify(saved[k])) (out as Record<string, unknown>)[k] = draft[k];
+    for (const k of Object.keys(a) as (keyof CampaignInput)[]) {
+      if (JSON.stringify(a[k]) !== JSON.stringify(b[k])) (out as Record<string, unknown>)[k] = a[k];
     }
     return out;
-  }, [draft, saved]);
+  }, [draft, saved, mailboxes]);
   const dirty = Object.keys(changed).length > 0;
 
   const set = (patch: Partial<CampaignInput>) => setDraft((d) => ({ ...d, ...patch }));
@@ -75,12 +94,15 @@ export default function CampaignForm({
     setSaving(true);
     setError(null);
     try {
-      const body = mode === "create" ? { ...draft, name: draft.name.trim() } : changed;
+      const pinned = onlyId ? { mailboxIds: [onlyId] } : {};
+      // An older campaign that isn't on the one address yet is put on it by its next save.
+      const repair = onlyId && JSON.stringify(saved.mailboxIds) !== JSON.stringify([onlyId]) ? pinned : {};
+      const body = mode === "create" ? { ...draft, ...pinned, name: draft.name.trim() } : { ...changed, ...repair };
       const result =
         mode === "create"
           ? await mcFetch<Campaign>("campaigns", { method: "POST", body })
           : await mcFetch<Campaign>(`campaigns/${campaignId}`, { method: "PATCH", body });
-      setSaved(draft);
+      setSaved({ ...draft, ...pinned });
       onSaved(result);
     } catch (e) {
       if (e instanceof McError && e.details?.length) {
@@ -94,7 +116,6 @@ export default function CampaignForm({
 
   const plainText = draft.sendAllAsText || draft.sendFirstAsText;
   const tracking = draft.trackOpens || draft.trackClicks;
-  const usable = mailboxes.filter((m) => !m.detached);
 
   const toggles: { key: Toggle; label: string; hint?: string; disabled?: boolean; editOnly?: boolean }[] = [
     { key: "stopOnReply", label: f.toggles.stopOnReply },
@@ -130,6 +151,14 @@ export default function CampaignForm({
         <legend>{f.mailboxes}</legend>
         {usable.length === 0 ? (
           <p className="hint">{f.noMailboxes}</p>
+        ) : only ? (
+          <>
+            <p className="mc-static-sender">
+              <strong>{only.email}</strong> <span className="mc-muted">{format(f.perDay, { n: only.maxPerDay })}</span>
+              {only.paused && <span className="badge badge-amber mc-gap-left">{t.mailcrm.mailboxes.status.paused}</span>}
+            </p>
+            <p className="hint">{f.senderFixedHint}</p>
+          </>
         ) : (
           <div className="mc-check-list">
             {usable.map((m) => (
@@ -149,7 +178,7 @@ export default function CampaignForm({
             ))}
           </div>
         )}
-        {draft.mailboxIds.length === 0 && usable.length > 0 && <p className="hint mc-warn-text">{f.noMailboxChosen}</p>}
+        {!only && draft.mailboxIds.length === 0 && usable.length > 0 && <p className="hint mc-warn-text">{f.noMailboxChosen}</p>}
         {err("mailboxIds")}
       </fieldset>
 
@@ -240,7 +269,7 @@ export default function CampaignForm({
         <legend>{f.options}</legend>
         <div className="mc-check-list">
           {toggles
-            .filter((x) => mode === "edit" || !x.editOnly)
+            .filter((x) => (mode === "edit" || !x.editOnly) && !(notStarted && x.key === "paused"))
             .map((x) => (
               <label key={x.key} className={`mc-check ${x.disabled ? "disabled" : ""}`}>
                 <input type="checkbox" checked={draft[x.key]} disabled={x.disabled} onChange={(e) => toggle(x.key, e.target.checked)} />

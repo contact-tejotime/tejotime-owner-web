@@ -1,5 +1,5 @@
+import { env } from '../../../config/env';
 import { logger } from '../../../config/logger';
-import { seal, unseal } from '../../../domain/customer-data';
 import { Errors } from '../../../domain/errors';
 import { many, one, transaction } from '../../../db/pool';
 import { emitMailcrmEvent, type MailcrmEvent } from '../events';
@@ -8,29 +8,34 @@ import { requestReserveLeads } from '../queue/requests';
 import { publishUnibox } from '../unibox/broker';
 import { onLeadReplyDetected } from '../unibox/inbound';
 import { credentialFingerprint, getSetting, setSetting, SETTING } from '../settings.service';
-import {
-  AI_PROVIDERS,
-  chatCompletion,
-  endpointProblem,
-  listModels,
-  providerErrorText,
-  providerOf,
-  type AiCredentials,
-  type AiModel,
-  type ChatRequest,
-} from './providers';
+import { chatCompletion, providerErrorText, providerOf, type AiCredentials, type ChatRequest } from './providers';
 
 /**
- * AI features (Quickly's ai_classifier.py; docs/mailcrm.md §AI). Each feature has its own
- * provider, model and key. There is one feature today: the reply classifier, which reads a lead's
- * reply and labels it.
+ * AI features (Quickly's ai_classifier.py; docs/mailcrm.md §AI). There is one feature today: the
+ * reply classifier, which reads a lead's reply and labels it.
  *
- * A feature can only be switched on with credentials that passed "Test connection". The
- * credentials that passed are remembered as a keyed fingerprint, not stored a second time, so the
- * owner can test before saving or save before testing. Quickly only allowed saving first. Saving
- * other credentials needs a new test. The key is stored sealed and never returned. It is shown
- * masked, the way Quickly showed it: the first and last two characters.
+ * The provider, model and key come from the backend env, never from Settings (owner, 2026-12-11):
+ * the Groq key the platform already holds for the admin store autofill, AUTOFILL_API_KEY, with
+ * AUTOFILL_MODEL. Settings only switches a feature on or off and tests the connection. The feature's
+ * own switch is what turns it on: AUTOFILL_ENABLED is the store autofill's switch, and the two must
+ * not drive each other. Quickly had a provider picker and a typed key per feature; MailCRM had them
+ * too until this change, and a key saved then is no longer read (the next save drops it).
+ *
+ * Switching on needs a passed connection test of the env settings, and runs one when the last pass
+ * was for other settings (the env changed since) or there was none. The settings that passed are
+ * remembered as a keyed fingerprint, so a changed AUTOFILL_MODEL or key reads as "not tested" until
+ * the next test.
  */
+
+/** Where the classifier's settings come from: shown in Settings, Health and the errors below. */
+export const AI_ENV = { provider: 'groq', keyVar: 'AUTOFILL_API_KEY', modelVar: 'AUTOFILL_MODEL' } as const;
+
+/** The env's provider settings, or null while AUTOFILL_API_KEY (or the model) is blank. */
+export function envAiCredentials(): AiCredentials | null {
+  const apiKey = env.AUTOFILL_API_KEY.trim();
+  const model = env.AUTOFILL_MODEL.trim();
+  return apiKey && model ? { provider: AI_ENV.provider, model, apiKey, endpoint: '' } : null;
+}
 
 export const AI_FEATURES = [
   {
@@ -47,16 +52,13 @@ export type AiFeatureId = (typeof AI_FEATURES)[number]['id'];
 export const AI_CLASSIFY_JOB = 'ai_classify_reply';
 const ERROR_FEATURE = 'ai_reply_classifier';
 
+/**
+ * What Settings keeps per feature. Rows saved before 2026-12-11 also hold `provider`, `model`, a
+ * sealed `apiKey`, `endpoint` and `tested`: nothing reads them, and `writeFeature` drops them.
+ */
 interface StoredAiFeature {
   enabled?: boolean;
-  provider?: string;
-  model?: string;
-  /** Sealed. */
-  apiKey?: string;
-  endpoint?: string;
-  /** Whether the stored credentials passed a test. */
-  tested?: boolean;
-  /** Fingerprint of the credentials that last passed a test (maybe not the stored ones). */
+  /** Fingerprint of the env settings that last passed a test. */
   testedFp?: string;
   lastError?: string;
   lastErrorAt?: string | null;
@@ -75,48 +77,38 @@ async function readFeature(id: string): Promise<StoredAiFeature> {
   return v && typeof v === 'object' ? v : {};
 }
 
-const writeFeature = (id: string, v: StoredAiFeature) => setSetting(settingKey(id), v);
-
-function unsealKey(v: string | undefined): string {
-  if (!v) return '';
-  try {
-    return unseal(v) ?? '';
-  } catch {
-    logger.warn('MailCRM AI key could not be unsealed; it has to be saved again');
-    return '';
-  }
-}
-
-/** Quickly's _mask_secret: "sk***yz", or **** for a short value. */
-export function maskSecret(v: string): string {
-  if (!v) return '';
-  if (v.length <= 4) return '****';
-  return `${v.slice(0, 2)}***${v.slice(-2)}`;
-}
+/** Only the fields this version keeps, so a pre-2026-12-11 row loses its saved provider and key. */
+const writeFeature = (id: string, v: StoredAiFeature) =>
+  setSetting(settingKey(id), { enabled: v.enabled === true, testedFp: v.testedFp ?? '', lastError: v.lastError ?? '', lastErrorAt: v.lastErrorAt ?? null });
 
 const fingerprint = (id: string, c: AiCredentials) => credentialFingerprint(['ai', id, c.provider, c.model, c.apiKey, c.endpoint]);
 
-function storedCredentials(s: StoredAiFeature): AiCredentials {
-  return { provider: s.provider ?? '', model: s.model ?? '', apiKey: unsealKey(s.apiKey), endpoint: s.endpoint ?? '' };
+/** Whether the env's current settings are the ones that last passed a test. */
+async function envTested(id: string, s: StoredAiFeature, c: AiCredentials | null): Promise<boolean> {
+  return !!c && !!s.testedFp && s.testedFp === (await fingerprint(id, c));
 }
+
+const NO_KEY = `Set ${AI_ENV.keyVar} in the backend env and restart the backend: the AI provider (Groq) and its key come from there.`;
 
 // ---- Settings → AI ----
 
+/** The key itself never leaves the server, masked or not: only whether the env has one. */
 export async function aiFeatureView(id: string) {
   const meta = featureMeta(id);
   const s = await readFeature(id);
-  const key = unsealKey(s.apiKey);
+  const c = envAiCredentials();
   return {
     id: meta.id,
     label: meta.label,
     description: meta.description,
     enabled: s.enabled === true,
-    provider: s.provider ?? '',
-    model: s.model ?? '',
-    endpoint: s.endpoint ?? '',
-    apiKeySet: key !== '',
-    apiKeyMasked: maskSecret(key),
-    connectionTested: s.tested === true,
+    provider: AI_ENV.provider,
+    providerLabel: providerOf(AI_ENV.provider)?.label ?? AI_ENV.provider,
+    model: env.AUTOFILL_MODEL.trim(),
+    apiKeySet: env.AUTOFILL_API_KEY.trim() !== '',
+    keyVar: AI_ENV.keyVar,
+    modelVar: AI_ENV.modelVar,
+    connectionTested: await envTested(id, s, c),
     lastError: s.lastError ?? '',
     lastErrorAt: s.lastErrorAt ?? null,
   };
@@ -126,137 +118,56 @@ export async function aiFeatureViews() {
   return Promise.all(AI_FEATURES.map((f) => aiFeatureView(f.id)));
 }
 
-export const aiProvidersView = () =>
-  AI_PROVIDERS.map((p) => ({
-    value: p.value,
-    label: p.label,
-    listsModels: p.listsModels,
-    modelHint: p.modelHint ?? null,
-    extra: p.extra ?? null,
-  }));
-
-export interface SaveAiInput {
-  enabled: boolean;
-  provider: string;
-  model: string;
-  /** Blank keeps the saved key. */
-  apiKey?: string;
-  endpoint?: string;
-}
-
-const NOT_TESTED = 'Run "Test Connection" and verify credentials successfully before enabling this feature.';
-
-export async function saveAiFeature(id: string, input: SaveAiInput) {
-  featureMeta(id);
-  const stored = await readFeature(id);
-  const provider = input.provider.trim();
-  const model = input.model.trim();
-  const endpoint = (input.endpoint ?? '').trim();
-  const p = provider ? providerOf(provider) : undefined;
-  if (provider && !p) throw Errors.validation(`Unknown AI provider: ${provider}`, [{ field: 'provider', message: 'unknown provider' }]);
-  if (p && (input.enabled || endpoint)) {
-    const problem = endpointProblem(p, endpoint);
-    if (problem) throw Errors.validation(problem, [{ field: 'endpoint', message: problem }]);
-  }
-  const newKey = (input.apiKey ?? '').trim();
-  // A saved key belongs to the provider it was saved with. Switching provider without typing a
-  // new key drops it, so it is never sent to the new provider.
-  const keepKey = provider === (stored.provider ?? '');
-  const next: AiCredentials = { provider, model, apiKey: newKey || (keepKey ? unsealKey(stored.apiKey) : ''), endpoint };
-  const [fpNext, fpStored] = await Promise.all([fingerprint(id, next), fingerprint(id, storedCredentials(stored))]);
-  const tested = fpNext === fpStored ? stored.tested === true : !!stored.testedFp && fpNext === stored.testedFp;
-  if (input.enabled && !(tested && provider && model && next.apiKey)) {
-    throw Errors.validation(NOT_TESTED, [{ field: 'enabled', message: 'test the connection first' }]);
-  }
-  await writeFeature(id, {
-    ...stored,
-    enabled: input.enabled,
-    provider,
-    model,
-    endpoint,
-    apiKey: newKey ? seal(newKey) : keepKey ? (stored.apiKey ?? '') : '',
-    tested,
-  });
-  return { ok: true, feature: await aiFeatureView(id) };
-}
-
-export interface VerifyAiInput {
-  provider?: string;
-  model?: string;
-  apiKey?: string;
-  endpoint?: string;
-}
-
-/**
- * "Test connection": one short prompt with the given credentials. Blank fields come from the
- * saved ones, as in Quickly, so a saved key need not be typed again. Fix: only when the provider
- * is the saved one. Quickly sent the saved key to whichever provider was picked.
- */
-export async function verifyAiFeature(id: string, input: VerifyAiInput): Promise<{ ok: boolean; error?: string; connectionTested: boolean }> {
-  featureMeta(id);
-  const stored = await readFeature(id);
-  const provider = input.provider?.trim() || stored.provider || '';
-  const same = provider === (stored.provider ?? '');
-  const c: AiCredentials = {
-    provider,
-    model: input.model?.trim() || (same ? (stored.model ?? '') : ''),
-    apiKey: input.apiKey?.trim() || (same ? unsealKey(stored.apiKey) : ''),
-    endpoint: input.endpoint?.trim() || (same ? (stored.endpoint ?? '') : ''),
-  };
-  const missing = [!c.provider && 'provider', !c.model && 'model', !c.apiKey && 'API key'].filter(Boolean);
-  const testedNow = stored.tested === true;
-  if (missing.length) return { ok: false, error: `Please provide: ${missing.join(', ')}`, connectionTested: testedNow };
-  const p = providerOf(c.provider);
-  if (!p) return { ok: false, error: `Unknown AI provider: ${c.provider}`, connectionTested: testedNow };
-  const problem = endpointProblem(p, c.endpoint);
-  if (problem) return { ok: false, error: problem, connectionTested: testedNow };
-
+/** One short prompt with the env settings: the text, or the provider's error with the key hidden. */
+async function probe(c: AiCredentials): Promise<{ ok: true } | { ok: false; error: string }> {
   let text: string;
   try {
     text = await chatCompletion(c, { user: "Say 'Hello'" }, 30_000);
   } catch (err) {
-    return { ok: false, error: providerErrorText(err, c.apiKey), connectionTested: testedNow };
+    return { ok: false, error: providerErrorText(err, c.apiKey) };
   }
-  if (!text.trim()) return { ok: false, error: 'Empty response from model', connectionTested: testedNow };
-
-  const [fpTested, fpStored] = await Promise.all([fingerprint(id, c), fingerprint(id, storedCredentials(stored))]);
-  const tested = fpTested === fpStored ? true : testedNow;
-  await writeFeature(id, { ...stored, testedFp: fpTested, tested, lastError: '', lastErrorAt: null });
-  return { ok: true, connectionTested: tested };
+  return text.trim() ? { ok: true } : { ok: false, error: 'Empty response from model' };
 }
 
 /**
- * The provider's models for the picker. The key is the one typed in, or else a saved key for the
- * SAME provider (Quickly fell back to any saved key, which another provider would reject).
+ * The on switch, the only setting left. Switching on runs the connection test first unless the
+ * env's settings already passed one, and refuses with the provider's error when it fails, so the
+ * classifier is never on with a key that doesn't work. Switching off never calls the provider.
  */
-export async function providerModels(provider: string, input: { apiKey?: string; endpoint?: string; featureId?: string }): Promise<{ models: AiModel[]; error?: string }> {
-  const p = providerOf(provider);
-  if (!p) return { models: [], error: `Unknown AI provider: ${provider}` };
-  let apiKey = input.apiKey?.trim() ?? '';
-  let endpoint = input.endpoint?.trim() ?? '';
-  if (!apiKey) {
-    const ids = [...new Set([input.featureId, ...AI_FEATURES.map((f) => f.id)].filter((x): x is string => !!x && AI_FEATURES.some((f) => f.id === x)))];
-    for (const id of ids) {
-      const s = await readFeature(id);
-      const key = s.provider === provider ? unsealKey(s.apiKey) : '';
-      if (key) {
-        apiKey = key;
-        endpoint ||= s.endpoint ?? '';
-        break;
-      }
-    }
+export async function saveAiFeature(id: string, input: { enabled: boolean }) {
+  featureMeta(id);
+  const stored = await readFeature(id);
+  if (!input.enabled) {
+    await writeFeature(id, { ...stored, enabled: false });
+    return { ok: true, feature: await aiFeatureView(id) };
   }
-  if (!apiKey) return { models: [], error: 'Provide an API key to fetch models' };
-  if (!p.listsModels) return { models: [], error: `${p.label} does not list its models over the API; type the model name` };
-  try {
-    return { models: await listModels({ provider, apiKey, endpoint }) };
-  } catch (err) {
-    return { models: [], error: `Could not fetch models: ${providerErrorText(err, apiKey)}` };
+  const c = envAiCredentials();
+  if (!c) throw Errors.validation(NO_KEY, [{ field: 'enabled', message: `${AI_ENV.keyVar} is not set` }]);
+  let testedFp = stored.testedFp;
+  if (!(await envTested(id, stored, c))) {
+    const r = await probe(c);
+    if (!r.ok) throw Errors.validation(`The connection test failed: ${r.error}`, [{ field: 'enabled', message: r.error }]);
+    testedFp = await fingerprint(id, c);
   }
+  await writeFeature(id, { ...stored, enabled: true, testedFp, lastError: '', lastErrorAt: null });
+  return { ok: true, feature: await aiFeatureView(id) };
+}
+
+/** "Test connection": one short prompt with the env's provider, model and key. */
+export async function verifyAiFeature(id: string): Promise<{ ok: boolean; error?: string; connectionTested: boolean }> {
+  featureMeta(id);
+  const stored = await readFeature(id);
+  const c = envAiCredentials();
+  if (!c) return { ok: false, error: NO_KEY, connectionTested: false };
+  const r = await probe(c);
+  if (!r.ok) return { ok: false, error: r.error, connectionTested: await envTested(id, stored, c) };
+  await writeFeature(id, { ...stored, testedFp: await fingerprint(id, c), lastError: '', lastErrorAt: null });
+  return { ok: true, connectionTested: true };
 }
 
 /** Health → AI features. */
 export async function aiHealth() {
+  const c = envAiCredentials();
   return Promise.all(
     AI_FEATURES.map(async (f) => {
       const s = await readFeature(f.id);
@@ -264,8 +175,8 @@ export async function aiHealth() {
         id: f.id,
         label: f.label,
         enabled: s.enabled === true,
-        apiKeySet: !!s.apiKey,
-        connectionTested: s.tested === true,
+        apiKeySet: env.AUTOFILL_API_KEY.trim() !== '',
+        connectionTested: await envTested(f.id, s, c),
         lastError: s.lastError ?? '',
         lastErrorAt: s.lastErrorAt ?? null,
       };
@@ -273,11 +184,10 @@ export async function aiHealth() {
   );
 }
 
-/** The credentials to classify with, or null unless the feature is on and complete. */
+/** The env settings to classify with, or null unless the feature is on and the env has a key. */
 export async function activeFeatureCredentials(id: AiFeatureId): Promise<AiCredentials | null> {
   const s = await readFeature(id);
-  const c = storedCredentials(s);
-  return s.enabled === true && c.provider && c.model && c.apiKey ? c : null;
+  return s.enabled === true ? envAiCredentials() : null;
 }
 
 // ---- The call ----

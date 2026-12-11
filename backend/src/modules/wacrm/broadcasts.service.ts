@@ -60,7 +60,7 @@ function serverTestTo(): string | null {
   return env.WHATSAPP_TEST_TO.replace(/\D/g, '') || null;
 }
 
-function assertSendingReady(): void {
+export function assertSendingReady(): void {
   if (!marketingSendingReady()) {
     throw Errors.conflict(
       'WHATSAPP_NOT_CONFIGURED',
@@ -76,7 +76,7 @@ function assertSendingReady(): void {
  * is / is not / contains a value; minus stores with any excluded tag. `is_not` matches only stores
  * that have a value (the CRM's `neq` never matched a missing one). Demo stores are never contacts.
  */
-async function audienceRows(cfg: AudienceConfig): Promise<{ rows: StoreRow[]; truncated: boolean }> {
+export async function audienceRows(cfg: AudienceConfig): Promise<{ rows: StoreRow[]; truncated: boolean }> {
   const params: unknown[] = [DEMO_PHONES];
   const p = (v: unknown) => {
     params.push(v);
@@ -336,13 +336,13 @@ async function resolveRecipients(cfg: AudienceConfig) {
 
 // ---- The template, its values and its header --------------------------------------------------------
 
-async function templateById(id: string): Promise<TemplateRow> {
+export async function templateById(id: string): Promise<TemplateRow> {
   const row = await one<TemplateRow>('select * from wacrm_template where id = $1', [id]);
   if (!row) throw Errors.notFound('Template not found. Sync templates and choose it again.');
   return row;
 }
 
-function assertApproved(t: TemplateRow): void {
+export function assertApproved(t: TemplateRow): void {
   if (t.status !== 'APPROVED') {
     throw Errors.conflict(
       'TEMPLATE_NOT_APPROVED',
@@ -355,7 +355,7 @@ function assertApproved(t: TemplateRow): void {
  * Every placeholder needs a value or a source (the CRM's wizard blocks Next until it has one), a
  * contact field must be one the contact card has, and a custom field must still exist.
  */
-async function checkVariables(
+export async function checkVariables(
   template: TemplateRow,
   variables: Record<string, VariableMapping>,
   hasTyped = false,
@@ -398,7 +398,7 @@ async function checkVariables(
  * A media header's file, uploaded to Meta once for the whole broadcast. The source is the file the
  * wizard sent (our own upload or a public link), else the template's own sample.
  */
-async function prepareHeader(template: TemplateRow, source: string | null | undefined): Promise<{ key: string | null; mediaId?: string }> {
+export async function prepareHeader(template: TemplateRow, source: string | null | undefined): Promise<{ key: string | null; mediaId?: string }> {
   const kind = template.header_type;
   if (!isMediaHeaderKind(kind)) return { key: null };
   const src = source?.trim() || (template.header_media_key ? `${OWN_MEDIA_PREFIX}${template.header_media_key}` : '');
@@ -436,7 +436,7 @@ async function customValueIndex(businessIds: string[], fieldIds: string[]): Prom
   return out;
 }
 
-interface Rendered {
+export interface Rendered {
   /** null for a typed number (a prospect): insertMessages finds or makes its wacrm_prospect. */
   business_id: string | null;
   phone: string;
@@ -444,7 +444,7 @@ interface Rendered {
 }
 
 /** Each recipient's message, rendered now: the queue sends exactly this. Typed numbers come last. */
-async function renderMessages(
+export async function renderMessages(
   template: TemplateRow,
   variables: Record<string, VariableMapping>,
   keys: string[],

@@ -5,6 +5,7 @@ import { useCallback, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { t, format } from "@/i18n";
 import Button from "@/components/ui/Button";
+import { Icon } from "@/components/icons";
 import { mcFetch, errorMessage } from "./mc-api";
 import { useMcToast } from "./McToast";
 import McConfirm from "./McConfirm";
@@ -13,7 +14,7 @@ import SequenceEditor from "./SequenceEditor";
 import CampaignLeads from "./CampaignLeads";
 import CampaignQueue from "./CampaignQueue";
 import CampaignAnalytics from "./CampaignAnalytics";
-import { campaignState, STATE_BADGE, stateLabel, campaignToInput, daysSummary, CAMPAIGN_TABS, type CampaignTab } from "./campaign-utils";
+import { campaignState, STATE_BADGE, stateLabel, campaignToInput, daysSummary, notStarted, CAMPAIGN_TABS, type CampaignTab } from "./campaign-utils";
 import type { Campaign, Mailbox, Step } from "./types";
 
 /**
@@ -42,7 +43,7 @@ export default function CampaignDetail({
   const c = t.mailcrm.campaignDetail;
   const [campaign, setCampaign] = useState(initial);
   const [steps, setSteps] = useState(initialSteps);
-  const [asking, setAsking] = useState<"pause" | "resume" | "delete" | null>(null);
+  const [asking, setAsking] = useState<"start" | "pause" | "resume" | "delete" | null>(null);
   const [busy, setBusy] = useState(false);
   const [tab, setTab] = useState(initialTab);
   const [leadFilter, setLeadFilter] = useState(initialLead);
@@ -83,8 +84,10 @@ export default function CampaignDetail({
         router.push("/mailcrm/campaigns");
         return;
       }
+      // Start and Resume are the same change: unpaused, the campaign's leads are queued.
       setCampaign(await mcFetch<Campaign>(`campaigns/${campaign.id}`, { method: "PATCH", body: { paused: asking === "pause" } }));
-      toast.ok(format(asking === "pause" ? t.mailcrm.campaigns.toasts.paused : t.mailcrm.campaigns.toasts.resumed, { name: campaign.name }));
+      const done = { start: t.mailcrm.campaigns.toasts.started, pause: t.mailcrm.campaigns.toasts.paused, resume: t.mailcrm.campaigns.toasts.resumed }[asking];
+      toast.ok(format(done, { name: campaign.name }));
       setAsking(null);
     } catch (e) {
       toast.err(errorMessage(e));
@@ -94,6 +97,7 @@ export default function CampaignDetail({
   }
 
   const state = campaignState(campaign);
+  const fresh = notStarted(campaign);
   const confirmText = asking && t.mailcrm.campaigns.confirm[asking];
   const mailboxEmails = campaign.mailboxIds.map((id) => mailboxes.find((m) => m.id === id)?.email).filter(Boolean);
 
@@ -120,13 +124,30 @@ export default function CampaignDetail({
           </p>
         </div>
         <div className="mc-detail-actions">
-          <Button type="button" className="btn-ghost btn-small" onClick={() => setAsking(campaign.paused ? "resume" : "pause")}>
-            {campaign.paused ? t.mailcrm.campaigns.actions.resume : t.mailcrm.campaigns.actions.pause}
-          </Button>
+          {fresh ? (
+            // Nothing is queued or sent before Start; with no step there is nothing to send.
+            <Button
+              type="button"
+              className="btn-primary btn-small"
+              onClick={() => setAsking("start")}
+              disabled={steps.length === 0}
+              title={steps.length === 0 ? c.startNeedsStep : undefined}
+            >
+              <Icon name="play" size={14} /> {t.mailcrm.campaigns.actions.start}
+            </Button>
+          ) : (
+            <Button type="button" className="btn-ghost btn-small" onClick={() => setAsking(campaign.paused ? "resume" : "pause")}>
+              {campaign.paused ? t.mailcrm.campaigns.actions.resume : t.mailcrm.campaigns.actions.pause}
+            </Button>
+          )}
         </div>
       </div>
 
-      {campaign.paused && <div className="alert warn">{c.pausedBanner}</div>}
+      {fresh ? (
+        <div className="alert info">{steps.length === 0 ? c.notStartedNoStep : c.notStartedBanner}</div>
+      ) : (
+        campaign.paused && <div className="alert warn">{c.pausedBanner}</div>
+      )}
 
       <nav className="tab-nav mc-subtabs" aria-label={c.tabsLabel}>
         {CAMPAIGN_TABS.map((x) => (
@@ -168,6 +189,7 @@ export default function CampaignDetail({
             initial={campaignToInput(campaign)}
             mailboxes={mailboxes}
             campaignId={campaign.id}
+            notStarted={fresh}
             onSaved={(next) => {
               setCampaign(next);
               toast.ok(t.mailcrm.campaignForm.saved);

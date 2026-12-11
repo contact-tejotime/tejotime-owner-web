@@ -1,5 +1,4 @@
 import { exec, many, one, transaction } from '../../db/pool';
-import { logger } from '../../config/logger';
 import { Errors, AppError } from '../../domain/errors';
 import { deriveHealth, type MailboxHealth } from '../../integrations/mail/smtp';
 import { envMailboxFor, mailServers } from './config';
@@ -8,9 +7,6 @@ import { effectiveDailyLimit, rampComplete, rampDay } from './ramp';
 import { holdQueueLock } from './queue/lock';
 import { requestGlobalRecalc } from './queue/requests';
 import { mailcrmNow } from './time';
-import { clearTrackingHostCache, domainProblem } from './tracking-domains';
-import { disconnectBeacon } from './beacon';
-import { env } from '../../config/env';
 
 /**
  * Mailboxes (docs/mailcrm.md §Mailboxes): Quickly's /api/inboxes, with its rules —
@@ -23,8 +19,8 @@ import { env } from '../../config/env';
  *    included);
  *  - delete keeps the send history (the log's mailbox becomes null).
  *
- * Every mailbox comes from MAILCRM_MAILBOXES (env-mailboxes.ts): the panel edits its name, limits,
- * warm-up and tracking, but can't add one, and deletes only a mailbox that has left env (`detached`)
+ * Every mailbox comes from MAILCRM_MAILBOXES (env-mailboxes.ts): the panel edits its name, limits
+ * and warm-up, but can't add one, and deletes only a mailbox that has left env (`detached`)
  * — one still in env would come back on the next restart. Credentials stay in env.
  */
 
@@ -44,9 +40,6 @@ export interface MailboxRow {
   ramp_up_period_days: number;
   ramp_up_started_at: Date | null;
   ramp_up_paused_at: Date | null;
-  tracking_domain: string | null;
-  beacon_base_url: string | null;
-  beacon_connected: boolean;
   created_at: Date;
   updated_at: Date;
 }
@@ -81,9 +74,6 @@ export interface MailboxDto {
   rampUpStartedAt: string | null;
   rampUpPausedAt: string | null;
   rampUpDay: number | null;
-  trackingDomain: string | null;
-  beaconConnected: boolean;
-  beaconBaseUrl: string | null;
   health: MailboxHealth;
   lastTestOk: boolean | null;
   lastTestAt: string | null;
@@ -144,9 +134,6 @@ function toDto(r: ListRow, now: Date): MailboxDto {
     rampUpStartedAt: iso(r.ramp_up_started_at),
     rampUpPausedAt: iso(r.ramp_up_paused_at),
     rampUpDay: rampDay(rampInput(r), now),
-    trackingDomain: r.tracking_domain,
-    beaconConnected: r.beacon_connected,
-    beaconBaseUrl: r.beacon_base_url,
     health: deriveHealth({ lastSendError: r.last_send_error, lastTestOk: r.last_test_ok, lastTestAt: r.last_test_at }),
     lastTestOk: r.last_test_ok,
     lastTestAt: iso(r.last_test_at),
@@ -204,22 +191,12 @@ export async function mailboxUsage(id: string): Promise<{ campaigns: number; act
   return { campaigns: Number(r?.campaigns ?? 0), activeLeads: Number(r?.leads ?? 0), pendingSlots: Number(r?.slots ?? 0) };
 }
 
-/** Quickly's _normalise_tracking_domain: no scheme, no path, lower case (and no trailing dot). */
-export function normaliseTrackingDomain(raw: string | null | undefined): string | null {
-  if (!raw) return null;
-  let d = raw.trim().toLowerCase();
-  for (const p of ['https://', 'http://']) if (d.startsWith(p)) d = d.slice(p.length);
-  d = d.split('/')[0]!.split('?')[0]!.split('#')[0]!.replace(/\.+$/, '');
-  return d || null;
-}
-
 export interface MailboxPatch {
   displayName?: string;
   signature?: string;
   maxPerDay?: number;
   waitMinutes?: number;
   jitterSeconds?: number;
-  trackingDomain?: string | null;
   rampUpEnabled?: boolean;
   rampUpStart?: number;
   rampUpStep?: number;
@@ -250,22 +227,6 @@ export async function updateMailbox(id: string, patch: MailboxPatch): Promise<Ma
     set('jitter_seconds', patch.jitterSeconds);
     capacityChanged = true;
   }
-  let domainChanged = false;
-  if (patch.trackingDomain !== undefined) {
-    const domain = normaliseTrackingDomain(patch.trackingDomain);
-    if (domain !== (m.tracking_domain ?? null)) {
-      if (domain) {
-        // Links go through the Beacon while it is connected (trackingBaseFor), so a domain saved now would do nothing.
-        if (m.beacon_connected) throw Errors.validation('Disconnect the Beacon before choosing another tracking option');
-        if (!env.MAILCRM_TRACKING_CNAME_UI) throw Errors.validation('DNS setup is turned off on this server (MAILCRM_TRACKING_CNAME_UI)');
-        const problem = domainProblem(domain);
-        if (problem) throw Errors.validation(problem);
-      }
-      set('tracking_domain', domain);
-      domainChanged = true;
-    }
-  }
-
   // Warm-up: restart the clock when it is switched on, or its curve changes while it is on.
   const enabling = patch.rampUpEnabled === true && !m.ramp_up_enabled;
   const nowOn = patch.rampUpEnabled ?? m.ramp_up_enabled;
@@ -298,7 +259,6 @@ export async function updateMailbox(id: string, patch: MailboxPatch): Promise<Ma
   if (sets.length) {
     await exec(`update mailcrm_mailbox set ${sets.join(', ')}, updated_at = now() where id = $1`, params);
   }
-  if (domainChanged) clearTrackingHostCache();
   if (capacityChanged) await requestGlobalRecalc('mailbox_updated');
   return getMailbox(id);
 }
@@ -356,11 +316,6 @@ export async function deleteMailbox(id: string, reassign: boolean): Promise<{ ok
   if (!m.detached) {
     throw new AppError(409, 'MAILBOX_IN_ENV', 'This mailbox is in MAILCRM_MAILBOXES. Remove it there and restart; it is then kept as detached and can be deleted.');
   }
-  // A Beacon relay is asked to forget the mailbox first (Quickly left it serving the mailbox's links,
-  // whose events then came back unsigned for). Best effort: the relay may be gone already.
-  if (m.beacon_connected) {
-    await disconnectBeacon(id).catch((err) => logger.warn({ err, mailboxId: id }, 'MailCRM could not disconnect the Beacon of a deleted mailbox'));
-  }
   // Leads this mailbox paused are released first: once it is gone, `paused_by_mailbox_id` would be
   // nulled by the foreign key and they would look manually paused forever. Then campaign links,
   // slots and health go with the mailbox (cascades); the send log keeps its rows.
@@ -375,6 +330,5 @@ export async function deleteMailbox(id: string, reassign: boolean): Promise<{ ok
     return r.rowCount ?? 0;
   });
   if (reassign || released > 0) await requestGlobalRecalc('mailbox_deleted');
-  if (m.tracking_domain) clearTrackingHostCache();
   return { ok: true };
 }

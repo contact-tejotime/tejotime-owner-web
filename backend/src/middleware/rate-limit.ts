@@ -192,12 +192,6 @@ export const limiters = {
   mailcrmUpload: rateLimit({ ...base, windowMs: 60 * 60_000, limit: 60, keyGenerator: adminKey }),
   mailcrmPublic: rateLimit({ ...base, windowMs: 60_000, limit: 60, keyGenerator: mailcrmIpKey }),
   mailcrmTracking: rateLimit({ ...base, windowMs: 60_000, limit: 600, keyGenerator: mailcrmIpKey }),
-  // A Beacon relay posts every open, click and unsubscribe of every mailbox it serves from one
-  // address; each request is signature-checked before anything is recorded.
-  mailcrmBeaconIngest: rateLimit({ ...base, windowMs: 60_000, limit: 3000, keyGenerator: mailcrmIpKey }),
-  // Tracking setup calls out to the owner's hostnames: a Verify is up to five probes, a Beacon
-  // connect two requests.
-  mailcrmTrackingSetup: rateLimit({ ...base, windowMs: 10 * 60_000, limit: 120, keyGenerator: adminKey }),
   // MailCRM backups: each one reads every MailCRM table, and a restore replaces them.
   mailcrmBackup: rateLimit({ ...base, windowMs: 10 * 60_000, limit: 20, keyGenerator: adminKey }),
   // Password tries on an uploaded backup, Quickly's 30 an hour.

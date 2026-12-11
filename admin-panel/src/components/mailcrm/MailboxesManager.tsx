@@ -15,9 +15,11 @@ const mb = () => t.mailcrm.mailboxes;
 const REFRESH_MS = 60_000;
 
 /**
- * The Mailboxes page: the list on the left, the chosen mailbox's details (or its Edit form) on the
- * right. Mailboxes are added and removed in the backend's MAILCRM_MAILBOXES, not here. The list
- * refreshes every minute while the tab is visible.
+ * Settings → Mailbox (it was its own Mailboxes page until 2026-12-11, when the owner moved it into
+ * Settings because MailCRM sends from one address). One mailbox fills the section: its details, or
+ * its Edit form. With more than one in MAILCRM_MAILBOXES, the summary bar and the list come back on
+ * the left. Mailboxes are added and removed in env, not here. The list refreshes every minute while
+ * the tab is visible.
  */
 export default function MailboxesManager({
   initial,
@@ -26,7 +28,7 @@ export default function MailboxesManager({
 }: {
   initial: Mailbox[];
   open?: string | null;
-  /** settings/server-info, for the Edit form's tracking options; null when it did not load. */
+  /** settings/server-info, for the Edit form's Tracking line; null when it did not load. */
   serverInfo: ServerInfo | null;
 }) {
   const [list, setList] = useState<Mailbox[]>(initial);
@@ -73,10 +75,41 @@ export default function MailboxesManager({
     { active: 0, paused: 0, failing: 0, sent: 0, cap: 0 },
   );
 
+  const panel = (
+    <div className="section mc-panel">
+      {!selected ? (
+        <p className="empty-note">{mb().select}</p>
+      ) : editing ? (
+        <MailboxEditForm
+          key={selected.id}
+          ref={formRef}
+          mailbox={selected}
+          serverInfo={serverInfo}
+          onSaved={upsert}
+          onDone={() => setEditing(false)}
+        />
+      ) : (
+        <MailboxDetail
+          key={selected.id}
+          mailbox={selected}
+          canMove={list.some((x) => x.id !== selected.id && !x.detached && !x.paused)}
+          onChanged={upsert}
+          onEdit={() => setEditing(true)}
+          onDeleted={(id) => {
+            const rest = list.filter((x) => x.id !== id);
+            setList(rest);
+            setSelectedId(rest[0]?.id ?? null);
+          }}
+        />
+      )}
+    </div>
+  );
+
+  // id="mailbox": the Settings section, for "On this page" and ?section=mailbox links.
   return (
-    <>
+    <div id="mailbox">
       <div className="toolbar-row mc-toolbar">
-        <h2 className="mc-section-title">{mb().heading}</h2>
+        <h3 className="mc-section-title">{list.length > 1 ? mb().heading : mb().headingOne}</h3>
         <button type="button" className="btn-ghost btn-small" onClick={reload} aria-label={t.mailcrm.common.refresh}>
           <Icon name="rotateCcw" size={14} />
         </button>
@@ -87,6 +120,8 @@ export default function MailboxesManager({
           <p className="empty-note">{mb().empty}</p>
           <p className="hint">{mb().emptyHint}</p>
         </div>
+      ) : list.length === 1 ? (
+        panel
       ) : (
         <>
           <div className="summary-bar">
@@ -105,36 +140,10 @@ export default function MailboxesManager({
                 <MailboxCard key={b.id} mailbox={b} selected={b.id === selectedId} onSelect={() => select(b.id)} />
               ))}
             </div>
-            <div className="section mc-panel">
-              {!selected ? (
-                <p className="empty-note">{mb().select}</p>
-              ) : editing ? (
-                <MailboxEditForm
-                  key={selected.id}
-                  ref={formRef}
-                  mailbox={selected}
-                  mailboxes={list}
-                  serverInfo={serverInfo}
-                  onSaved={upsert}
-                  onDone={() => setEditing(false)}
-                />
-              ) : (
-                <MailboxDetail
-                  key={selected.id}
-                  mailbox={selected}
-                  onChanged={upsert}
-                  onEdit={() => setEditing(true)}
-                  onDeleted={(id) => {
-                    const rest = list.filter((x) => x.id !== id);
-                    setList(rest);
-                    setSelectedId(rest[0]?.id ?? null);
-                  }}
-                />
-              )}
-            </div>
+            {panel}
           </div>
         </>
       )}
-    </>
+    </div>
   );
 }

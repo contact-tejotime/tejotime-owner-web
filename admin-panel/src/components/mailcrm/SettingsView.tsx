@@ -1,41 +1,24 @@
 "use client";
 
 import { Fragment, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
-import Link from "next/link";
 import { t, format } from "@/i18n";
 import Button from "@/components/ui/Button";
 import { mcFetch, errorMessage, McError } from "./mc-api";
 import { useMcToast } from "./McToast";
 import McConfirm from "./McConfirm";
 import { dateTime, useInBrowser } from "./hooks";
-import AiSection from "./SettingsAi";
-import VerificationSection from "./SettingsVerification";
-import WebhooksSection from "./SettingsWebhooks";
-import KnownIpsSection from "./SettingsKnownIps";
 import ApiKeysSection from "./SettingsApiKeys";
-import McpSection from "./SettingsMcp";
-import BackupSection from "./SettingsBackup";
-import { TEST_MODE_EVENT } from "./McTestModeBanner";
-import type {
-  AiFeature,
-  AiProviderInfo,
-  ApiKey,
-  ApiKeyArea,
-  AuditReport,
-  BackupConfig,
-  BackupCopy,
-  McpSetup,
-  PreSendHookSettings,
-  QueueEngine,
-  ScheduleStatus,
-  VerificationSettings,
-  Webhook,
-} from "./types";
+import MailboxesManager from "./MailboxesManager";
+import type { ApiKey, ApiKeyArea, AuditReport, Mailbox, PreSendHookSettings, QueueEngine, ScheduleStatus, ServerInfo } from "./types";
 
 type Strategy = ScheduleStatus["strategy"];
 
-/** Quickly's Settings tabs. The URL's hash names the open one (#general…). */
-const TABS = ["general", "setup", "features", "integrating", "dev"] as const;
+/**
+ * The Settings tabs. The URL's hash names the open one (#mailbox…). Mailbox is first and opens by
+ * default: it was MailCRM's own Mailboxes page until the owner moved it here (2026-12-11). The Dev
+ * and Features tabs went the same day (owner): an old #dev or #features link opens Mailbox.
+ */
+const TABS = ["mailbox", "general", "setup", "integrating"] as const;
 type Tab = (typeof TABS)[number];
 const isTab = (x: string): x is Tab => (TABS as readonly string[]).includes(x);
 
@@ -73,12 +56,17 @@ interface Section {
 }
 
 /**
- * MailCRM → Settings, in Quickly's tabs:
- * - General: the scheduling strategy, the queue engine, known IPs, about.
+ * MailCRM → Settings, in Quickly's tabs plus Mailbox:
+ * - Mailbox: the Zoho mailbox's details, limits, warm-up, tracking, tests and Diagnose.
+ * - General: the scheduling strategy, the queue engine, about.
  * - Setup: how often the Unibox reads mail.
- * - Features: AI, the notification centre, email verification.
- * - Integrating: API keys, webhooks, the pre-send hook, MCP.
- * - Dev: test mode, and the time offset (development mode only).
+ * - Integrating: API keys, the pre-send hook.
+ *
+ * Left out on purpose (owner, 2026-12-11): Webhooks, MCP, Known IPs, Backups (with their encryption)
+ * and the Dev tab (test mode, the time offset); later that day the whole Features tab (the AI reply
+ * classifier, the notification-email card and email verification). Their API is unchanged and
+ * unused by the panel; the known-IP heartbeat still runs (McTabs), and the test-mode banner turns
+ * test mode off.
  *
  * A link can open a section: `?section=<id>` (Health's "Fix it") or an old `#<id>` opens its tab,
  * scrolls to it and leaves only the tab in the URL. Fix: Quickly's "On this page" listed sections
@@ -91,14 +79,9 @@ export default function SettingsView({
   hook,
   engine,
   unibox,
-  notifications,
-  ai,
-  verification,
-  webhooks,
   apiKeys,
-  mcp,
   about,
-  backup,
+  mailboxes,
   section,
 }: {
   status: ScheduleStatus;
@@ -106,15 +89,14 @@ export default function SettingsView({
   hook: PreSendHookSettings | null;
   engine: QueueEngine | null;
   unibox: { syncIntervalMinutes: number } | null;
-  /** Whether notification emails are on (null when the read failed: the section is left out). */
-  notifications: { enabled: boolean } | null;
-  ai: { features: AiFeature[]; providers: AiProviderInfo[] } | null;
-  verification: VerificationSettings | null;
-  webhooks: { list: Webhook[]; events: string[] } | null;
-  apiKeys: { list: ApiKey[]; areas: ApiKeyArea[] } | null;
-  mcp: McpSetup | null;
+  /** The keys, the areas a key can reach, and the API's address for the examples (null: not loaded). */
+  apiKeys: { list: ApiKey[]; areas: ApiKeyArea[]; apiBaseUrl: string | null } | null;
   about: { version: string; mode: "production" | "development" } | null;
-  backup: { config: BackupConfig; copies: BackupCopy[] | null } | null;
+  /**
+   * The mailboxes (null when the read failed), the server details for the Edit form's tracking
+   * options (null when they did not load), and ?mailbox= from Health and notifications.
+   */
+  mailboxes: { list: Mailbox[]; serverInfo: ServerInfo | null; open: string | null } | null;
   /** ?section= (Health's "Fix it" links): the section to open. */
   section: string | null;
 }) {
@@ -127,51 +109,29 @@ export default function SettingsView({
   );
 
   const sections: Section[] = [
-    { id: "strategy", tab: "general", label: s.strategy.title, node: <StrategySection initial={status.strategy} hasLeads={hasLeads} /> },
-    ...(engine ? [{ id: "queue-engine", tab: "general" as const, label: s.engine.title, node: <EngineSection initial={engine} /> }] : []),
-    { id: "known-ips", tab: "general", label: s.knownIps.title, node: <KnownIpsSection /> },
-    { id: "about", tab: "general", label: s.about.title, node: <AboutSection about={about} /> },
-    ...(unibox ? [{ id: "unibox", tab: "setup" as const, label: s.unibox.title, node: <UniboxSection initial={unibox.syncIntervalMinutes} /> }] : []),
-    ...(backup
-      ? [{ id: "backup", tab: "setup" as const, label: s.backup.title, node: <BackupSection initial={backup.config} copies={backup.copies} /> }]
-      : []),
     {
-      id: "ai",
-      tab: "features",
-      label: s.ai.title,
-      node: ai ? <AiSection features={ai.features} providers={ai.providers} /> : unavailable("ai", s.ai.title, s.ai.unavailable),
-    },
-    ...(notifications
-      ? [{ id: "notifications", tab: "features" as const, label: s.notifications.title, node: <NotificationsSection emailOn={notifications.enabled} /> }]
-      : []),
-    {
-      id: "verification",
-      tab: "features",
-      label: s.verification.title,
-      node: verification ? (
-        <VerificationSection initial={verification} />
+      id: "mailbox",
+      tab: "mailbox",
+      label: s.mailbox.title,
+      // Keyed by ?mailbox=, so following a second link from Health or Notifications selects that mailbox.
+      node: mailboxes ? (
+        <MailboxesManager key={mailboxes.open ?? ""} initial={mailboxes.list} open={mailboxes.open} serverInfo={mailboxes.serverInfo} />
       ) : (
-        unavailable("verification", s.verification.title, s.verification.unavailable)
+        unavailable("mailbox", s.mailbox.title, s.mailbox.unavailable)
       ),
     },
+    { id: "strategy", tab: "general", label: s.strategy.title, node: <StrategySection initial={status.strategy} hasLeads={hasLeads} /> },
+    ...(engine ? [{ id: "queue-engine", tab: "general" as const, label: s.engine.title, node: <EngineSection initial={engine} /> }] : []),
+    { id: "about", tab: "general", label: s.about.title, node: <AboutSection about={about} /> },
+    ...(unibox ? [{ id: "unibox", tab: "setup" as const, label: s.unibox.title, node: <UniboxSection initial={unibox.syncIntervalMinutes} /> }] : []),
     {
       id: "api-keys",
       tab: "integrating",
       label: s.apiKeys.title,
       node: apiKeys ? (
-        <ApiKeysSection initial={apiKeys.list} areas={apiKeys.areas} apiBaseUrl={mcp?.apiBaseUrl ?? null} />
+        <ApiKeysSection initial={apiKeys.list} areas={apiKeys.areas} apiBaseUrl={apiKeys.apiBaseUrl} />
       ) : (
         unavailable("api-keys", s.apiKeys.title, s.apiKeys.unavailable)
-      ),
-    },
-    {
-      id: "webhooks",
-      tab: "integrating",
-      label: s.webhooks.title,
-      node: webhooks ? (
-        <WebhooksSection initial={webhooks.list} events={webhooks.events} />
-      ) : (
-        unavailable("webhooks", s.webhooks.title, s.webhooks.unavailable)
       ),
     },
     {
@@ -180,29 +140,19 @@ export default function SettingsView({
       label: s.hook.title,
       node: hook ? <HookSection initial={hook} /> : unavailable("pre-send-hook", s.hook.title, s.hook.unavailable),
     },
-    {
-      id: "mcp",
-      tab: "integrating",
-      label: s.mcp.title,
-      node: mcp ? <McpSection setup={mcp} /> : unavailable("mcp", s.mcp.title, s.mcp.unavailable),
-    },
-    { id: "test-mode", tab: "dev", label: s.testMode.title, node: <TestModeSection initial={status.testMode} /> },
-    ...(status.mode === "development"
-      ? [{ id: "time-offset", tab: "dev" as const, label: s.offset.title, node: <OffsetSection initial={status.timeOffsetDays} /> }]
-      : []),
   ];
 
   const hash = useSyncExternalStore(subscribeHash, readHash, noHash);
   // A deep link: ?section=, else a hash that names a section rather than a tab.
   const target = section ?? (hash && !isTab(hash) ? hash : null);
   const targetTab = target ? sections.find((x) => x.id === target)?.tab : undefined;
-  const tab: Tab = isTab(hash) ? hash : (targetTab ?? "general");
+  const tab: Tab = isTab(hash) ? hash : (targetTab ?? "mailbox");
   const shown = sections.filter((x) => x.tab === tab);
 
   // Open the target's tab, drop ?section= so a later tab switch isn't pulled back, then scroll.
   useEffect(() => {
     if (!target) return;
-    showTab(targetTab ?? "general", "");
+    showTab(targetTab ?? "mailbox", "");
     if (!targetTab) return;
     const timer = window.setTimeout(() => document.getElementById(target)?.scrollIntoView({ behavior: "smooth", block: "start" }), 60);
     return () => window.clearTimeout(timer);
@@ -337,28 +287,6 @@ function UniboxSection({ initial }: { initial: number }) {
   );
 }
 
-/** Quickly's Settings → Notification center card: whether notifications are emailed, and the way there. */
-function NotificationsSection({ emailOn }: { emailOn: boolean }) {
-  const s = t.mailcrm.settings.notifications;
-  return (
-    <section className="section" id="notifications">
-      <h3 className="mc-section-title">{s.title}</h3>
-      <p className="hint">{s.intro}</p>
-      <div className="mc-toolbar">
-        <span className={emailOn ? "badge badge-active" : "badge badge-inactive"}>{emailOn ? s.emailOn : s.emailOff}</span>
-        <div className="mc-toolbar-end">
-          <Link href="/mailcrm/notifications?tab=preferences" className="btn-ghost btn-small">
-            {s.preferences}
-          </Link>
-          <Link href="/mailcrm/notifications" className="btn-primary btn-small">
-            {s.open}
-          </Link>
-        </div>
-      </div>
-    </section>
-  );
-}
-
 function StrategySection({ initial, hasLeads }: { initial: Strategy; hasLeads: boolean }) {
   const s = t.mailcrm.settings;
   const toast = useMcToast();
@@ -439,62 +367,6 @@ function AboutSection({ about }: { about: { version: string; mode: "production" 
         <div className="alert err">{a.unavailable}</div>
       )}
       <p className="hint">{a.docs}</p>
-    </section>
-  );
-}
-
-function TestModeSection({ initial }: { initial: boolean }) {
-  const s = t.mailcrm.settings.testMode;
-  const toast = useMcToast();
-  const [on, setOn] = useState(initial);
-  const [asking, setAsking] = useState<boolean | null>(null);
-  const [saving, setSaving] = useState(false);
-
-  async function save(next: boolean) {
-    setSaving(true);
-    try {
-      await mcFetch("settings/test-mode", { method: "POST", body: { testMode: next } });
-      setOn(next);
-      setAsking(null);
-      // The banner over every MailCRM page follows at once.
-      window.dispatchEvent(new CustomEvent(TEST_MODE_EVENT, { detail: next }));
-      toast.ok(next ? s.onToast : s.offToast);
-    } catch (e) {
-      toast.err(errorMessage(e));
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return (
-    <section className="section" id="test-mode">
-      <div className="mc-row-between">
-        <h3 className="mc-section-title">{s.title}</h3>
-        <button
-          type="button"
-          className={`switch ${on ? "on" : ""}`}
-          role="switch"
-          aria-checked={on}
-          aria-label={s.title}
-          onClick={() => setAsking(!on)}
-          disabled={saving}
-        >
-          <span className="knob" />
-        </button>
-      </div>
-      <p className="hint">{s.intro}</p>
-      {on && <div className="alert warn">{s.onBanner}</div>}
-      {asking !== null && (
-        <McConfirm
-          title={asking ? s.confirmOnTitle : s.confirmOffTitle}
-          body={asking ? s.confirmOnBody : s.confirmOffBody}
-          confirmLabel={asking ? s.turnOn : s.turnOff}
-          danger={!asking}
-          busy={saving}
-          onConfirm={() => void save(asking)}
-          onCancel={() => setAsking(null)}
-        />
-      )}
     </section>
   );
 }
@@ -625,47 +497,6 @@ X-MailCRM-Signature: v1=<hex HMAC-SHA256 of "<X-MailCRM-Timestamp>.<body>">
 → {"decision":"allow"}
 → {"decision":"deny","reason":"Existing customer","reference":"CRM-1"}
 → {"decision":"hold","retry_after_seconds":3600}`;
-
-function OffsetSection({ initial }: { initial: number }) {
-  const s = t.mailcrm.settings.offset;
-  const toast = useMcToast();
-  const [saved, setSaved] = useState(initial);
-  const [value, setValue] = useState(String(initial));
-  const [saving, setSaving] = useState(false);
-  const n = Math.trunc(Number(value));
-  const valid = value.trim() !== "" && Number.isFinite(n) && Math.abs(n) <= 3650;
-
-  async function save() {
-    setSaving(true);
-    try {
-      await mcFetch("settings/time-offset", { method: "POST", body: { timeOffsetDays: n } });
-      setSaved(n);
-      toast.ok(format(s.saved, { n }));
-    } catch (e) {
-      toast.err(errorMessage(e));
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return (
-    <section className="section" id="time-offset">
-      <h3 className="mc-section-title">
-        {s.title} <span className="badge badge-amber">{s.devOnly}</span>
-      </h3>
-      <p className="hint">{s.intro}</p>
-      <div className="mc-toolbar">
-        <div className="field mc-narrow">
-          <label htmlFor="mc-offset">{s.days}</label>
-          <input id="mc-offset" type="number" min={-3650} max={3650} value={value} onChange={(e) => setValue(e.target.value)} />
-        </div>
-        <Button type="button" className="btn-primary btn-small" loading={saving} disabled={!valid || n === saved} onClick={() => void save()}>
-          {t.mailcrm.common.save}
-        </Button>
-      </div>
-    </section>
-  );
-}
 
 function EngineSection({ initial }: { initial: QueueEngine }) {
   const s = t.mailcrm.settings.engine;

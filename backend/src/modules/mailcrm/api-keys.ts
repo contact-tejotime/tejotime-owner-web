@@ -57,7 +57,8 @@ export const API_KEY_AREAS: readonly ApiKeyArea[] = [
     read: 'Mailboxes, their usage and connection settings (never the password)',
     write: 'Change limits and warm-up, pause and resume, connection tests, diagnose and test sends',
   },
-  { area: 'unibox', label: 'Unibox', read: 'Threads, messages and live events', write: 'Send replies, mark read, sync' },
+  // The Inbox: Quickly's Unibox. The area keeps that id, since keys made earlier hold `unibox:read` / `unibox:write`.
+  { area: 'unibox', label: 'Inbox', read: 'Threads, messages and live events', write: 'Send replies, mark read, sync' },
   { area: 'schedule', label: 'Schedule', read: 'Sent and scheduled emails, stats and status', write: 'Recalculate the queue' },
   { area: 'analytics', label: 'Analytics', read: 'Daily, summary, campaign and lead analytics' },
   { area: 'notifications', label: 'Notifications', read: 'Notifications and their preferences', write: 'Mark read, delete, change preferences' },

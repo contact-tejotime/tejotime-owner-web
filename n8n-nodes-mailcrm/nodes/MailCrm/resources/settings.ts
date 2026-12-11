@@ -1,18 +1,9 @@
-import type { IDataObject, IExecuteFunctions } from 'n8n-workflow';
+import type { IDataObject } from 'n8n-workflow';
 import { bool, choice, coll, idList, loaded, loadedMulti, locator, num, param, str, type Resource } from '../spec';
 
 const webhookId = locator('webhookId', 'Webhook', 'searchWebhooks');
 const knownIpId = locator('knownIpId', 'Known IP', 'searchKnownIps');
 const featureId = loaded('featureId', 'AI Feature', 'getAiFeatures', { default: 'reply_classifier', required: true });
-
-const values = (v: unknown) => String(v ?? '').split(',').map((s) => s.trim()).filter(Boolean);
-
-/** The AI fields a test or a save takes; empty ones are left out (a saved key is kept). */
-function aiFields(ctx: IExecuteFunctions, i: number, name: string): IDataObject {
-  const out: IDataObject = {};
-  for (const [k, v] of Object.entries(param<IDataObject>(ctx, i, name, {}))) if (v !== '') out[k] = v;
-  return out;
-}
 
 export const account: Resource = {
   value: 'account',
@@ -76,17 +67,7 @@ export const settings: Resource = {
       fields: [bool('testMode', 'Test Mode', false)],
       request: (ctx, i) => ({ body: { testMode: param<boolean>(ctx, i, 'testMode', false) } }),
     },
-    { value: 'getServerInfo', name: 'Get Server Info', action: 'Get the server info', description: 'Version, mode, addresses and the CNAME target', method: 'GET', path: '/settings/server-info' },
-    {
-      value: 'verifyTrackingDomain',
-      name: 'Verify Tracking Domain',
-      action: 'Verify a tracking hostname',
-      description: 'Check that the hostname reaches this server over HTTPS',
-      method: 'GET',
-      path: '/settings/verify-tracking-domain',
-      fields: [str('domain', 'Hostname', { required: true, placeholder: 'track.yourdomain.com' })],
-      request: (ctx, i) => ({ qs: { domain: param<string>(ctx, i, 'domain').trim() } }),
-    },
+    { value: 'getServerInfo', name: 'Get Server Info', action: 'Get the server info', description: 'Version, mode, and the address every tracking link uses', method: 'GET', path: '/settings/server-info' },
     { value: 'getMcpSetup', name: 'Get MCP Setup', action: 'Get the MCP setup', description: 'The MCP endpoint, its tools and a client config', method: 'GET', path: '/settings/mcp-setup' },
     { value: 'listKnownIps', name: 'Get Known IPs', action: 'Get the known IPs', description: 'Addresses whose opens and clicks are not counted, and yours', method: 'GET', path: '/settings/known-ips' },
     {
@@ -110,122 +91,56 @@ export const settings: Resource = {
     },
     { value: 'getAiSettings', name: 'Get AI Settings', action: 'Get every AI feature', description: 'Every AI feature and its settings (keys masked)', method: 'GET', path: '/settings/ai' },
     { value: 'getAiFeature', name: 'Get AI Feature', action: 'Get an AI feature', description: 'One AI feature', method: 'GET', path: '/settings/ai/{featureId}', fields: [featureId] },
+    // The provider, model and key come from the backend env (AUTOFILL_API_KEY, AUTOFILL_MODEL), so
+    // a feature can only be switched on or off and tested here (owner, 2026-12-11).
     {
       value: 'updateAiFeature',
       name: 'Update AI Feature',
-      action: 'Update an AI feature',
-      description: 'Provider, model and key; it switches on only once tested',
+      action: 'Switch an AI feature on or off',
+      description: 'On or off; switching on tests the connection first. The provider, model and key are set in the backend env.',
       method: 'POST',
       path: '/settings/ai/{featureId}',
-      fields: [
-        featureId,
-        bool('aiEnabled', 'Enabled', false),
-        coll('aiSaveFields', 'Fields', [
-          loaded('provider', 'Provider', 'getAiProviders'),
-          str('model', 'Model'),
-          str('apiKey', 'API Key', { typeOptions: { password: true }, description: 'Empty keeps the saved key' }),
-          str('endpoint', 'Endpoint', { description: 'For providers that need one (Azure, Ollama, LM Studio…)' }),
-        ]),
-      ],
-      request: (ctx, i) => ({ body: { enabled: param<boolean>(ctx, i, 'aiEnabled', false), provider: '', model: '', ...aiFields(ctx, i, 'aiSaveFields') } }),
+      fields: [featureId, bool('aiEnabled', 'Enabled', false)],
+      request: (ctx, i) => ({ body: { enabled: param<boolean>(ctx, i, 'aiEnabled', false) } }),
     },
     {
       value: 'verifyAiFeature',
       name: 'Test AI Feature',
       action: 'Test an AI feature',
-      description: 'Call the provider with the saved settings, or with these',
+      description: 'Call the provider with the backend env’s settings',
       method: 'POST',
       path: '/settings/ai/{featureId}/verify',
-      fields: [
-        featureId,
-        coll('aiTestFields', 'Fields', [
-          loaded('provider', 'Provider', 'getAiProviders'),
-          str('model', 'Model'),
-          str('apiKey', 'API Key', { typeOptions: { password: true } }),
-          str('endpoint', 'Endpoint'),
-        ]),
-      ],
-      request: (ctx, i) => ({ body: aiFields(ctx, i, 'aiTestFields') }),
+      fields: [featureId],
+      request: () => ({ body: {} }),
     },
-    { value: 'listAiProviders', name: 'Get AI Providers', action: 'Get the AI providers', description: 'Providers MailCRM can use', method: 'GET', path: '/settings/ai/providers' },
+    // Mailtester Ninja's key comes from the backend env (MAILCRM_MAILTESTER_API_KEY), so verification
+    // can only be switched on or off and tested here; the custom API went (owner, 2026-12-11).
     {
-      value: 'listAiModels',
-      name: 'Get AI Models',
-      action: 'Get a provider’s models',
-      description: 'The models a provider offers (the key travels in the body, not the URL)',
-      method: 'POST',
-      path: '/settings/ai/providers/{aiProvider}/models',
-      fields: [
-        loaded('aiProvider', 'Provider', 'getAiProviders', { required: true }),
-        coll('aiModelFields', 'Fields', [
-          str('apiKey', 'API Key', { typeOptions: { password: true }, description: 'Empty uses the saved key' }),
-          str('endpoint', 'Endpoint'),
-        ]),
-      ],
-      request: (ctx, i) => ({ body: aiFields(ctx, i, 'aiModelFields') }),
+      value: 'getEmailVerification',
+      name: 'Get Email Verification',
+      action: 'Get the verification settings',
+      description: 'Whether address checks are on, and whether the backend env has the Mailtester Ninja key',
+      method: 'GET',
+      path: '/settings/email-verification',
     },
-    { value: 'getEmailVerification', name: 'Get Email Verification', action: 'Get the verification settings', description: 'Built-in or custom address checks', method: 'GET', path: '/settings/email-verification' },
     {
       value: 'updateEmailVerification',
       name: 'Update Email Verification',
-      action: 'Update the verification settings',
-      description: 'Switch address checks on or off, and how they run',
+      action: 'Switch email verification on or off',
+      description: 'On or off; switching on tests the key first. The Mailtester Ninja key is set in the backend env.',
       method: 'POST',
       path: '/settings/email-verification',
-      fields: [
-        bool('verifyEnabled', 'Enabled', false),
-        choice('verifyProvider', 'Provider', [['mailtester', 'Mailtester Ninja'], ['custom', 'Custom API']], 'mailtester'),
-        coll('verifyFields', 'Fields', [
-          str('apiKey', 'API Key', { typeOptions: { password: true }, description: 'Mailtester Ninja; empty keeps the saved key' }),
-          str('customUrl', 'Custom URL', { placeholder: 'https://api.example.com/check?email={email}' }),
-          choice('customMethod', 'Custom Method', [['GET', 'GET'], ['POST', 'POST']], 'GET'),
-          str('customFieldPath', 'Result Field Path', { placeholder: 'data.status' }),
-          str('customValidValues', 'Good Values', { description: 'Separated by commas' }),
-          str('customInvalidValues', 'Bad Values', { description: 'Separated by commas' }),
-        ]),
-      ],
-      request: (ctx, i) => {
-        const f = { ...param<IDataObject>(ctx, i, 'verifyFields', {}) };
-        for (const k of ['customValidValues', 'customInvalidValues']) if (f[k] !== undefined) f[k] = values(f[k]);
-        if (f.apiKey === '') delete f.apiKey;
-        return { body: { enabled: param<boolean>(ctx, i, 'verifyEnabled', false), provider: param<string>(ctx, i, 'verifyProvider', 'mailtester'), ...f } };
-      },
+      fields: [bool('verifyEnabled', 'Enabled', false)],
+      request: (ctx, i) => ({ body: { enabled: param<boolean>(ctx, i, 'verifyEnabled', false) } }),
     },
     {
       value: 'testEmailVerification',
       name: 'Test Email Verification',
-      action: 'Test the built-in verification',
-      description: 'Check the Mailtester Ninja key (saved, or this one)',
+      action: 'Test email verification',
+      description: 'Check one address with the backend env’s Mailtester Ninja key',
       method: 'POST',
       path: '/settings/email-verification/test',
-      fields: [str('testApiKey', 'API Key', { typeOptions: { password: true }, description: 'Empty tests the saved key' })],
-      request: (ctx, i) => ({ body: param<string>(ctx, i, 'testApiKey', '').trim() ? { apiKey: param<string>(ctx, i, 'testApiKey').trim() } : {} }),
-    },
-    {
-      value: 'testEmailVerificationCustom',
-      name: 'Test Custom Verification',
-      action: 'Test a custom verification API',
-      description: 'Run a custom API on up to 20 addresses without saving it',
-      method: 'POST',
-      path: '/settings/email-verification/test-custom',
-      fields: [
-        str('customTestUrl', 'URL', { required: true, placeholder: 'https://api.example.com/check?email={email}' }),
-        choice('customTestMethod', 'Method', [['GET', 'GET'], ['POST', 'POST']], 'GET'),
-        str('customTestFieldPath', 'Result Field Path', { placeholder: 'data.status' }),
-        str('customTestValid', 'Good Values', { description: 'Separated by commas' }),
-        str('customTestInvalid', 'Bad Values', { description: 'Separated by commas' }),
-        str('customTestEmails', 'Test Addresses', { description: 'Up to 20, separated by commas; empty samples your mailboxes and leads' }),
-      ],
-      request: (ctx, i) => ({
-        body: {
-          url: param<string>(ctx, i, 'customTestUrl').trim(),
-          method: param<string>(ctx, i, 'customTestMethod', 'GET'),
-          fieldPath: param<string>(ctx, i, 'customTestFieldPath', '').trim(),
-          validValues: values(param(ctx, i, 'customTestValid', '')),
-          invalidValues: values(param(ctx, i, 'customTestInvalid', '')),
-          testEmails: values(param(ctx, i, 'customTestEmails', '')),
-        },
-      }),
+      request: () => ({ body: {} }),
     },
     { value: 'getPreSendHook', name: 'Get Pre-Send Hook', action: 'Get the pre-send hook', description: 'The URL asked before each send (secret masked)', method: 'GET', path: '/settings/pre-send-hook' },
     {
@@ -251,11 +166,11 @@ export const settings: Resource = {
         return { body: { url: param<string>(ctx, i, 'hookUrl', '').trim(), ...f } };
       },
     },
-    { value: 'getUniboxSettings', name: 'Get Unibox Settings', action: 'Get the Unibox settings', description: 'How often mail is synced', method: 'GET', path: '/settings/unibox' },
+    { value: 'getUniboxSettings', name: 'Get Inbox Settings', action: 'Get the Inbox settings', description: 'How often mail is synced', method: 'GET', path: '/settings/unibox' },
     {
       value: 'updateUniboxSettings',
-      name: 'Update Unibox Settings',
-      action: 'Update the Unibox settings',
+      name: 'Update Inbox Settings',
+      action: 'Update the Inbox settings',
       description: 'Set how often mail is synced',
       method: 'PUT',
       path: '/settings/unibox',

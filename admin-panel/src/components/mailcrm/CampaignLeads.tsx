@@ -6,25 +6,13 @@ import { Icon } from "@/components/icons";
 import Button from "@/components/ui/Button";
 import { mcFetch, mcUploadCsv, mcUrl, errorMessage } from "./mc-api";
 import { useMcToast } from "./McToast";
-import { dateTime, useVisibleInterval } from "./hooks";
+import { dateTime } from "./hooks";
 import McModal from "./McModal";
 import McConfirm from "./McConfirm";
 import FilterPill from "./FilterPill";
-import { enrollmentBadge, providerBadge, verifyBadge } from "./campaign-utils";
+import { enrollmentBadge, notStarted, providerBadge } from "./campaign-utils";
 import { ENROLLMENT_STATUSES, LEAD_INTERESTS } from "./types";
-import type {
-  AddPreview,
-  AddResult,
-  Campaign,
-  CampaignLead,
-  CampaignLeadPage,
-  LeadFilterCounts,
-  NewLead,
-  Step,
-  VerificationSettings,
-  VerificationSummary,
-  VerifyLeadsResult,
-} from "./types";
+import type { AddPreview, AddResult, Campaign, CampaignLead, CampaignLeadPage, LeadFilterCounts, NewLead, Step } from "./types";
 
 const PAGE_SIZE = 100;
 /** Files above this go through the background import, which survives a restart and reports progress. */
@@ -38,18 +26,8 @@ interface Filters {
   opened: YesNo;
   clicked: YesNo;
   replied: YesNo;
-  /** A verification status, "unverified" (never checked) or "all". */
-  verification: string;
 }
-const NO_FILTERS: Filters = { status: "all", interest: "all", opened: "all", clicked: "all", replied: "all", verification: "all" };
-
-/** Quickly's order for the Verified pills (after "All"). */
-const VERIFY_FILTERS = ["valid", "invalid", "risky", "catch_all", "unknown", "pending", "unverified"] as const;
-const VERIFY_POLL_MS = 5000;
-
-function verifyName(status: string): string {
-  return status === "unverified" ? t.mailcrm.leads.verify.unverified : ((t.mailcrm.verifyStatus as Record<string, string>)[status] ?? status);
-}
+const NO_FILTERS: Filters = { status: "all", interest: "all", opened: "all", clicked: "all", replied: "all" };
 
 /** Who is selected: a list of ids, or "everything matching the filters" minus some. */
 interface Selection {
@@ -67,10 +45,9 @@ type Review =
 /**
  * A campaign's Leads tab: add leads (one, a pasted list, or a CSV), check what would be added
  * first, and manage who is in. Filters and search run on the server, so "select all" means every
- * matching lead, not just this page. While email verification is on: "Verify all emails", and
- * "Verify emails after adding". A check under way is followed every 5 seconds, with a toast per
- * result, also when the tab is opened during one. Fixes: Quickly stopped following a re-check
- * at once (its leads are never pending), and lost track of a check when the tab was reopened.
+ * matching lead, not just this page. Email verification ("Verify all emails", "Verify emails after
+ * adding", the Verified filter and each lead's result) is not shown since 2026-12-11 (owner); its
+ * API is unchanged, and leads added here are not checked.
  */
 export default function CampaignLeads({
   campaign,
@@ -98,19 +75,9 @@ export default function CampaignLeads({
   const [review, setReview] = useState<Review>(null);
   const [busy, setBusy] = useState(false);
   const [removing, setRemoving] = useState<CampaignLead | "selection" | null>(null);
-  const [importing, setImporting] = useState<{ jobId: string; done: number; verify: boolean } | null>(null);
+  const [importing, setImporting] = useState<{ jobId: string; done: number } | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
-  const [verifyOn, setVerifyOn] = useState(false);
-  const [verifyEmails, setVerifyEmails] = useState(false);
-  const [verifying, setVerifying] = useState(false);
-  const [watching, setWatching] = useState(false);
-  const [waiting, setWaiting] = useState(0);
-  /** "Check them again?": how many leads already have a result. */
-  const [reverifyAsk, setReverifyAsk] = useState<number | null>(null);
-  /** The verification counts last seen, to say what changed since. */
-  const seen = useRef<Record<string, number>>({});
-  const polling = useRef(false);
 
   // Search waits for a pause in typing; a new search starts at page 1 with nothing selected.
   const searchRef = useRef("");
@@ -151,29 +118,6 @@ export default function CampaignLeads({
   useEffect(() => {
     void load();
   }, [load]);
-
-  // The verification controls show only while it is on (Quickly read this when the tab opened).
-  useEffect(() => {
-    void mcFetch<VerificationSettings>("settings/email-verification")
-      .then((v) => setVerifyOn(v.enabled))
-      .catch(() => undefined);
-  }, []);
-
-  /** Follow a check that is queued or under way: when the tab opens, and after adding leads to check. */
-  const followVerification = useCallback(() => {
-    void mcFetch<VerificationSummary>(`campaigns/${campaign.id}/leads/verification-status`)
-      .then((s) => {
-        seen.current = s.statuses;
-        const left = s.statuses.pending ?? 0;
-        setWaiting(left);
-        if (s.running || left > 0) setWatching(true);
-      })
-      .catch(() => undefined);
-  }, [campaign.id]);
-
-  useEffect(() => {
-    followVerification();
-  }, [followVerification]);
 
   // A new filter or search is a new set of leads: start at page 1 with nothing selected.
   const changeFilters = (patch: Partial<Filters>) => {
@@ -227,33 +171,27 @@ export default function CampaignLeads({
     if (!review) return;
     setBusy(true);
     try {
-      const verify = verifyOn && verifyEmails;
-      let follow = false;
       if (review.kind === "manual") {
         const r = await mcFetch<AddResult>(`campaigns/${campaign.id}/leads`, {
           method: "POST",
-          query: { skipDuplicates, verifyEmails: verify },
+          query: { skipDuplicates },
           body: review.leads,
         });
-        toast.ok(addedText(r.added, r.alreadyEnrolled, r.errors));
+        toast.ok(addedText(r.added, r.alreadyEnrolled, r.errors, notStarted(campaign)));
         setAdding(false);
-        follow = verify && r.added > 0;
       } else if (review.file.size > ASYNC_IMPORT_BYTES) {
         const r = await mcUploadCsv<{ jobId: string }>(`campaigns/${campaign.id}/leads/import/async`, review.file, {
           skipDuplicates,
-          verifyEmails: verify,
           filename: review.file.name,
         });
-        setImporting({ jobId: r.jobId, done: 0, verify });
+        setImporting({ jobId: r.jobId, done: 0 });
         toast.info(l.import.started);
       } else {
-        const r = await mcUploadCsv<AddResult>(`campaigns/${campaign.id}/leads/import`, review.file, { skipDuplicates, verifyEmails: verify });
-        toast.ok(addedText(r.added, r.alreadyEnrolled, r.errors));
-        follow = verify && r.added > 0;
+        const r = await mcUploadCsv<AddResult>(`campaigns/${campaign.id}/leads/import`, review.file, { skipDuplicates });
+        toast.ok(addedText(r.added, r.alreadyEnrolled, r.errors, notStarted(campaign)));
       }
       setReview(null);
       await afterChange();
-      if (follow) followVerification();
     } catch (e) {
       toast.err(errorMessage(e));
     } finally {
@@ -271,9 +209,8 @@ export default function CampaignLeads({
         );
         if (s.status === "completed") {
           setImporting(null);
-          toast.ok(addedText(s.added, s.alreadyEnrolled, s.errors));
+          toast.ok(addedText(s.added, s.alreadyEnrolled, s.errors, notStarted(campaign)));
           await afterChange();
-          if (importing.verify && s.added > 0) followVerification();
         } else if (s.status === "failed") {
           setImporting(null);
           toast.err(format(l.import.failed, { error: s.error || "?" }));
@@ -290,73 +227,6 @@ export default function CampaignLeads({
     // afterChange and toast are stable enough for a poll; re-running would restart it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [importing?.jobId, campaign.id]);
-
-  // ---- Verification ----
-
-  /**
-   * Verify all: the leads never checked, or, after "Check them again?", every lead. The counts
-   * are read first, so each result that comes in can be told apart from those already there.
-   */
-  async function verifyAll(reverify: boolean) {
-    setReverifyAsk(null);
-    setVerifying(true);
-    try {
-      const before = await mcFetch<VerificationSummary>(`campaigns/${campaign.id}/leads/verification-status`);
-      const r = await mcFetch<VerifyLeadsResult>(`campaigns/${campaign.id}/leads/verify`, {
-        method: "POST",
-        query: { reverify: reverify || undefined },
-      });
-      if (r.queued === 0 && r.needsReverify && !reverify) {
-        setReverifyAsk(r.totalVerified);
-      } else if (r.queued === 0) {
-        toast.info(l.verify.nothing);
-      } else {
-        toast.ok(plural(r.queued, l.verify.queuedOne, l.verify.queued));
-        seen.current = before.statuses;
-        setWaiting(reverify ? 0 : r.queued);
-        setWatching(true);
-        void load();
-      }
-    } catch (e) {
-      toast.err(errorMessage(e));
-    } finally {
-      setVerifying(false);
-    }
-  }
-
-  /** One look at a check under way: a toast per new result, and the table once it is done. */
-  function pollVerification() {
-    if (polling.current) return;
-    polling.current = true;
-    void mcFetch<VerificationSummary>(`campaigns/${campaign.id}/leads/verification-status`)
-      .then((s) => {
-        let changed = false;
-        for (const [status, n] of Object.entries(s.statuses)) {
-          const delta = n - (seen.current[status] ?? 0);
-          if (delta !== 0) changed = true;
-          if (delta <= 0 || status === "pending" || status === "unverified") continue;
-          const text = plural(delta, l.verify.deltaOne, l.verify.delta, { status: verifyName(status) });
-          if (status === "invalid" || status === "risky") toast.warn(text);
-          else toast.ok(text);
-        }
-        seen.current = s.statuses;
-        const left = s.statuses.pending ?? 0;
-        setWaiting(left);
-        if (left === 0 && !s.running) {
-          setWatching(false);
-          toast.info(l.verify.done);
-          void load();
-          onChanged();
-        } else if (changed) {
-          void load();
-        }
-      })
-      .catch(() => undefined)
-      .finally(() => {
-        polling.current = false;
-      });
-  }
-  useVisibleInterval(pollVerification, VERIFY_POLL_MS, watching);
 
   // ---- Editing a row ----
 
@@ -487,11 +357,6 @@ export default function CampaignLeads({
         <a className="btn-ghost btn-small" href={exportHref} download>
           {filtered ? l.exportFiltered : l.export}
         </a>
-        {verifyOn && (
-          <Button type="button" className="btn-ghost btn-small" loading={verifying} disabled={watching} onClick={() => void verifyAll(false)}>
-            {verifying || watching ? l.verify.running : l.verify.all}
-          </Button>
-        )}
         <span className="hint mc-toolbar-end">{l.import.dropHint}</span>
       </div>
 
@@ -503,20 +368,12 @@ export default function CampaignLeads({
           {format(l.import.running, { n: importing.done })}
         </div>
       )}
-      {watching && waiting > 0 && (
-        <div className="alert info" role="status">
-          {format(l.verify.waiting, { n: waiting })}
-        </div>
-      )}
 
       {adding && (
         <AddLeadsCard
           busy={busy}
           skipDuplicates={skipDuplicates}
           onSkipDuplicates={setSkipDuplicates}
-          verifyOn={verifyOn}
-          verifyEmails={verifyEmails}
-          onVerifyEmails={setVerifyEmails}
           onCheck={checkManual}
           onClose={() => setAdding(false)}
         />
@@ -540,22 +397,6 @@ export default function CampaignLeads({
             />
           ))}
         </div>
-        {counts && (
-          <div className="chip-row" role="group" aria-label={l.verify.filter}>
-            <span className="mc-chip-label">{l.verify.filter}</span>
-            <FilterPill on={filters.verification === "all"} onClick={() => changeFilters({ verification: "all" })} label={l.filters.all} />
-            {VERIFY_FILTERS.map((v) => (
-              <FilterPill
-                key={v}
-                on={filters.verification === v}
-                onClick={() => changeFilters({ verification: v })}
-                label={verifyName(v)}
-                n={counts.verification[v] ?? 0}
-                hideZero
-              />
-            ))}
-          </div>
-        )}
         <div className="mc-filter-selects">
           <label className="mc-inline-field">
             <span>{l.filters.interest}</span>
@@ -656,14 +497,6 @@ export default function CampaignLeads({
                   <td>{x.name || <span className="mc-muted">—</span>}</td>
                   <td className="mc-nowrap">
                     <span className={`badge ${enrollmentBadge(x.status)}`}>{t.mailcrm.leadStatus[x.status]}</span>
-                    {x.verificationStatus && (
-                      <span
-                        className={`badge ${verifyBadge(x.verificationStatus)} mc-badge-gap`}
-                        title={format(l.verify.badgeTitle, { status: verifyName(x.verificationStatus) })}
-                      >
-                        {verifyName(x.verificationStatus)}
-                      </span>
-                    )}
                     <span className="mc-flags">
                       {x.opened && <span title={l.flags.opened}>👁</span>}
                       {x.clicked && <span title={l.flags.clicked}>🔗</span>}
@@ -752,22 +585,8 @@ export default function CampaignLeads({
           busy={busy}
           skipDuplicates={skipDuplicates}
           onSkipDuplicates={setSkipDuplicates}
-          verifyOn={verifyOn}
-          verifyEmails={verifyEmails}
-          onVerifyEmails={setVerifyEmails}
           onConfirm={() => void confirmReview()}
           onClose={() => setReview(null)}
-        />
-      )}
-
-      {reverifyAsk !== null && (
-        <McConfirm
-          title={l.verify.againTitle}
-          body={plural(reverifyAsk, l.verify.againBodyOne, l.verify.againBody)}
-          confirmLabel={l.verify.againConfirm}
-          busy={verifying}
-          onConfirm={() => void verifyAll(true)}
-          onCancel={() => setReverifyAsk(null)}
         />
       )}
 
@@ -786,11 +605,13 @@ export default function CampaignLeads({
   );
 }
 
-function addedText(added: number, already: number, errors: number): string {
+function addedText(added: number, already: number, errors: number, waiting: boolean): string {
   const l = t.mailcrm.leads;
   let s = plural(added, l.addedOne, l.added);
   if (already) s += ` · ${format(l.alreadyIn, { n: already })}`;
   if (errors) s += ` · ${format(l.addErrors, { n: errors })}`;
+  // Not started: they are queued (and emailed) only once the campaign is started.
+  if (added && waiting) s += `. ${l.waitForStart}`;
   return s;
 }
 
@@ -900,18 +721,12 @@ function AddLeadsCard({
   busy,
   skipDuplicates,
   onSkipDuplicates,
-  verifyOn,
-  verifyEmails,
-  onVerifyEmails,
   onCheck,
   onClose,
 }: {
   busy: boolean;
   skipDuplicates: boolean;
   onSkipDuplicates: (v: boolean) => void;
-  verifyOn: boolean;
-  verifyEmails: boolean;
-  onVerifyEmails: (v: boolean) => void;
   onCheck: (leads: NewLead[], skipDuplicates: boolean) => void;
   onClose: () => void;
 }) {
@@ -1005,7 +820,6 @@ function AddLeadsCard({
         {a.skipDuplicates}
       </label>
       <p className="hint mc-hint-tight">{a.skipDuplicatesHint}</p>
-      {verifyOn && <VerifyAfterAdding checked={verifyEmails} onChange={onVerifyEmails} />}
       <div className="actions">
         <Button type="button" className="btn-primary btn-small" loading={busy} onClick={submit}>
           {a.check}
@@ -1024,9 +838,6 @@ function ReviewDialog({
   busy,
   skipDuplicates,
   onSkipDuplicates,
-  verifyOn,
-  verifyEmails,
-  onVerifyEmails,
   onConfirm,
   onClose,
 }: {
@@ -1034,9 +845,6 @@ function ReviewDialog({
   busy: boolean;
   skipDuplicates: boolean;
   onSkipDuplicates: (v: boolean) => void;
-  verifyOn: boolean;
-  verifyEmails: boolean;
-  onVerifyEmails: (v: boolean) => void;
   onConfirm: () => void;
   onClose: () => void;
 }) {
@@ -1100,22 +908,7 @@ function ReviewDialog({
         <input type="checkbox" checked={skipDuplicates} onChange={(e) => onSkipDuplicates(e.target.checked)} />
         {t.mailcrm.leads.addCard.skipDuplicates}
       </label>
-      {verifyOn && <VerifyAfterAdding checked={verifyEmails} onChange={onVerifyEmails} />}
       {review.kind === "csv" && review.file.size > ASYNC_IMPORT_BYTES && <p className="hint">{r.background}</p>}
     </McModal>
-  );
-}
-
-/** "Verify emails after adding": the new leads wait for their check before they are emailed. */
-function VerifyAfterAdding({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
-  const v = t.mailcrm.leads.verify;
-  return (
-    <div className="mc-verify-after">
-      <label className="mc-check">
-        <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
-        {v.afterAdding}
-      </label>
-      <p className="hint mc-hint-tight">{v.afterAddingHint}</p>
-    </div>
   );
 }

@@ -1,7 +1,7 @@
 import Skeleton from "@/components/ui/skeletons/Skeleton";
 import { CardSkeleton } from "@/components/ui/skeletons/CardSkeletons";
 
-/** /mailcrm/unibox: the conversation list beside the open conversation. */
+/** /mailcrm/inbox: the conversation list beside the open conversation. */
 export default function UniboxLoading() {
   return (
     <div className="mc-unibox">

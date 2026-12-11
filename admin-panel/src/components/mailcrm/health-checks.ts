@@ -5,11 +5,13 @@ import type { HealthPayload } from "./types";
  * MailCRM → Health: the checks built from GET /health (Quickly's SystemHealthContext buildChecks).
  * Shared by the Health page and the status dot on its tab, so both agree on the worst status.
  *
- * Quickly had eleven checks; Google and Microsoft OAuth do not apply (MailCRM sends through the
- * Zoho mailboxes in MAILCRM_MAILBOXES), which leaves nine. Changes from Quickly: Gmail push becomes
- * "is IMAP set up", since replies are read over IMAP; a mailbox that was never tested is not
- * reported as a failed test; detached mailboxes, IMAP sync errors and MAILCRM_TEST_TO are reported;
- * "Fix it" opens the mailbox or the Settings section itself (?mailbox=, ?section=).
+ * Quickly had eleven checks. Google and Microsoft OAuth do not apply (MailCRM sends through the
+ * Zoho mailboxes in MAILCRM_MAILBOXES); custom tracking domains and Beacon relays went with those
+ * features, and AI features and email verification with their settings (owner, 2026-12-11), which
+ * leaves five. Changes from Quickly: Gmail push becomes "is IMAP set up", since replies are read
+ * over IMAP; a mailbox that was never tested is not reported as a failed test; detached mailboxes,
+ * IMAP sync errors and MAILCRM_TEST_TO are reported; "Fix it" opens the mailbox or the Settings
+ * section itself (?mailbox=, ?section=).
  */
 
 export type CheckStatus = "error" | "warning" | "ok" | "unknown";
@@ -44,7 +46,8 @@ export interface HealthCheck {
 
 export const STATUS_RANK: Record<CheckStatus, number> = { error: 3, warning: 2, ok: 1, unknown: 0 };
 
-const mailboxHref = (id: string) => `/mailcrm/mailboxes?mailbox=${id}`;
+// Settings → Mailbox (it was the Mailboxes page until 2026-12-11).
+const mailboxHref = (id: string) => `/mailcrm/settings?section=mailbox&mailbox=${id}`;
 const settingsHref = (section: string) => `/mailcrm/settings?section=${section}`;
 
 function worse(a: CheckStatus, b: CheckStatus): CheckStatus {
@@ -152,90 +155,6 @@ export function buildChecks(d: HealthPayload): HealthCheck[] {
     });
   }
 
-  // ---- Custom tracking domains (only when one is set) ----
-  const withDomain = live.filter((m) => m.trackingDomain);
-  if (withDomain.length) {
-    const issues: HealthIssue[] = [];
-    let status: CheckStatus = "ok";
-    for (const m of withDomain) {
-      if (m.trackingDomainStatus !== "ok") {
-        status = "error";
-        issues.push({
-          level: "error",
-          text: format(c.domains.down, { domain: m.trackingDomain ?? "", name: nameOf(m) }),
-          fix: c.domains.downFix,
-          action: { label: h.fixIt, href: mailboxHref(m.id) },
-        });
-      }
-    }
-    checks.push({
-      id: "tracking_domains",
-      label: c.domains.label,
-      icon: "globe",
-      status,
-      issues,
-      detail: withDomain.length === 1 ? format(c.domains.detailOne, { domain: withDomain[0].trackingDomain ?? "" }) : format(c.domains.detail, { n: withDomain.length }),
-      rows: withDomain.map((m) => ({
-        key: m.id,
-        label: nameOf(m),
-        sub: m.trackingDomain ?? undefined,
-        badge: m.trackingDomainStatus === "ok" ? { text: h.badges.connected, tone: "ok" } : { text: h.badges.notConnected, tone: "err" },
-      })),
-    });
-  }
-
-  // ---- Beacon relays (only when one is connected). The backend asks each relay once per check and
-  // sends a relay that is missing links all of them again (health.service, beacon.ts reconcileBeacons). ----
-  const withBeacon = live.filter((m) => m.beaconConnected && m.beaconBaseUrl);
-  if (withBeacon.length) {
-    const issues: HealthIssue[] = [];
-    let status: CheckStatus = "ok";
-    for (const m of withBeacon) {
-      const name = nameOf(m);
-      if (m.beaconStatus === null) {
-        status = worse(status, "unknown");
-        continue;
-      }
-      if (m.beaconStatus !== "ok") {
-        status = "error";
-        issues.push({
-          level: "error",
-          text: format(c.beacon.down, { url: m.beaconBaseUrl ?? "", name }),
-          fix: c.beacon.downFix,
-          action: { label: h.fixIt, href: mailboxHref(m.id) },
-        });
-      } else if (m.beaconRegistrationOk === false) {
-        status = worse(status, "warning");
-        issues.push({
-          level: "warning",
-          text: format(c.beacon.mismatch, { name, expected: m.beaconRegistrationExpected ?? 0, actual: m.beaconRegistrationActual ?? 0 }),
-          fix: c.beacon.mismatchFix,
-          action: { label: h.openMailbox, href: mailboxHref(m.id) },
-        });
-      }
-    }
-    checks.push({
-      id: "beacon",
-      label: c.beacon.label,
-      icon: "activity",
-      status: withBeacon.every((m) => m.beaconStatus === null) ? "unknown" : status,
-      issues,
-      detail: withBeacon.length === 1 ? format(c.beacon.detailOne, { url: withBeacon[0].beaconBaseUrl ?? "" }) : format(c.beacon.detail, { n: withBeacon.length }),
-      rows: withBeacon.map((m) => ({
-        key: m.id,
-        label: nameOf(m),
-        sub: [m.beaconBaseUrl, m.beaconRegistrationRepaired ? c.beacon.repaired : ""].filter(Boolean).join(" · ") || undefined,
-        badge:
-          m.beaconStatus === null
-            ? { text: h.badges.notChecked, tone: "off" }
-            : m.beaconStatus === "ok"
-              ? { text: h.badges.connected, tone: "ok" }
-              : { text: h.badges.notConnected, tone: "err" },
-        error: m.beaconRegistrationNote ?? undefined,
-      })),
-    });
-  }
-
   // ---- Unibox and reply detection (IMAP) ----
   {
     const u = d.uniboxSync;
@@ -289,81 +208,6 @@ export function buildChecks(d: HealthPayload): HealthCheck[] {
     });
   }
 
-  // ---- AI features ----
-  {
-    const enabled = d.aiFeatures.filter((f) => f.enabled);
-    const issues: HealthIssue[] = [];
-    let status: CheckStatus = "ok";
-    const open = { label: h.openSettings, href: settingsHref("ai") };
-    for (const f of enabled) {
-      if (!f.apiKeySet) {
-        status = worse(status, "warning");
-        issues.push({ level: "warning", text: format(c.ai.noKey, { name: f.label }), fix: c.ai.noKeyFix, action: open });
-      } else if (!f.connectionTested) {
-        status = worse(status, "warning");
-        issues.push({ level: "warning", text: format(c.ai.untested, { name: f.label }), fix: c.ai.untestedFix, action: open });
-      } else if (f.lastError) {
-        status = "error";
-        issues.push({ level: "error", text: format(c.ai.failed, { name: f.label, error: f.lastError }), fix: c.ai.failedFix, action: open });
-      }
-    }
-    checks.push({
-      id: "ai",
-      label: c.ai.label,
-      icon: "sparkles",
-      status,
-      issues,
-      detail: enabled.length ? plural(enabled.length, c.ai.enabledOne, c.ai.enabled) : c.ai.none,
-      rows: d.aiFeatures.map((f) => ({
-        key: f.id,
-        label: f.label,
-        badge: !f.enabled
-          ? { text: h.badges.disabled, tone: "off" }
-          : !f.apiKeySet
-            ? { text: h.badges.missingKey, tone: "warn" }
-            : !f.connectionTested
-              ? { text: h.badges.notTested, tone: "warn" }
-              : f.lastError
-                ? { text: h.badges.error, tone: "err" }
-                : { text: h.badges.healthy, tone: "ok" },
-        error: f.enabled && f.lastError ? f.lastError : undefined,
-      })),
-    });
-  }
-
-  // ---- Email verification ----
-  {
-    const ev = d.emailVerification;
-    const issues: HealthIssue[] = [];
-    let status: CheckStatus = "ok";
-    const open = { label: h.openSettings, href: settingsHref("verification") };
-    if (ev.enabled && !ev.connectionTested) {
-      status = "warning";
-      issues.push({ level: "warning", text: c.verification.untested, fix: c.verification.untestedFix, action: open });
-    } else if (ev.enabled && ev.lastError) {
-      status = "error";
-      issues.push({ level: "error", text: format(c.verification.failed, { error: ev.lastError }), fix: c.verification.failedFix, action: open });
-    }
-    checks.push({
-      id: "verification",
-      label: c.verification.label,
-      icon: "shieldCheck",
-      status,
-      issues,
-      detail: !ev.enabled ? c.verification.off : ev.connectionTested ? format(c.verification.active, { provider: ev.provider }) : c.verification.notTested,
-      rows: ev.enabled
-        ? [
-            {
-              key: "provider",
-              label: c.verification.provider,
-              badge: { text: ev.provider, tone: "info" },
-              error: ev.lastError || undefined,
-            },
-          ]
-        : [],
-    });
-  }
-
   // ---- Active settings ----
   {
     const f = d.flags;
@@ -371,7 +215,8 @@ export function buildChecks(d: HealthPayload): HealthCheck[] {
     let status: CheckStatus = "ok";
     if (f.testMode) {
       status = "warning";
-      issues.push({ level: "warning", text: c.settings.testMode, fix: c.settings.testModeFix, action: { label: h.openSettings, href: settingsHref("test-mode") } });
+      // No Settings switch since the Dev tab went (2026-12-11): the banner over every MailCRM page turns it off.
+      issues.push({ level: "warning", text: c.settings.testMode, fix: c.settings.testModeFix });
     }
     if (f.testTo) {
       status = "warning";

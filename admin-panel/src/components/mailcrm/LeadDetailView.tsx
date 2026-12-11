@@ -4,13 +4,13 @@ import { useState } from "react";
 import Link from "next/link";
 import { t, format } from "@/i18n";
 import { dateTime, useInBrowser } from "./hooks";
-import { enrollmentBadge, interestBadge, providerBadge, verifyBadge, verifyLabel } from "./campaign-utils";
+import { enrollmentBadge, interestBadge, providerBadge } from "./campaign-utils";
 import type { Interaction, LeadDetail } from "./types";
 
 /**
  * MailCRM → one lead (docs/mailcrm.md §Leads): the campaigns it is in, its custom fields, and
- * every email between it and the mailboxes, newest last. A row opens to its details; mail the
- * Unibox has links to the conversation there.
+ * every email between it and the mailboxes, newest last. A row opens to its details; mail that is
+ * in the Inbox links to its conversation there.
  */
 export default function LeadDetailView({ lead }: { lead: LeadDetail }) {
   const d = t.mailcrm.lead;
@@ -41,7 +41,6 @@ export default function LeadDetailView({ lead }: { lead: LeadDetail }) {
       </div>
 
       <div className="mc-badges mc-lead-chips">
-        {lead.verificationStatus && <span className={`badge ${verifyBadge(lead.verificationStatus)}`}>{verifyLabel(lead.verificationStatus)}</span>}
         {lead.provider && (
           <span className={`badge ${providerBadge(lead.provider)}`} title={d.providerHint}>
             {lead.provider}
@@ -107,7 +106,7 @@ export default function LeadDetailView({ lead }: { lead: LeadDetail }) {
           <ul className="mc-timeline">
             {lead.interactions.map((row, i) => {
               const expanded = open.has(i);
-              const href = row.uniboxThreadId ? `/mailcrm/unibox?thread=${encodeURIComponent(row.uniboxThreadId)}` : null;
+              const href = row.uniboxThreadId ? `/mailcrm/inbox?thread=${encodeURIComponent(row.uniboxThreadId)}` : null;
               return (
                 <li key={`${row.at}-${row.kind}-${i}`} className={`mc-timeline-item ${row.direction}`}>
                   <div className="mc-timeline-row">

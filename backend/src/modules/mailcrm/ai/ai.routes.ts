@@ -4,12 +4,13 @@ import { limiters } from '../../../middleware/rate-limit';
 import { validate } from '../../../middleware/validate';
 import { clearHealthCache } from '../health.service';
 import { mailcrmRouter } from '../mailcrm.routes';
-import { aiFeatureView, aiFeatureViews, aiProvidersView, providerModels, saveAiFeature, verifyAiFeature } from './classifier';
-import { featureParam, modelsBody, providerParam, saveAiBody, verifyAiBody } from './ai.schemas';
+import { aiFeatureView, aiFeatureViews, saveAiFeature, verifyAiFeature } from './classifier';
+import { featureParam, saveAiBody, verifyAiBody } from './ai.schemas';
 
 /**
- * Settings → AI (Quickly's /api/settings/ai…). `providers` is registered before `/:featureId`,
- * which would otherwise take it for a feature.
+ * Settings → AI (Quickly's /api/settings/ai…). The provider, model and key come from the backend env
+ * (owner, 2026-12-11), so Quickly's provider list and model list are gone: `/settings/ai/providers`
+ * now reads as an unknown feature (404).
  */
 
 mailcrmRouter.get(
@@ -17,23 +18,6 @@ mailcrmRouter.get(
   limiters.mailcrmRead,
   asyncHandler(async (_req: Request, res: Response) => {
     res.json({ features: await aiFeatureViews() });
-  }),
-);
-
-mailcrmRouter.get(
-  '/settings/ai/providers',
-  limiters.mailcrmRead,
-  asyncHandler(async (_req: Request, res: Response) => {
-    res.json({ providers: aiProvidersView() });
-  }),
-);
-
-mailcrmRouter.post(
-  '/settings/ai/providers/:provider/models',
-  limiters.mailcrmWrite,
-  validate({ params: providerParam, body: modelsBody }),
-  asyncHandler(async (req: Request, res: Response) => {
-    res.json(await providerModels(String(req.params.provider), req.body));
   }),
 );
 
@@ -63,7 +47,7 @@ mailcrmRouter.post(
   limiters.mailcrmProbe,
   validate({ params: featureParam, body: verifyAiBody }),
   asyncHandler(async (req: Request, res: Response) => {
-    const out = await verifyAiFeature(String(req.params.featureId), req.body);
+    const out = await verifyAiFeature(String(req.params.featureId));
     clearHealthCache();
     res.json(out);
   }),

@@ -9,7 +9,6 @@ import { SavedDiagnose, SendTestDialog } from "./MailboxDialogs";
 import { mcFetch, errorMessage } from "./mc-api";
 import { useMcToast } from "./McToast";
 import { LimitsFields, limitsFrom, toLimits, type LimitsState } from "./MailboxFields";
-import MailboxTracking, { cleanHost, trackingFrom, trackingSaveProblem, type TrackingValue } from "./MailboxTracking";
 import type { Mailbox, MailboxUpdate, ServerInfo, SmtpAccount } from "./types";
 
 const f = () => t.mailcrm.mailboxes.form;
@@ -29,26 +28,33 @@ export interface EditFormHandle {
   requestClose: (then: () => void) => void;
 }
 
+/** The host of a tracking address, for the Tracking line ("api.tejotime.com"). */
+function hostOf(url: string | undefined): string {
+  if (!url) return "";
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
+
 /**
- * The mailbox's Edit form, in place of its details: sender name, signature, limits, warm-up and
- * tracking (MailboxTracking). The Zoho connection (servers, login, password) lives in env and is shown
- * read-only. Connecting or disconnecting a Beacon applies at once; everything else waits for Save.
- * Leaving the form with unsaved changes asks first (Quickly's Keep / Discard / Save prompt), whether
+ * The mailbox's Edit form, in place of its details: sender name, signature, limits and warm-up. The
+ * Zoho connection (servers, login, password) lives in env and is shown read-only, and so is where
+ * the tracking links point: this server's address, with no Beacon relay or DNS setup to choose
+ * (owner, 2026-12-11). Leaving the form with unsaved changes asks first (Quickly's Keep / Discard / Save prompt), whether
  * from its own Cancel or from the panel (choosing another mailbox) through `ref.requestClose`.
  */
 export default function MailboxEditForm({
   ref,
   mailbox,
-  mailboxes,
   serverInfo,
   onSaved,
   onDone,
 }: {
   ref?: Ref<EditFormHandle>;
   mailbox: Mailbox;
-  /** Every mailbox, so this one can reuse another's tracker. */
-  mailboxes: Mailbox[];
-  /** settings/server-info, for the tracking options; null when it did not load. */
+  /** settings/server-info, for the Tracking line; null when it did not load. */
   serverInfo: ServerInfo | null;
   onSaved: (mailbox: Mailbox) => void;
   /** Leave the form (after a save, a cancel, or a confirmed discard). */
@@ -79,11 +85,7 @@ export default function MailboxEditForm({
 
   // The values the form opened with: a background refresh of the list must not move them.
   const [original] = useState(() => draftFrom(mailbox));
-  const [tracking, setTracking] = useState<TrackingValue>(() => trackingFrom(mailbox, serverInfo));
-  // The tracking hostname as saved; a Beacon connecting or disconnecting clears it on the server.
-  const [savedDomain, setSavedDomain] = useState(() => mailbox.trackingDomain ?? "");
-  const domainChanged = cleanHost(tracking.domain) !== cleanHost(savedDomain);
-  const dirty = JSON.stringify(draft) !== JSON.stringify(original) || domainChanged;
+  const dirty = JSON.stringify(draft) !== JSON.stringify(original);
 
   function requestClose(then: () => void) {
     if (!dirty) return then();
@@ -106,18 +108,12 @@ export default function MailboxEditForm({
       setError(limits);
       return false;
     }
-    const trackingProblem = trackingSaveProblem(tracking, savedDomain);
-    if (trackingProblem) {
-      setError(trackingProblem);
-      return false;
-    }
     setSaving(true);
     setError("");
     try {
       const patch: MailboxUpdate = {};
       if (draft.displayName !== original.displayName) patch.displayName = draft.displayName.trim();
       if (draft.signature !== original.signature) patch.signature = draft.signature;
-      if (domainChanged) patch.trackingDomain = cleanHost(tracking.domain) || null;
       const was = toLimits(original.limits);
       if (typeof was !== "string") {
         for (const k of Object.keys(limits) as (keyof typeof limits)[]) {
@@ -209,23 +205,12 @@ export default function MailboxEditForm({
 
       <LimitsFields value={draft.limits} onChange={(limits) => setDraft({ ...draft, limits })} disabled={saving} />
 
-      <MailboxTracking
-        mailbox={mailbox}
-        mailboxes={mailboxes}
-        info={serverInfo}
-        value={tracking}
-        onChange={(next) => {
-          setTracking(next);
-          // "Verify before saving" was about the hostname as it was; it goes once that changes.
-          setError((e) => (e === t.mailcrm.mailboxes.trackingOptions.needVerify ? "" : e));
-        }}
-        onConnection={(m) => {
-          setSavedDomain(m.trackingDomain ?? "");
-          setTracking(trackingFrom(m, serverInfo));
-          onSaved(m);
-        }}
-        disabled={saving}
-      />
+      <section className="mc-block">
+        <h4 className="mc-subhead">{t.mailcrm.mailboxes.trackingOptions.title}</h4>
+        <p className="hint">
+          {format(t.mailcrm.mailboxes.trackingOptions.appInfo, { host: hostOf(serverInfo?.trackingBaseUrl) || hostOf(serverInfo?.baseUrl) || "…" })}
+        </p>
+      </section>
 
       <div className="actions">
         <Button type="submit" className="btn-primary btn-small" loading={saving} disabled={!dirty}>

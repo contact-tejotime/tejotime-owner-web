@@ -7,12 +7,13 @@ const notificationId = locator('notificationId', 'Notification', 'searchNotifica
 const someMailbox = (name: string) => loaded(name, 'Mailbox', 'getMailboxesOrAll', { description: 'Empty: every mailbox' });
 
 /**
- * The Unibox. Fix: threads are picked by their own id, so there is no Quickly "inbox||thread"
+ * The Inbox (Quickly's Unibox). Its value stays `unibox`, so workflows saved before the owner renamed
+ * it on 2026-12-11 keep working. Fix: threads are picked by their own id, so there is no Quickly "inbox||thread"
  * composite to get wrong, and sending finds In-Reply-To by itself when a thread is given.
  */
 export const unibox: Resource = {
   value: 'unibox',
-  name: 'Unibox',
+  name: 'Inbox',
   operations: [
     {
       value: 'listConversations',
@@ -91,7 +92,7 @@ export const unibox: Resource = {
       value: 'loadMore',
       name: 'Load Older Mail',
       action: 'Load older mail',
-      description: 'Fetch mail from before what the Unibox holds',
+      description: 'Fetch mail from before what the Inbox holds',
       method: 'POST',
       path: '/unibox/load-more',
       fields: [someMailbox('loadMailboxId'), num('windowDays', 'Days', 7, { typeOptions: { minValue: 1, maxValue: 60 } })],
@@ -105,7 +106,7 @@ export const unibox: Resource = {
     {
       value: 'sendEmail',
       name: 'Send Email',
-      action: 'Send an email from the Unibox',
+      action: 'Send an email from the Inbox',
       description: 'Send, or reply in a thread',
       method: 'POST',
       path: '/unibox/send',
@@ -115,7 +116,7 @@ export const unibox: Resource = {
         str('subject', 'Subject'),
         text('body', 'Body', { required: true }),
         coll('sendFields', 'Additional Fields', [
-          str('threadId', 'Reply in Thread ID', { description: 'A Unibox thread id: the reply joins it, with In-Reply-To found for you' }),
+          str('threadId', 'Reply in Thread ID', { description: 'An Inbox thread id: the reply joins it, with In-Reply-To found for you' }),
           str('inReplyTo', 'In-Reply-To'),
           str('references', 'References'),
           bool('isHtml', 'Is HTML', false),

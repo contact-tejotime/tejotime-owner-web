@@ -1,15 +1,21 @@
 import type { PoolClient } from 'pg';
+import { logger } from '../../config/logger';
 import { one, transaction } from '../../db/pool';
 import { emitMailcrmEvent } from './events';
+import { mailScanner } from './mail-scanners';
 import { mailcrmNow } from './time';
 
 /**
  * Opens, clicks and unsubscribes (docs/mailcrm.md §Tracking), Quickly's tracking_events.py:
  *  - The owner's own IPs (Settings → Known IPs: permanent, or not yet expired) are not counted.
+ *  - Neither are two mail scanners, which act with no person behind them (owner, 2026-12-11;
+ *    mail-scanners.ts). Google's loads the pixel as an email reaches Gmail. Zoho follows the links in
+ *    every reply that lands in the mailbox. Quickly counted them, and each became an "Email opened" or
+ *    "Link clicked" that nobody caused. They still get the GIF or the redirect, and the skip is logged.
+ *    Other scanners and Apple Mail Privacy Protection's opens are still counted.
  *  - Mail clients, proxies and link scanners retry: the same email and IP within 5 seconds is one
  *    event. The check holds the email's row lock, so two retries at once can't both pass it.
- *  - A click does not mark the email opened (no image was loaded). No bot or Apple MPP filtering,
- *    as in Quickly.
+ *  - A click does not mark the email opened (no image was loaded).
  * Unsubscribing ends the lead's enrollment in that campaign only.
  * Events are stamped with MailCRM's clock (mailcrmNow), like the sends they belong to, so Analytics
  * puts an email and its opens on the same days when the development time offset is set.
@@ -49,6 +55,11 @@ export async function recordOpen(token: string, ip: string | null, userAgent: st
     [token],
   );
   if (!log) return false;
+  const scanner = mailScanner('open', ip, userAgent);
+  if (scanner) {
+    logger.info({ scanner, emailLogId: log.id, ip }, 'MailCRM: a mail scanner loaded the open pixel; not counted as an open');
+    return false;
+  }
   const at = await mailcrmNow();
   const recorded = await transaction(async (db) => {
     if (await isKnownIp(db, ip)) return false;
@@ -76,7 +87,12 @@ export async function recordClick(token: string, ip: string | null, userAgent: s
     [token],
   );
   if (!link) return null;
-  // A known IP is still sent on to the page; it just isn't counted.
+  // A scanner or a known IP is still sent on to the page; it just isn't counted.
+  const scanner = mailScanner('click', ip, userAgent);
+  if (scanner) {
+    logger.info({ scanner, emailLogId: link.email_log_id, ip }, 'MailCRM: a mail scanner followed a tracked link; not counted as a click');
+    return link.original_url;
+  }
   const at = await mailcrmNow();
   const recorded = await transaction(async (db) => {
     if (await isKnownIp(db, ip)) return false;

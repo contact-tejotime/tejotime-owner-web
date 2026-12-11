@@ -1,38 +1,15 @@
 import { z } from 'zod';
 
-/** Request shapes for Settings → AI (Quickly's /api/settings/ai; docs/mailcrm.md §API). */
+/**
+ * Request shapes for Settings → AI (docs/mailcrm.md §AI). The provider, model and key come from the
+ * backend env (AUTOFILL_API_KEY, AUTOFILL_MODEL; owner, 2026-12-11), so the only thing to save is the
+ * on switch. `.strict()` refuses a `provider`, `model`, `apiKey` or `endpoint` with a 400, rather than
+ * accepting a key it would never use.
+ */
 
 export const featureParam = z.object({ featureId: z.string().min(1).max(64) });
-export const providerParam = z.object({ provider: z.string().min(1).max(64) });
 
-const field = (max: number) => z.string().trim().max(max);
+export const saveAiBody = z.object({ enabled: z.boolean() }).strict();
 
-/** A blank `apiKey` keeps the saved key. `endpoint`: Azure's resource endpoint, or Bedrock's region. */
-export const saveAiBody = z
-  .object({
-    enabled: z.boolean().default(false),
-    provider: field(64).default(''),
-    model: field(200).default(''),
-    apiKey: field(1000).optional(),
-    endpoint: field(300).optional(),
-  })
-  .strict();
-
-/** Blank fields are taken from the saved settings. */
-export const verifyAiBody = z
-  .object({
-    provider: field(64).optional(),
-    model: field(200).optional(),
-    apiKey: field(1000).optional(),
-    endpoint: field(300).optional(),
-  })
-  .strict();
-
-/** POST, so a key typed into the form never goes into a URL (Quickly sent it as ?api_key=). */
-export const modelsBody = z
-  .object({
-    apiKey: field(1000).optional(),
-    endpoint: field(300).optional(),
-    featureId: z.string().max(64).optional(),
-  })
-  .strict();
+/** The test always uses the env's settings: nothing to send. */
+export const verifyAiBody = z.object({}).strict();

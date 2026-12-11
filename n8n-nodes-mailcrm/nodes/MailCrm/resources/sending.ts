@@ -118,7 +118,7 @@ export const status: Resource = {
       value: 'getSystemHealth',
       name: 'Get System Health',
       action: 'Get the health checks',
-      description: 'Mailboxes, sending, tracking, the Unibox, AI and verification',
+      description: 'Mailboxes, sending, tracking, the Inbox, AI and verification',
       method: 'GET',
       path: '/health',
       fields: [bool('refresh', 'Check Now', false, { description: 'Whether to run the checks again instead of using the last minute’s result' })],

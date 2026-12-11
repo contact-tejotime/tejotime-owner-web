@@ -19,7 +19,7 @@ const { adminState, many, one, exec, transaction } = vi.hoisted(() => ({
   adminState: { role: 'owner' as 'owner' | 'employee' },
   many: vi.fn(async (_sql: string, _params?: unknown[]): Promise<unknown[]> => []),
   one: vi.fn(async (_sql: string, _params?: unknown[]): Promise<unknown> => null),
-  exec: vi.fn(async () => 0),
+  exec: vi.fn(async (_sql: string, _params?: unknown[]): Promise<number> => 0),
   transaction: vi.fn(),
 }));
 
@@ -57,6 +57,8 @@ const TEST_ENV = {
   MAILCRM_SMTP_PORT: '',
   MAILCRM_IMAP_HOST: 'imappro.zoho.in',
   MAILCRM_IMAP_PORT: '',
+  MAILCRM_MAILTESTER_API_KEY: '',
+  MAILCRM_MAILTESTER_URL: '',
 };
 
 const ZOHO_MAILBOX = JSON.stringify([{ email: 'support@tejotime.com', name: 'TejoTime', password: 'zoho-app-password' }]);
@@ -172,6 +174,47 @@ describe('MailCRM routes', { timeout: 60_000 }, () => {
     expect([...paths].filter((p) => /oauth|gmail|office365/.test(p))).toEqual([]);
   });
 
+  it('has no Beacon relay or DNS setup routes (owner, 2026-12-11): every link uses the app address', async () => {
+    const paths = new Set((await routeTable()).map(([m, p]) => `${m} ${p}`));
+    expect(paths.has('get /settings/server-info')).toBe(true);
+    expect([...paths].filter((p) => /beacon|tracking-domain/.test(p))).toEqual([]);
+  });
+
+  it('email verification takes its key from env (owner, 2026-12-11): the body is the on switch, and there is no custom API', async () => {
+    const paths = new Set((await routeTable()).map(([m, p]) => `${m} ${p}`));
+    expect(paths.has('post /settings/email-verification/test')).toBe(true);
+    expect(paths.has('post /settings/email-verification/test-custom')).toBe(false);
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock as typeof fetch);
+    // A key, a provider or a custom API in the body is refused, never stored.
+    for (const body of [{ enabled: false, apiKey: 'mk-1' }, { enabled: false, provider: 'custom' }, { enabled: false, customUrl: 'https://x.example/?e={email}' }, {}]) {
+      expect((await call('post', '/settings/email-verification', body)).status, JSON.stringify(body)).toBe(400);
+    }
+    expect((await call('post', '/settings/email-verification/test', { apiKey: 'mk-1' })).status).toBe(400);
+    expect(exec.mock.calls.filter(([sql]) => String(sql).includes('mailcrm_setting'))).toEqual([]);
+    // Without the env key, switching on and testing name the variable to set, and call nobody.
+    const on = await call('post', '/settings/email-verification', { enabled: true });
+    expect(on.status).toBe(400);
+    expect(on.body.error.message).toContain('MAILCRM_MAILTESTER_API_KEY');
+    const test = await call('post', '/settings/email-verification/test', {});
+    expect(test.status).toBe(400);
+    expect(test.body.error.message).toContain('MAILCRM_MAILTESTER_API_KEY');
+    expect(fetchMock).not.toHaveBeenCalled();
+    // The view says where the key comes from, and never the key. (A new env is read on a fresh import.)
+    vi.resetModules();
+    const view = await call('get', '/settings/email-verification', undefined, { MAILCRM_MAILTESTER_API_KEY: 'mk-secret-1' });
+    expect(view.status).toBe(200);
+    expect(view.body).toMatchObject({ enabled: false, provider: 'mailtester', apiKeySet: true, keyVar: 'MAILCRM_MAILTESTER_API_KEY', connectionTested: false });
+    expect(JSON.stringify(view.body)).not.toContain('mk-secret');
+  });
+
+  it('server info gives only the version, the mode and the one tracking address', async () => {
+    const res = await call('get', '/settings/server-info');
+    expect(res.status).toBe(200);
+    expect(Object.keys(res.body).sort()).toEqual(['baseUrl', 'mode', 'trackingBaseUrl', 'version']);
+    expect(res.body.trackingBaseUrl).toBe(`${res.body.baseUrl}/api/v1/public/mailcrm`);
+  });
+
   const mailboxRow = (over: Record<string, unknown> = {}) => ({
     id: UUID,
     email: 'support@tejotime.com',
@@ -188,9 +231,10 @@ describe('MailCRM routes', { timeout: 60_000 }, () => {
     ramp_up_period_days: 42,
     ramp_up_started_at: null,
     ramp_up_paused_at: null,
-    tracking_domain: null,
-    beacon_base_url: null,
-    beacon_connected: false,
+    // Left from before the Beacon relay and DNS setup were removed: still in the table, never shown.
+    tracking_domain: 'track.brand.example',
+    beacon_base_url: 'https://relay.example',
+    beacon_connected: true,
     created_at: new Date('2026-01-01T00:00:00Z'),
     updated_at: new Date('2026-01-01T00:00:00Z'),
     ...over,
@@ -221,6 +265,9 @@ describe('MailCRM routes', { timeout: 60_000 }, () => {
       imapConfigured: true,
     });
     expect(res.body[0]).not.toHaveProperty('provider');
+    // The columns stay in the database (preprod has them); a mailbox set up before the removal
+    // shows none of it.
+    expect(Object.keys(res.body[0]).filter((k) => /beacon|tracking/i.test(k))).toEqual([]);
     expect(res.body[1]).toMatchObject({ email: 'old@tejotime.com', detached: true, connected: false, imapConfigured: false });
   });
 
@@ -253,6 +300,7 @@ describe('MailCRM routes', { timeout: 60_000 }, () => {
     expect((await call('patch', `/mailboxes/${UUID}`, { jitterSeconds: 601 })).status).toBe(400);
     expect((await call('patch', `/mailboxes/${UUID}`, { maxPerDay: 5000 })).status).toBe(400);
     expect((await call('patch', `/mailboxes/${UUID}`, { provider: 'gmail' })).status).toBe(400);
+    expect((await call('patch', `/mailboxes/${UUID}`, { trackingDomain: 'track.brand.example' })).status).toBe(400);
     expect((await call('post', `/mailboxes/${UUID}/pause`, { action: 'stop' })).status).toBe(400);
     expect((await call('get', '/mailboxes/not-a-uuid')).status).toBe(400);
     expect(exec).not.toHaveBeenCalled();

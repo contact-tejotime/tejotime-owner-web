@@ -1,7 +1,7 @@
 import type { Request, Response } from 'express';
 
 /**
- * Live Unibox updates (docs/mailcrm.md §Unibox), Quickly's UniboxEventBroker: the panel holds one
+ * Live Unibox updates (docs/mailcrm.md §5B.3), Quickly's UniboxEventBroker: the panel holds one
  * Server-Sent Events stream open (GET /unibox/events) and refreshes the list or the open thread when
  * an event names it. In memory, as Quickly's is: this API runs as one process.
  *

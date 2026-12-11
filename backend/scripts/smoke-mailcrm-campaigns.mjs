@@ -1,25 +1,42 @@
 // Smoke test for campaigns and the leads in them (docs/mailcrm.md §13, the Phase 2 rows): defaults,
 // adding leads by hand and from a file (the dry run, a background import, its resume and the
-// 48-hour sweep of staged files), verify after adding, the Leads-tab rows, search and bulk remove,
+// 48-hour sweep of staged files), email verification (its Mailtester key from env: its settings, which
+// have no screen since 2026-12-11, only switch it on, after a test, and test it) and verify after
+// adding, the Leads-tab rows, search and bulk remove,
 // export, personalized copy, stats, duplicate, delete, preview and test send, and the edits that ask
 // for a queue rebuild. Real HTTP against a running API and SQL against its throwaway database.
 //
-// Nothing leaves the machine: the test emails go to the stand-in SMTP server on 127.0.0.1:2526, the
-// custom verification API is a stand-in on 127.0.0.1 (reachable because the API runs in development
-// mode), and every lead address is under fake.test. The one exception is the mail-provider lookup:
-// adding a lead looks up the MX records of fake.test, which no resolver answers with anything.
+// Nothing leaves the machine: the test emails go to the stand-in SMTP server on 127.0.0.1:2526,
+// Mailtester Ninja (email verification) is a stand-in on 127.0.0.1:9197 (SMOKE_MAILTESTER_PORT), and
+// every lead address is under fake.test. The one exception is the mail-provider lookup: adding a lead
+// looks up the MX records of fake.test, which no resolver answers with anything.
 //
 // Nothing is sent to the leads either: every campaign sends only on the day after tomorrow (UTC), so
 // the planner books emails that are never due while the test runs.
 //
 // RUNNING IT: start the API as for smoke-mailcrm-send.mjs (MAILCRM_MODE=development,
 // MAILCRM_SMTP_HOST=127.0.0.1 MAILCRM_SMTP_PORT=2526, the two smoke mailboxes in MAILCRM_MAILBOXES)
+// plus the Mailtester stand-in's key and address (the key comes from env since 2026-12-11):
+//   MAILCRM_MAILTESTER_API_KEY=smoke-mailtester-key MAILCRM_MAILTESTER_URL=http://127.0.0.1:9197/ninja
 // with email verification off, then
 //   SMOKE_BASE_URL=http://localhost:8081/api/v1 SMOKE_DATABASE_URL=<the same throwaway> node scripts/smoke-mailcrm-campaigns.mjs
-// About two minutes. Its campaigns and leads are deleted at the end, and the scheduling strategy and
-// email verification settings are put back as they were.
-import http from 'node:http';
-import { BAD_MAILBOX, BASE, MAILBOX, checks, openSmokeDb, ownerLogin, parseMail, sleep, standInSmtp, waitFor } from './smoke-mailcrm-lib.mjs';
+// About two minutes. Its campaigns and leads are deleted at the end, the scheduling strategy is put
+// back, and email verification is switched off again. (It clears the saved "tested" mark first, to
+// see switching on run the test.)
+import {
+  BAD_MAILBOX,
+  BASE,
+  MAILBOX,
+  MAILTESTER_KEY,
+  checks,
+  openSmokeDb,
+  ownerLogin,
+  parseMail,
+  sleep,
+  standInMailtester,
+  standInSmtp,
+  waitFor,
+} from './smoke-mailcrm-lib.mjs';
 
 const { db, q } = openSmokeDb();
 const t = checks();
@@ -36,7 +53,8 @@ let box;
 let badBox;
 let savedStrategy = null;
 let savedVerification = null;
-let verifyStub = null;
+/** Mailtester's stand-in, while verification may be on. */
+let mailtester = null;
 let A1;
 let B1;
 
@@ -173,15 +191,8 @@ async function expectNoRebuild(label, action) {
   return r;
 }
 
-const verificationBody = (v) => ({
-  enabled: false,
-  provider: v?.provider ?? 'mailtester',
-  customUrl: v?.customUrl ?? '',
-  customMethod: v?.customMethod ?? 'GET',
-  customFieldPath: v?.customFieldPath ?? '',
-  customValidValues: v?.customValidValues ?? [],
-  customInvalidValues: v?.customInvalidValues ?? [],
-});
+/** Verification back off, as the smoke found it (it refuses to start with it on). */
+const verificationOff = () => api('POST', '/settings/email-verification', { body: { enabled: false } });
 
 // ---- The checks ----
 
@@ -199,6 +210,9 @@ async function main() {
   savedStrategy = must(await api('GET', '/settings/scheduling-strategy'), 200, 'read the strategy').schedulingStrategy;
   savedVerification = must(await api('GET', '/settings/email-verification'), 200, 'read verification');
   if (savedVerification.enabled) throw new Error('Switch email verification off before this smoke: it checks what adding does with it off');
+  if (!savedVerification.apiKeySet) {
+    throw new Error(`Start the API with MAILCRM_MAILTESTER_API_KEY=${MAILTESTER_KEY} and MAILCRM_MAILTESTER_URL=http://127.0.0.1:9197/ninja (the Mailtester stand-in)`);
+  }
   await waitIdle();
 
   await campaignDefaults();
@@ -211,6 +225,7 @@ async function main() {
   await exportCsv();
   await stats();
   await duplicate();
+  await notStarted();
   await deletion();
   await previewAndTest();
   await rebuildTriggers();
@@ -327,24 +342,50 @@ async function addingLeads() {
 }
 
 async function verifyAfterAdding() {
-  console.log('\nVerify after adding (a stand-in verification API)');
-  const answers = new Map();
-  verifyStub = http.createServer((req, res) => {
-    const email = new URL(req.url, 'http://stand-in').searchParams.get('email') ?? '';
-    const status = answers.get(email) ?? (/^bad|-bad/.test(email) ? 'undeliverable' : 'deliverable');
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ data: { status } }));
-  });
-  await new Promise((r) => verifyStub.listen(0, '127.0.0.1', r));
-  const url = `http://127.0.0.1:${verifyStub.address().port}/check?email={email}`;
-  const test = await api('POST', '/settings/email-verification/test-custom', {
-    body: { url, method: 'GET', fieldPath: 'data.status', validValues: ['deliverable'], invalidValues: ['undeliverable'], testEmails: ['good@one.test', 'bad@two.test'] },
-  });
-  ok(test.status === 200 && test.json.ok === true, `the stand-in passes the custom test (${test.status} ${errMsg(test)})`);
-  const on = await api('POST', '/settings/email-verification', {
-    body: { enabled: true, provider: 'custom', customUrl: url, customMethod: 'GET', customFieldPath: 'data.status', customValidValues: ['deliverable'], customInvalidValues: ['undeliverable'] },
-  });
-  ok(on.status === 200 && on.json.enabled === true, `verification is switched on (${on.status} ${errMsg(on)})`);
+  console.log('\nEmail verification: the Mailtester key from env, and verify after adding (a stand-in for Mailtester)');
+  mailtester = standInMailtester();
+  await mailtester.listen();
+  const view = must(await api('GET', '/settings/email-verification'), 200, 'read verification');
+  ok(
+    view.apiKeySet === true && view.keyVar === 'MAILCRM_MAILTESTER_API_KEY' && view.provider === 'mailtester' && !JSON.stringify(view).includes(MAILTESTER_KEY),
+    `Settings shows that the env has a key and which variable holds it, never the key (${JSON.stringify(view)})`,
+  );
+  // The settings that came from Settings before 2026-12-11 are gone.
+  const oldBody = await api('POST', '/settings/email-verification', { body: { enabled: true, provider: 'custom', customUrl: 'https://x.example/?e={email}' } });
+  const typedKey = await api('POST', '/settings/email-verification/test', { body: { apiKey: 'typed-key' } });
+  const custom = await api('POST', '/settings/email-verification/test-custom', { body: { url: 'https://x.example/?e={email}' } });
+  ok(oldBody.status === 400 && typedKey.status === 400 && custom.status === 404, `a provider, a typed key or a custom API is refused (${oldBody.status}, ${typedKey.status}, ${custom.status})`);
+
+  // Switching on tests the key first unless it already passed: start from "never tested".
+  await q(`update mailcrm_setting set value = value - 'testedFp' where key = 'email_verification'`);
+  await sleep(5500); // the API's settings cache
+  mailtester.answers.set('test@gmail.com', {});
+  const refusedOn = await api('POST', '/settings/email-verification', { body: { enabled: true } });
+  ok(
+    refusedOn.status === 400 && /connection test failed/i.test(errMsg(refusedOn)) && mailtester.asked.at(-1)?.email === 'test@gmail.com',
+    `switching on runs the test, and an answer with no verdict keeps it off (${refusedOn.status} ${errMsg(refusedOn)})`,
+  );
+  ok((await api('GET', '/settings/email-verification')).json.enabled === false, '…so it stays off');
+  // Verify all while it is off: the 409 names the route that switches it on, because the panel has no
+  // screen for it since 2026-12-11 (it used to say "Settings → Features").
+  const offVerify = await api('POST', `/campaigns/${A1.id}/leads/verify`);
+  ok(
+    offVerify.status === 409 &&
+      offVerify.json?.error?.code === 'VERIFICATION_OFF' &&
+      errMsg(offVerify).includes('POST /settings/email-verification with {"enabled": true}') &&
+      !errMsg(offVerify).includes('Settings →'),
+    `Verify all while it is off is a 409 naming the route that switches it on (${offVerify.status} ${errMsg(offVerify)})`,
+  );
+  mailtester.answers.delete('test@gmail.com');
+  const asked = mailtester.asked.length;
+  const on = await api('POST', '/settings/email-verification', { body: { enabled: true } });
+  ok(
+    on.status === 200 && on.json.enabled === true && on.json.connectionTested === true && mailtester.asked.length === asked + 1,
+    `with a verdict it is switched on, tested (${on.status} ${errMsg(on)})`,
+  );
+  ok(mailtester.asked.at(-1)?.key === MAILTESTER_KEY, "Mailtester is asked with the env's key");
+  const tested = await api('POST', '/settings/email-verification/test', { body: {} });
+  ok(tested.status === 200 && tested.json.ok === true && tested.json.status === 'valid', `"Test connection" checks the env's key (${tested.status} ${JSON.stringify(tested.json)})`);
 
   const r = await add(A1.id, [{ email: addr('good1') }, { email: addr('bad1') }], '?verifyEmails=true');
   ok(r.json.added === 2 && r.json.verificationQueued === true && r.json.queuedForScheduling === 0, 'with it on, new leads are checked first instead of going straight to the planner');
@@ -354,13 +395,17 @@ async function verifyAfterAdding() {
     30_000,
     500,
   );
-  ok(!!checked, 'the check runs in the background: one valid, one invalid');
+  ok(!!checked, 'the check runs in the background, through Mailtester: one valid, one invalid');
+  ok(
+    mailtester.asked.some((x) => x.email === addr('good1') && x.key === MAILTESTER_KEY) && mailtester.asked.some((x) => x.email === addr('bad1')),
+    'each new lead was checked with Mailtester',
+  );
   await waitIdle();
   ok((await slotsOf(A1.id, addr('good1'))) > 0 && (await slotsOf(A1.id, addr('bad1'))) === 0, 'the valid lead is then planned, the invalid one is not');
   const vs = must(await api('GET', `/campaigns/${A1.id}/leads/verification-status`), 200, 'verification status');
   ok(vs.statuses?.valid >= 2 && vs.statuses?.invalid === 1 && vs.running === false, `the campaign's verification counts (${JSON.stringify(vs.statuses)}, running ${vs.running})`);
 
-  answers.set(addr('good1'), 'undeliverable');
+  mailtester.answers.set(addr('good1'), { code: 'ko', message: 'Rejected' });
   const marker = await dbNow();
   const re = await api('POST', `/campaigns/${A1.id}/leads/verify?reverify=true`);
   ok(re.status === 200 && re.json.queued >= 2, `re-verify checks every lead of the campaign again (${re.json.queued})`);
@@ -377,10 +422,10 @@ async function verifyAfterAdding() {
   const none = await api('POST', `/campaigns/${A1.id}/leads/verify`);
   ok(none.status === 200 && none.json.queued === 0 && none.json.needsReverify === true, 'verify all with nothing left unchecked offers a re-check instead');
 
-  const off = await api('POST', '/settings/email-verification', { body: verificationBody(savedVerification) });
+  const off = await verificationOff();
   ok(off.status === 200 && off.json.enabled === false, `verification is switched off again (${off.status})`);
-  verifyStub.close();
-  verifyStub = null;
+  await mailtester.close();
+  mailtester = null;
   const refused = await api('POST', `/campaigns/${A1.id}/leads/verify`);
   ok(refused.status === 409, `verify all is refused while verification is off (${refused.status})`);
 }
@@ -738,6 +783,43 @@ async function stats() {
   ok(JSON.stringify(fromList?.stats) === JSON.stringify(s), 'the campaign list shows the same stats');
 }
 
+/**
+ * Owner, 2026-12-11: the panel creates a campaign paused ("Not started"), and Start is
+ * `paused: false`. Nothing is queued before Start; Start queues the waiting leads; a lead added
+ * after Start is queued at once.
+ */
+async function notStarted() {
+  console.log('\nNot started, then Start');
+  const N = await newCampaign('NotStarted', { paused: true });
+  await newStep(N.id, { subject: 'N1 {{name}}', body: '<p>N1</p>', isHtml: true });
+  must(await add(N.id, [{ email: addr('ns1'), name: 'Before' }]), 200, 'add a lead before Start');
+  await waitIdle();
+  ok((await slotsOf(N.id, addr('ns1'))) === 0, 'a lead added before Start gets no queue slot');
+  const before = must(await api('GET', `/campaigns/${N.id}`), 200, 'read the campaign');
+  ok(
+    before.paused === true && before.stats.emailsSent === 0 && before.stats.scheduled === 0 && before.stats.enrolled === 1,
+    'it is paused with its lead, nothing sent and nothing scheduled: the panel reads "Not started"',
+  );
+  const pick = (list) => list.find((x) => x.id === N.id);
+  const opts = must(await api('GET', `/campaigns/options?search=${encodeURIComponent(`NotStarted ${run}`)}`), 200, 'the campaign picker');
+  ok(pick(opts)?.paused === true && pick(opts)?.notStarted === true, 'the picker says it has not started');
+
+  await expectRebuild('Start (paused: false)', () => api('PATCH', `/campaigns/${N.id}`, { body: { paused: false } }), 'campaign_resumed');
+  await waitIdle();
+  ok((await slotsOf(N.id, addr('ns1'))) === 1, 'Start queues the lead that was waiting');
+  must(await add(N.id, [{ email: addr('ns2'), name: 'After' }]), 200, 'add a lead after Start');
+  await waitIdle();
+  ok((await slotsOf(N.id, addr('ns2'))) === 1, 'a lead added after Start is queued straight away');
+
+  // Paused after it has sent: Paused, not "Not started".
+  await logSend(N.id, addr('ns1'), 0);
+  must(await api('PATCH', `/campaigns/${N.id}`, { body: { paused: true } }), 200, 'pause it');
+  await waitIdle();
+  const paused = must(await api('GET', `/campaigns/options?search=${encodeURIComponent(`NotStarted ${run}`)}`), 200, 'the picker again');
+  ok(pick(paused)?.paused === true && pick(paused)?.notStarted === false, 'paused after an email went out, it is Paused, not "Not started"');
+  ok((await slotsOf(N.id, addr('ns2'))) === 0, '…and its queue is cleared');
+}
+
 async function duplicate() {
   console.log('\nDuplicate');
   const D = await newCampaign('Dup', {
@@ -779,7 +861,8 @@ async function duplicate() {
     ]);
   ok(settings(c) === settings(D), 'it has the same settings');
   ok(JSON.stringify(c.mailboxIds) === JSON.stringify([box.id, badBox.id]), '…and the same mailboxes, in order');
-  ok(c.priority === 0 && c.paused === false && c.stats?.enrolled === 0 && c.publicId !== D.publicId, 'but priority 0, not paused, no leads and its own public id');
+  // Owner, 2026-12-11: a copy is not started (paused, nothing sent), so leads added to it wait for Start.
+  ok(c.priority === 0 && c.paused === true && c.stats?.emailsSent === 0 && c.stats?.enrolled === 0 && c.publicId !== D.publicId, 'but priority 0, not started (paused, nothing sent), no leads and its own public id');
   const copySteps = must(await api('GET', `/campaigns/${c.id}/steps`), 200, 'steps of the copy');
   const origSteps = must(await api('GET', `/campaigns/${D.id}/steps`), 200, 'steps of the original');
   const shape = (x) => JSON.stringify([x.position, x.subject, x.body, x.isHtml, x.previewText, x.waitDays, x.sequenceType, x.fallbackSubject, x.fallbackBody]);
@@ -1003,9 +1086,9 @@ async function rebuildTriggers() {
 async function cleanup() {
   try {
     if (!owner) return;
-    if (verifyStub) {
-      await api('POST', '/settings/email-verification', { body: verificationBody(savedVerification) });
-      verifyStub.close();
+    if (mailtester) {
+      await verificationOff();
+      await mailtester.close();
     }
     if (savedStrategy) {
       const now = (await api('GET', '/settings/scheduling-strategy')).json.schedulingStrategy;

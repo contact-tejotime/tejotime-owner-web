@@ -1,13 +1,10 @@
-import express, { type NextFunction, type Request, type Response } from 'express';
-import net from 'node:net';
+import express, { type Request } from 'express';
 import { asyncHandler } from '../../http/async-handler';
 import { limiters } from '../../middleware/rate-limit';
 import { htmlPage, mailcrmPublicRouter } from './public.routes';
 import { recordClick, recordOpen, unsubscribe, type UnsubscribeOutcome } from './tracking-events';
 import { PIXEL_GIF } from './tracking';
 import { mailcrmClientIp } from './client-ip';
-import { ingestBeaconEvent } from './beacon';
-import { isTrackingHostname } from './tracking-domains';
 
 /**
  * The links inside sent emails (docs/mailcrm.md §Tracking), public and unauthenticated:
@@ -15,7 +12,6 @@ import { isTrackingHostname } from './tracking-domains';
  *   GET  /c/:token  a tracked link — 302 to the original URL; 404 for an unknown token
  *   GET  /u/:token  the unsubscribe page
  *   POST /u/:token  RFC 8058 one-click unsubscribe (the List-Unsubscribe-Post header), which Quickly lacked
- * They answer on any Host, so a mailbox's own tracking domain (a CNAME to this API) works too.
  */
 
 // One spelling per address (IPv4 seen over IPv6 included), so the owner's known IPs match.
@@ -28,7 +24,12 @@ mailcrmPublicRouter.get(
   asyncHandler(async (req, res) => {
     // A tracking failure must never show a broken image in the lead's mail app.
     await recordOpen(String(req.params.token), ip(req), agent(req)).catch(() => false);
-    res.set('Cache-Control', 'no-store, no-cache, must-revalidate').type('image/gif').send(PIXEL_GIF);
+    // helmet()'s same-origin policy would make the browser refuse the image in a webmail page that
+    // loads it straight from here (another site), after the open was already counted.
+    res
+      .set({ 'Cache-Control': 'no-store, no-cache, must-revalidate', 'Cross-Origin-Resource-Policy': 'cross-origin' })
+      .type('image/gif')
+      .send(PIXEL_GIF);
   }),
 );
 
@@ -80,52 +81,4 @@ mailcrmPublicRouter.post(
     const outcome = await handleUnsubscribe(String(req.params.token));
     res.status(outcome === 'invalid' ? 404 : 200).type('text/plain').send(outcome === 'invalid' ? 'Not found' : 'Unsubscribed');
   }),
-);
-
-/** Fetched through a custom tracking domain to prove its CNAME reaches this API. */
-mailcrmPublicRouter.get('/tracking-probe', limiters.mailcrmPublic, (_req, res) => {
-  res.json({ ok: true });
-});
-
-/**
- * TLS allow-list for a reverse proxy issuing certificates on demand (Quickly's /api/caddy/ask): 200
- * for a hostname saved as a mailbox's tracking domain, or one the panel is verifying (24 h); never
- * for an IP or a dotless name. Caddy: `on_demand_tls { ask http://127.0.0.1:<port>/api/v1/public/mailcrm/tls-ask }`.
- */
-mailcrmPublicRouter.get(
-  '/tls-ask',
-  limiters.mailcrmPublic,
-  asyncHandler(async (req, res) => {
-    const domain = String(req.query.domain ?? '').trim().toLowerCase().replace(/\.+$/, '');
-    if (!domain.includes('.') || net.isIP(domain) || domain.includes(':')) {
-      res.status(403).type('text/plain').send('domain not allowed');
-      return;
-    }
-    if (await isTrackingHostname(domain)) res.status(200).end();
-    else res.status(403).type('text/plain').send('domain not allowed');
-  }),
-);
-
-/**
- * A Beacon relay's events (beacon.ts): an open, a click or an unsubscribe, signed with the mailbox's
- * secret over the exact bytes sent. app.ts leaves this path's body unparsed so those bytes arrive
- * here whatever the content type, and a body that is not JSON is the relay's mistake (400), not ours.
- */
-mailcrmPublicRouter.post(
-  '/api/beacon/ingest',
-  limiters.mailcrmBeaconIngest,
-  express.raw({ type: () => true, limit: '64kb' }),
-  asyncHandler(async (req, res) => {
-    const raw = Buffer.isBuffer(req.body) ? req.body : null;
-    const answer = await ingestBeaconEvent(raw, String(req.get('x-beacon-signature') ?? ''));
-    res.status(answer.status).json(answer.body);
-  }),
-  // A body over 64 KB, or one that could not be read, is answered here: the app's error handler
-  // would call it a 500.
-  (err: unknown, _req: Request, res: Response, next: NextFunction) => {
-    const status = (err as { status?: unknown }).status;
-    if (typeof status === 'number' && status >= 400 && status < 500) {
-      res.status(status).json({ ok: false, error: status === 413 ? 'body too large' : 'unreadable body' });
-    } else next(err);
-  },
 );

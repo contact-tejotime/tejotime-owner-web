@@ -17,41 +17,18 @@ export function publicUrl(path: string): string {
 }
 
 /**
- * Where a mailbox's tracking pixel, click redirects and unsubscribe page live (Quickly's
- * get_inbox_tracking_base), first match wins:
- *  - a connected Beacon relay: its own origin, which serves `/o/`, `/c/` and `/u/` at its root;
- *  - the mailbox's tracking domain: a CNAME to this API's host, served over https;
- *  - the API's public address.
- * `/o/…`, `/c/…` and `/u/…` are appended to this.
+ * Where every email's tracking pixel, click redirects and unsubscribe page live: this API's public
+ * address. `/o/…`, `/c/…` and `/u/…` are appended to it. Quickly also offered a Beacon relay and a
+ * per-mailbox tracking hostname (a CNAME); the owner removed both on 2026-12-11, since the emails
+ * come from tejotime.com and the API is already public on HTTPS under it (docs/mailcrm.md §5E.3).
  */
-export function trackingBaseFor(mailbox: {
-  tracking_domain?: string | null;
-  beacon_connected?: boolean | null;
-  beacon_base_url?: string | null;
-}): string {
-  const beacon = (mailbox.beacon_base_url ?? '').trim().replace(/\/+$/, '');
-  if (mailbox.beacon_connected && beacon) return beacon;
-  const domain = (mailbox.tracking_domain ?? '').trim();
-  return domain ? `https://${domain}${PUBLIC_PREFIX}` : `${publicBaseUrl()}${PUBLIC_PREFIX}`;
+export function trackingBase(): string {
+  return `${publicBaseUrl()}${PUBLIC_PREFIX}`;
 }
 
-/**
- * The unsubscribe link of a preview or test email: the placeholder page saying nothing changed.
- * A Beacon relay does not know that placeholder, so behind one the link comes here instead.
- */
-export function previewUnsubscribeUrl(mailbox: Parameters<typeof trackingBaseFor>[0] | null | undefined): string {
-  const m = mailbox ?? {};
-  const base = m.beacon_connected && (m.beacon_base_url ?? '').trim() ? `${publicBaseUrl()}${PUBLIC_PREFIX}` : trackingBaseFor(m);
-  return `${base}/u/preview`;
-}
-
-/** The hostname a tracking domain's CNAME points at: this API's public host, without its port. */
-export function cnameTarget(): string {
-  try {
-    return new URL(publicBaseUrl()).hostname;
-  } catch {
-    return publicBaseUrl();
-  }
+/** The unsubscribe link of a preview or test email: the placeholder page saying nothing changed. */
+export function previewUnsubscribeUrl(): string {
+  return `${trackingBase()}/u/preview`;
 }
 
 /**

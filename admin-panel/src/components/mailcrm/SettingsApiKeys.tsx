@@ -12,9 +12,6 @@ import type { ApiKey, ApiKeyArea, CreatedApiKey } from "./types";
 
 type Access = "none" | "read" | "write";
 
-/** What the "MCP tools" pick gives: every tool (leads read & write, adding campaign leads). */
-const MCP_ACCESS: Record<string, Access> = { leads: "write", campaigns: "write" };
-
 /** The scopes for a grid of per-area choices: Read & write is both scopes. */
 function scopesOf(areas: ApiKeyArea[], access: Record<string, Access>): string[] {
   return areas.flatMap((a) => {
@@ -191,9 +188,6 @@ export default function ApiKeysSection({ initial, areas, apiBaseUrl }: { initial
             </button>
             <button type="button" className="btn-link" onClick={() => fill("write")}>
               {k.allWrite}
-            </button>
-            <button type="button" className="btn-link" onClick={() => setAccess(MCP_ACCESS)}>
-              {k.mcpPreset}
             </button>
             <button type="button" className="btn-link" onClick={() => setAccess({})}>
               {k.clear}

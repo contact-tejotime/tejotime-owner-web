@@ -11,8 +11,8 @@ import { sendFromMailbox } from './transport';
 /**
  * Notifications (docs/mailcrm.md §Notifications; Quickly's notifications.py and routers/notifications.py).
  *
- * Every MailCRM event becomes a durable `notification_dispatch` job, so the code that sends, tracks or
- * syncs never waits for it and a restart doesn't lose it. The job writes one in-app notification per
+ * Every MailCRM event except SILENT_EVENTS (`email.sent`) becomes a durable `notification_dispatch`
+ * job, so the code that sends, tracks or syncs never waits for it and a restart doesn't lose it. The job writes one in-app notification per
  * owner (MailCRM is owner-only), and e-mails it to an owner who turned e-mail on and chose the event
  * (none chosen = all), at most N an hour (a send that fails doesn't use one of the N).
  *
@@ -41,6 +41,16 @@ export const NOTIFICATION_CATEGORIES = {
   system: ['daily_limit', 'rate_limit', 'token_expired', 'inbox.send_failing', 'feature.error'],
 } as const satisfies Record<string, readonly MailcrmEvent[]>;
 export type NotificationCategory = keyof typeof NOTIFICATION_CATEGORIES;
+
+/**
+ * Events that never become a notification, in the app or by e-mail (owner, 2026-12-11): a campaign
+ * of 50 emails made 50 "Email sent" notifications, one after another, which buried the ones that
+ * need a look. Schedule and the campaign's Analytics already list every send. Webhooks still get
+ * these events. They stay in NOTIFICATION_CATEGORIES so notifications made before the change keep
+ * their category.
+ */
+export const SILENT_EVENTS: readonly MailcrmEvent[] = ['email.sent'];
+export const notifies = (event: string): boolean => !(SILENT_EVENTS as readonly string[]).includes(event);
 
 type Data = Record<string, unknown>;
 
@@ -258,6 +268,8 @@ async function refundEmailSlot(adminId: string): Promise<void> {
  * and not retried, so a retry can never write the in-app rows twice.
  */
 export async function dispatchNotification(event: string, rawData: Data): Promise<{ inApp: number; emailed: number }> {
+  // Also here, not only where jobs are queued: a job queued before the deploy still runs after it.
+  if (!notifies(event)) return { inApp: 0, emailed: 0 };
   const owners = await many<{ id: string }>(`select id from admins where role = 'owner' and is_active order by created_at, id`);
   if (!owners.length) return { inApp: 0, emailed: 0 };
   const data = await enrich(rawData);
@@ -313,6 +325,7 @@ registerJob('notification_dispatch', async (payload: { event: string; data: Data
 });
 
 onMailcrmEvent(async (event, data) => {
+  if (!notifies(event)) return;
   await enqueueJob('notification_dispatch', { event, data });
 });
 

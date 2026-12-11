@@ -19,7 +19,7 @@ const PAGE_SIZE = 25;
 /** Quickly's limit for drag reordering. */
 const REORDER_MAX = 1000;
 
-type Pending = { kind: "pause" | "resume" | "duplicate" | "delete"; campaign: Campaign } | null;
+type Pending = { kind: "start" | "pause" | "resume" | "duplicate" | "delete"; campaign: Campaign } | null;
 
 /**
  * MailCRM → Campaigns. Under the priority strategy the order is the priority (top = first claim on
@@ -97,9 +97,10 @@ export default function CampaignsList({ initial, strategy }: { initial: Campaign
     const { kind, campaign } = pending;
     setBusy(true);
     try {
-      if (kind === "pause" || kind === "resume") {
+      if (kind === "start" || kind === "pause" || kind === "resume") {
+        // Start and Resume are the same change: unpaused, the campaign's leads are queued.
         await mcFetch(`campaigns/${campaign.id}`, { method: "PATCH", body: { paused: kind === "pause" } });
-        toast.ok(format(kind === "pause" ? c.toasts.paused : c.toasts.resumed, { name: campaign.name }));
+        toast.ok(format({ start: c.toasts.started, pause: c.toasts.paused, resume: c.toasts.resumed }[kind], { name: campaign.name }));
       } else if (kind === "duplicate") {
         const copy = await mcFetch<Campaign>(`campaigns/${campaign.id}/duplicate`, { method: "POST" });
         toast.ok(format(c.toasts.duplicated, { name: copy.name }));
@@ -255,7 +256,7 @@ function CampaignRow({
   showPriority: boolean;
   draggable: boolean;
   position: number;
-  onAsk: (kind: "pause" | "resume" | "duplicate" | "delete") => void;
+  onAsk: (kind: "start" | "pause" | "resume" | "duplicate" | "delete") => void;
 }) {
   const c = t.mailcrm.campaigns;
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: x.id, disabled: !draggable });
@@ -311,9 +312,15 @@ function CampaignRow({
           <Link href={`/mailcrm/campaigns/${x.id}`} className="btn-ghost btn-small">
             {c.actions.view}
           </Link>
-          <button type="button" className="btn-ghost btn-small" onClick={() => onAsk(x.paused ? "resume" : "pause")}>
-            {x.paused ? c.actions.resume : c.actions.pause}
-          </button>
+          {state === "notStarted" ? (
+            <button type="button" className="btn-primary btn-small" onClick={() => onAsk("start")} disabled={x.stats.sequences === 0} title={x.stats.sequences === 0 ? t.mailcrm.campaignDetail.startNeedsStep : undefined}>
+              {c.actions.start}
+            </button>
+          ) : (
+            <button type="button" className="btn-ghost btn-small" onClick={() => onAsk(x.paused ? "resume" : "pause")}>
+              {x.paused ? c.actions.resume : c.actions.pause}
+            </button>
+          )}
           <button type="button" className="btn-ghost btn-small" onClick={() => onAsk("duplicate")}>
             {c.actions.duplicate}
           </button>

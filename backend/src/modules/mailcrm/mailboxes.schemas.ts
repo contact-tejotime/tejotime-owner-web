@@ -19,7 +19,6 @@ export const updateMailboxSchema = z
     maxPerDay: z.number().int().min(1).max(1000).optional(),
     waitMinutes: z.number().int().min(1).max(120).optional(),
     jitterSeconds: z.number().int().min(0).max(600).optional(),
-    trackingDomain: z.string().trim().max(253).nullable().optional(),
     rampUpEnabled: z.boolean().optional(),
     rampUpStart: z.number().int().min(1).max(1000).optional(),
     rampUpStep: z.number().int().min(1).max(100).optional(),

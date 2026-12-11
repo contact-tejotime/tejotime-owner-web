@@ -20,7 +20,7 @@ vi.mock('../../src/db/pool', () => ({
   pool: { on: vi.fn(), query: vi.fn() },
 }));
 
-/** Reading synced mail and the Leads page's helpers (docs/mailcrm.md §Unibox, §Leads), against Quickly's. */
+/** Reading synced mail and the Leads page's helpers (docs/mailcrm.md §5B, §Leads), against Quickly's. */
 
 describe('addresses and Message-IDs', () => {
   it('takes the bare, lower-cased address', () => {

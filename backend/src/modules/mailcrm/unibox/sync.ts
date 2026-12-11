@@ -13,7 +13,7 @@ import { processInbound, type ParsedMail } from './inbound';
 import { normaliseMessageId, referenceIds } from './parse';
 
 /**
- * Reading the mailboxes (docs/mailcrm.md §Unibox sync). Zoho over IMAP: Quickly's _sync_inbox_smtp,
+ * Reading the mailboxes (docs/mailcrm.md §5B.1). Zoho over IMAP: Quickly's _sync_inbox_smtp,
  * with these rules:
  *
  *  - INBOX only, opened read-only (nothing is marked seen on Zoho). A mailbox without IMAP

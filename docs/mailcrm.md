@@ -7,14 +7,14 @@
   `validate-queue`) were built 2026-12-10, backend and panel pages: Campaigns (list, new, and each
   campaign's Analytics, Sequences, Leads, Queue and Settings tabs), Schedule and Settings.
 - Phase 4 (replies) was built 2026-12-10: IMAP sync of the Zoho mailboxes, reply and bounce
-  detection, the Unibox with live updates, the Leads page with recovery, and the lead page.
+  detection, the Inbox with live updates, the Leads page with recovery, and the lead page.
 - Phase 5 (insight) was built 2026-12-11: Analytics (the whole account and each campaign),
   notifications with email delivery and preferences, the Health page, and the retention sweep
   (§5C).
 - Phase 6 (extras) was built 2026-12-11: AI reply classification, email verification, webhooks and
   known IPs, with Settings regrouped into Quickly's five tabs (§5D).
 - Phase 7 (operations) was built 2026-12-11: API keys, the MCP server, tracking domains and Beacon
-  relays, client addresses behind proxies, backups, the n8n node, and the Help menu, tour and
+  relays (both removed later that day, §5E.3), client addresses behind proxies, backups, the n8n node, and the Help menu, tour and
   deliverability tips (§5E). It ended with the parity gate: a smoke test of every campaign and lead
   rule (§11), which found and fixed two bugs (deletes deadlocking with queue rebuilds, and uploads
   over 25 MB answered with a 500).
@@ -23,7 +23,7 @@
   have run on a throwaway database only.
 
 MailCRM is the platform owner's cold-email CRM. It covers campaigns with follow-ups, leads, a shared
-inbox for replies ("Unibox"), open and click tracking, warm-up, and the health of every sending
+inbox for replies (the Inbox, which Quickly calls the Unibox), open and click tracking, warm-up, and the health of every sending
 mailbox. Mail goes out from the owner's **Zoho Mail** mailboxes (for example `support@tejotime.com`).
 
 It re-implements the **functionality** of [Quickly](https://github.com/) (an MIT-licensed
@@ -37,7 +37,7 @@ used only to understand the screens.
 **Who can use it:** the **platform owner** only (`admins.role = 'owner'`), like WACRM. It sits in
 the admin sidebar directly under WACRM.
 
-## 1. Decisions (owner, 2026-12-09/10)
+## 1. Decisions (owner, 2026-12-09/10, and 2026-12-11)
 
 | Topic | Decision |
 |---|---|
@@ -46,7 +46,16 @@ the admin sidebar directly under WACRM.
 | Provider | **Zoho Mail only (2026-12-10):** SMTP to send, IMAP to read replies. Gmail, Outlook / Microsoft 365, OAuth sign-in and Quickly's other provider features were built first and then removed on the owner's decision. |
 | Credentials | **From the env file only.** Each mailbox's address and Zoho app password are in `MAILCRM_MAILBOXES`; the servers are `MAILCRM_SMTP_*` / `MAILCRM_IMAP_*` (§4). No mailbox credential is stored in the database, and the panel can't add a mailbox. |
 | Extras | AI reply classification, webhooks, email verification, in-app notifications and health: all in scope. |
+| AI provider | **From env (2026-12-11):** the reply classifier uses Groq with the backend's existing `AUTOFILL_API_KEY` and `AUTOFILL_MODEL`. Settings had no provider, model or key inputs, only the on switch and Test connection, and since later that day the panel has no AI screen at all (the row below; §5D.1). |
+| Email verification | **Mailtester Ninja, with the key from env (2026-12-11).** The key is `MAILCRM_MAILTESTER_API_KEY`, read like the AI classifier's. Settings had only the on switch and Test connection, and since later that day the panel doesn't show verification at all (the row below). Quickly's custom verification API (its five-step wizard) was removed (§5D.2). |
+| Settings screens | **Five left out (2026-12-11):** Webhooks, MCP, the Dev tab (test mode and the time offset), Backups (with its encryption card) and Known IPs. The owner chose **screens only**: their routes, the API keys' scopes, the n8n operations and the jobs all stay. Test mode is turned off from its banner, and known IPs are still learned and skipped. Preprod had no webhook, backup schedule or time offset to strand (§5D.3, §5D.4, §5E.2, §5E.5, §8). |
+| AI, verification, notification emails | **Off the panel (2026-12-11, later the same day), screens only as above.** Gone: Settings' whole **Features** tab (the AI reply classifier, the notification-email card, email verification), the Notifications page's **Preferences** tab, Health's AI and email-verification checks, and verification on the leads screens (Verify all, "Verify emails after adding", the Verified filter, each lead's result badge). The routes, scopes, n8n operations, jobs and data stay, and all three stay off unless switched on through the API; preprod has all three off and no lead checked. The panel never asks for an address check now, and a feature error's notification opens nothing. The API-key form's Settings area still names AI and email verification, as it names Webhooks and Known IPs: it says what a key can reach, and a key still reaches them (§5C.2, §5C.3, §5D.1, §5D.2, §8). |
+| "Email sent" notifications | **None (2026-12-11):** a sent email makes no notification, in the app or by email, because 50 sends made 50 of them. Webhooks still get `email.sent` (§5C.2). |
 | Leads | **CSV import and manual entry only.** |
+| Start | **A campaign sends only after Start (2026-12-11).** The panel creates a campaign paused, shown as "Not started": leads added then wait, with no queue slot and no email, until Start (`paused: false`) queues them. Once started, an added lead is queued at once. A duplicate is created not started too. The API's own default for a new campaign stays unpaused, as in Quickly, for API-key, MCP and n8n clients (§8). |
+| Tracking links | **The app address only (2026-12-11).** Every email's open pixel, tracked links and unsubscribe link use the API's own public address. Quickly's Beacon relay and DNS setup (a tracking hostname per mailbox) were removed: the emails come from tejotime.com and the API is already public on HTTPS under it (§5E.3). |
+| Mail scanners | **Not counted (2026-12-11).** Two mail services open and click with nobody behind them. Google's scanner loads the pixel as an email reaches Gmail, and Zoho follows the links in every reply that lands in the mailbox (the reply quotes our email). Quickly counted both, so each made an "Email opened" or "Link clicked" that nobody caused. They still get the pixel or the page; the open or click just isn't recorded (§5A.3). |
+| Inbox | **The name (2026-12-11).** The screen Quickly calls the Unibox is the **Inbox**: the tab, its address (`/mailcrm/inbox`; the old `/mailcrm/unibox` redirects, `?thread=` kept), every string, the API-key area's label and the n8n node's resource and operation names. The code, the API paths (`/admin/mailcrm/unibox/*`, `/mailcrm-api/unibox/*`), the API-key scope `unibox`, the n8n values and the live events (`unibox.*`) keep `unibox`, so keys, workflows and MCP clients made before still work. |
 | On/off | **Always on (2026-12-10): no `MAILCRM_ENABLED` switch.** Every API process runs MailCRM's jobs, and the routes always answer. `MAILCRM_TEST_TO` is the safety for local runs. |
 | Env | Only the Zoho configuration and a few switches are env (§10). Later phases' tuning values are code constants with Quickly's defaults, and their settings live in the panel. |
 | Quickly's bugs | Fixed, not copied (§13 lists each one). |
@@ -56,13 +65,13 @@ the admin sidebar directly under WACRM.
 
 | Part | Path |
 |---|---|
-| Migrations | `backend/db/migrations/0053_mailcrm.sql`: every table for every phase, prefixed `mailcrm_`; `0055_mailcrm_import_file.sql` (background CSV files); `0056_mailcrm_unibox_addresses.sql` (indexes for finding a lead's mail); `0057_mailcrm_beacon.sql` (the number a Beacon relay knows a mailbox by) |
+| Migrations | `backend/db/migrations/0053_mailcrm.sql`: every table for every phase, prefixed `mailcrm_`; `0055_mailcrm_import_file.sql` (background CSV files); `0056_mailcrm_unibox_addresses.sql` (indexes for finding a lead's mail); `0057_mailcrm_beacon.sql` (the number a Beacon relay knew a mailbox by; unused since 2026-12-11, §5E.3) |
 | Env | `backend/src/config/env.ts` (`MAILCRM_*`), `backend/src/lib/mailcrm-mailbox-config.ts` (the `MAILCRM_MAILBOXES` schema and the port → TLS rule) |
 | Mail transport | `backend/src/integrations/mail/`: `smtp.ts` (send, connection tests, error mapping), `diagnose.ts`, `mime.ts`, `types.ts` |
-| Module | `backend/src/modules/mailcrm/`: routes, services, the job runner (`jobs.ts`), the clock (`time.ts`), warm-up (`ramp.ts`), the Zoho servers (`config.ts`), credentials from env, transport, env-mailbox sync, lifecycle; `queue/` (planner, audit, validation); `unibox/` (IMAP sync, reply and bounce handling, the mirror, live events); `leads.*` and `interactions.ts` (leads across campaigns); `analytics.*`, `notifications.*` (in-app rows and notification emails), `health.*` and `retention.ts` (Phase 5); `ai/` (the provider registry and the reply classifier), `verification.*`, `webhooks.*`, `known-ips.*`, and `outbound.ts` (the check of an owner-typed URL when it is saved) (Phase 6); `api-keys.*`, `api-mount.ts` and `mcp.ts`; `tracking-domains.ts`, `tracking-setup.routes.ts` and `beacon.ts`; `client-ip.ts`; `backup.*`, `backup-format.ts` and `backup-cron.ts`; `queue/lock.ts` (the queue lock deletes share with rebuilds) and `raw-body.ts` (uploads over their limit are a 413) (Phase 7) |
+| Module | `backend/src/modules/mailcrm/`: routes, services, the job runner (`jobs.ts`), the clock (`time.ts`), warm-up (`ramp.ts`), the Zoho servers (`config.ts`), credentials from env, transport, env-mailbox sync, lifecycle; `queue/` (planner, audit, validation); `unibox/` (IMAP sync, reply and bounce handling, the mirror, live events); `leads.*` and `interactions.ts` (leads across campaigns); `analytics.*`, `notifications.*` (in-app rows and notification emails), `health.*` and `retention.ts` (Phase 5); `ai/` (the provider registry and the reply classifier), `verification.*`, `webhooks.*`, `known-ips.*`, and `outbound.ts` (the check of an owner-typed URL when it is saved) (Phase 6); `api-keys.*`, `api-mount.ts` and `mcp.ts`; `client-ip.ts`; `backup.*`, `backup-format.ts` and `backup-cron.ts`; `queue/lock.ts` (the queue lock deletes share with rebuilds) and `raw-body.ts` (uploads over their limit are a 413) (Phase 7) |
 | Admin API | `/api/v1/admin/mailcrm/*`, mounted in `admin.routes.ts` behind `requireAdminAuth` + `requireOwner`. The admin router loads the module on its first request, so tests that re-import the admin router don't pay for it; `server.ts` loads it at startup. |
 | API-key API | `/api/v1/mailcrm-api/*` (`app.ts`, Phase 7): the same routes for scripts, n8n and MCP clients, with an API key instead of an owner session (§5E.1) |
-| Public routes | `/api/v1/public/mailcrm/*` (`app.ts`): tracking, unsubscribe, the tracking-domain checks (§5A.3) and the Beacon ingest (§5E.3) |
+| Public routes | `/api/v1/public/mailcrm/*` (`app.ts`): the open pixel, tracked links and unsubscribe (§5A.3) |
 | n8n node | `n8n-nodes-mailcrm/` (Phase 7): its own package, with a README for the people who install it (§5E.6) |
 | Startup | `server.ts` calls `startMailcrm()` / `stopMailcrm()` (`lifecycle.ts`): env-mailbox sync, then the job runner, on every boot (there is no switch). |
 | Admin panel | `admin-panel/src/app/(admin)/(protected)/mailcrm/` (pages), `src/components/mailcrm/` (screens), `src/app/api/mailcrm/[...path]/route.ts` (BFF), the `/* MailCRM */` block at the end of `(admin)/globals.css`, strings under `mailcrm.*` in `src/i18n/en.json`, `src/lib/client-ip.ts` (the browser's address, passed on for known IPs) |
@@ -235,7 +244,7 @@ The panel has no Add button.
       queued again; `verification.ts`, §5D.2);
     - `webhook_delivery` (one per webhook per event, 5 tries: 30 s, then 1, 2 and 4 minutes apart;
       `webhooks.ts`, §5D.3).
-  - The Unibox sync is not a job: a 30-second timer starts a run once the interval set in Settings
+  - The Inbox sync is not a job: a 30-second timer starts a run once the interval set in Settings
     has passed (§5B.1).
   - Each kind registers its handler in the module that owns it. A kind without a handler would be
     failed for good, so a unit test checks that every rebuild a route can request has one.
@@ -324,15 +333,35 @@ second.
 
 | Path under `/api/v1/public/mailcrm` | What it does |
 |---|---|
-| `GET /o/:token` | Open pixel: always the GIF, never cached. Counted once per IP per 5 s; known IPs are skipped. |
-| `GET /c/:token` | Click: recorded (same rules), then a 302 to the real link. An unknown token gives 404. |
+| `GET /o/:token` | Open pixel: always the GIF, never cached. Counted once per IP per 5 s; known IPs and Google's scanner are skipped (below). Sent with `Cross-Origin-Resource-Policy: cross-origin` (2026-12-11): the app's `helmet()` default, same-origin, made browsers refuse the image in a webmail page that loads it straight from the API, after the open was counted. |
+| `GET /c/:token` | Click: recorded (same rules, and Zoho's servers are skipped too), then a 302 to the real link. An unknown token gives 404. |
 | `GET /u/:token` | Unsubscribe page. The enrollment becomes "unsubscribed", interest is cleared, its slots go, and `lead.unsubscribed` and `lead.status_changed` fire. Answers "already" on a repeat and 404 for an invalid link. `/u/preview` (previews and test sends) changes nothing. |
 | `POST /u/:token` | One-click unsubscribe from the mail app (RFC 8058) |
-| `GET /tracking-probe` | `{ok: true}`, to check that a tracking domain's CNAME reaches the API |
-| `GET /tls-ask?domain=` | 200 only for a mailbox's tracking domain, or one registered in the last 24 hours (§5E.3), for a proxy issuing certificates on demand |
+Every link points at `MAILCRM_PUBLIC_BASE_URL` (falling back to `APP_BASE_URL`), for every
+mailbox (§5E.3).
 
-Links point at the mailbox's connected Beacon relay when it has one, else at its tracking domain,
-else at `MAILCRM_PUBLIC_BASE_URL` (falling back to `APP_BASE_URL`) (§5E.3).
+**Mail scanners are not counted (owner, 2026-12-11; `mail-scanners.ts`).** The owner's live test
+showed two mail services acting with nobody behind them. Quickly records every request, so each one
+made an "Email opened" or "Link clicked" notification:
+
+| Scanner | What it does | How it is recognised | Skipped for |
+|---|---|---|---|
+| Google's delivery-time scanner | Loads the pixel of an email arriving in Gmail about 18 s after the send, before anyone opens it | Its user agent: a 2015 Edge (`Edge/12.246`) followed by a second `Mozilla/5.0`, which no browser writes | Opens and clicks |
+| Zoho, MailCRM's own mail provider | Follows every link in a message that lands in the mailbox, about 20 s after it lands. A lead's reply quotes our email with its tracked links, so each reply became a "Link clicked" the lead never made. In the test this happened 19 s and 20 s after the two replies that quoted our link; the one reply that didn't quote it had none. | Zoho's networks: every prefix announced on 2026-12-11 by AS2639, AS56201, AS205111, AS214227, AS397849 and AS401636, from RIPEstat (AS400780 announced none). The scanner was 103.89.75.x, outside the sending ranges spf.zoho.in lists, so the whole networks are used. | Clicks only |
+
+- They still get the GIF or the 302, like anyone. Only the recording is skipped: no open or click
+  row, no `opened` / `clicked`, and no `email.opened` / `email.clicked` event, so no notification,
+  webhook or analytics. The API logs each skip at info ("a mail scanner … not counted").
+- **A person's open in Gmail still counts.** It comes later through Google's image proxy
+  (`… via ggpht.com GoogleImageProxy`).
+- **An open from Zoho's network still counts.** Zoho Mail may load a reader's images through its own
+  servers, as Gmail does through Google's. No Zoho open was seen in the test.
+- **What it can cost:** if Gmail shows the reader the copy its scanner already fetched, that open
+  never reaches the API, and the email reads as not opened.
+- **Not recognised:** other companies' link scanners (Microsoft Safe Links, Mimecast, Proofpoint,
+  Barracuda …) and the opens of Apple Mail Privacy Protection. A range Zoho adds later is counted
+  until it is added to `mail-scanners.ts`.
+- Opens and clicks recorded before the change stay as they are.
 
 ### 5A.4 Pre-send hook (`pre-send-hook.ts`, Settings → Pre-send hook)
 
@@ -366,7 +395,12 @@ is a port of Quickly's hook.
   - The secret is sealed. An empty URL turns the hook off.
   - Quickly's `PRE_SEND_HOOK_*` env overrides are dropped (owner, 2026-12-10).
 
-### 5A.5 Test mode (Settings → Dev)
+### 5A.5 Test mode
+
+**Switching it (2026-12-11):** Settings' Dev tab, which held the switch, was removed. Test mode
+is switched on through the API (`POST /settings/test-mode`, also the n8n node's Set Test Mode).
+While it is on, a banner at the top of every MailCRM page says so, and its button turns it off
+after a confirm.
 
 Every send is **simulated**: it is logged and planned exactly like a real one, but nothing is
 delivered. The Message-ID ends in `@test.local` and the thread is `test-thread-…`. Each simulated
@@ -415,7 +449,7 @@ A port of Quickly's `queue_audit.py` and `docs/QUEUE_FAILSAFE.md`.
 
   It reads the queue in a few bulk queries (Quickly read it lead by lead).
 
-## 5B. Replies and the Unibox (Phase 4)
+## 5B. Replies and the Inbox (Phase 4)
 
 ### 5B.1 Reading the mailboxes (`unibox/sync.ts`)
 
@@ -427,11 +461,11 @@ Zoho over IMAP (Quickly's SMTP-inbox sync):
   200 messages a run, **oldest first**, so the next run carries on. (Quickly kept the newest 200 and
   moved its cursor past the rest, losing them.) A changed UIDVALIDITY resets the cursor. Mail from
   the mailbox's own address is skipped: MailCRM mirrors what it sends when it sends it.
-- **When:** every N minutes (Settings → Unibox, 1–60, default 5), picked up without a restart (fix).
+- **When:** every N minutes (Settings → Inbox sync, 1–60, default 5), picked up without a restart (fix).
   "Sync now" starts a run at once. One run per mailbox at a time, four mailboxes at once.
 - **Show older** reads the days before the oldest synced message: 7 by default, up to 60.
 - **Failures** fire `token_expired` (`imap_auth_failed` or `imap_sync_failed`) only when the
-  mailbox's state changes, not every run while it stays broken (fix). The error shows in the Unibox.
+  mailbox's state changes, not every run while it stays broken (fix). The error shows in the Inbox.
 - **Parsing:** `mailparser`, keeping only a real text part (no text made from the HTML, which leaked
   hidden preview text into snippets). The snippet (180 characters) drops quotes, signatures and
   preview text.
@@ -448,14 +482,14 @@ Each new message, in Quickly's order:
    status (fix). A bounce never counts as a reply (fix).
 3. **From a lead** (by address, else the one lead and campaign the thread belongs to): the thread is
    flagged as an unread lead reply, and a reply is recorded once per campaign (active → contacted,
-   planned sends dropped). `lead.replied` fires per campaign with its id (fix), the Unibox updates
+   planned sends dropped). `lead.replied` fires per campaign with its id (fix), the Inbox updates
    live, and the reply hooks run (AI classification comes in Phase 6).
 4. **Otherwise** a message to a lead still marks the thread as a lead thread.
 
-Mail MailCRM sends (campaign steps and Unibox replies) is written to the mirror as it is sent
+Mail MailCRM sends (campaign steps and Inbox replies) is written to the mirror as it is sent
 (`unibox/store.ts`, `local-{sha1}` keys), since the sync never reads the Sent folder.
 
-### 5B.3 The Unibox (`unibox/unibox.service.ts`, `unibox/broker.ts`)
+### 5B.3 The Inbox (`unibox/unibox.service.ts`, `unibox/broker.ts`)
 
 - **The list:** every mailbox's conversations, newest first, 25 at a time. Leads only (the default)
   or all mail, and a lead-status filter with 12 values: the enrollment statuses, "replied", and the
@@ -478,7 +512,7 @@ Mail MailCRM sends (campaign steps and Unibox replies) is written to the mirror 
 - **Bulk actions** take a selection: ids, or "all matching" minus exclusions, resolved with the same
   filters in batches of 1000.
   - Delete removes everything of the lead: enrollments, send log, replies, unsubscribe tokens and
-    notifications (a single delete too: Quickly left notifications and tokens behind). Its Unibox
+    notifications (a single delete too: Quickly left notifications and tokens behind). Its Inbox
     threads stay, without the lead.
   - Set enrollment applies one status to every campaign and rebuilds the queue.
 - **Recover:** a corrected address. The lead gets it (a 409 if another lead has it), its provider and
@@ -489,7 +523,7 @@ Mail MailCRM sends (campaign steps and Unibox replies) is written to the mirror 
 - **Export:** id, email, name, verification, campaigns, enrollments (JSON), earliest enrollment,
   then every custom field. `leads_bounced_invalid.csv` for the bad list, else `leads_export.csv`.
 - **A lead's interactions:** its campaign sends, reply marks, and **every message between it and the
-  mailboxes** found in the mirror (sender, To or Cc), each linked to its Unibox conversation.
+  mailboxes** found in the mirror (sender, To or Cc), each linked to its Inbox conversation.
 
 ## 5C. Analytics, notifications and health (Phase 5)
 
@@ -540,12 +574,28 @@ A **campaign's Analytics tab** has the same range picker and chart, plus:
 
 ### 5C.2 Notifications (`notifications.service.ts`)
 
-- **Delivery:** every MailCRM event (18 of them) becomes a `notification_dispatch` job, so sending,
-  tracking and syncing never wait for it, and a restart doesn't lose it. The job:
+- **Delivery:** every MailCRM event (18 of them) except `email.sent` becomes a
+  `notification_dispatch` job, so sending, tracking and syncing never wait for it, and a restart
+  doesn't lose it. The job:
   - writes one in-app notification for each owner, in one transaction;
   - then emails each owner who turned email on, if the event is one they picked (none picked means
     all of them).
+- **A sent email makes no notification** (owner, 2026-12-11), in the app or by email:
+  - **Why:** a campaign of 50 emails made 50 "Email sent" notifications, one after another, and buried
+    the ones that need a look.
+  - **Where:** `SILENT_EVENTS` in `notifications.service.ts`. It is checked where the job is queued,
+    and again in the job, so a job queued before the change writes nothing.
+  - **Still sent:** webhooks still get `email.sent`.
+  - **Where sends show:** Schedule and the campaign's Analytics list every send.
+  - **Preferences:** the email preferences don't offer the event (they have no screen since later
+    that day; see Emails below).
+  - **Old rows:** "Email sent" notifications made before the change stay in the list, under the Email
+    category, until they are deleted or reach 90 days.
 - **Emails:**
+  - **No screen since 2026-12-11 (owner):** the Notifications page's Preferences tab and Settings'
+    Notifications card went with the Features tab (§1, §8). The emails, their settings and
+    `GET|PUT /notifications/config` are unchanged, and stay off unless switched on through the API
+    (preprod: off). What follows is what the API still does.
   - Each owner sets the address, since admins sign in with a mobile number.
   - At most N an hour (1–100, default 10). A send that fails doesn't use one of the N.
   - They are sent from the mailbox the owner picks, or the first mailbox that can send. Quickly
@@ -557,14 +607,16 @@ A **campaign's Analytics tab** has the same range picker and chart, plus:
   - a status change read keys no sender filled ("from — to —");
   - `lead.verification_changed` read as an AI label;
   - opens and clicks named the lead by its id instead of its address.
-- **Categories:** Email (4 events), Leads (9, including `lead.verification_changed`) and System (5,
-  including `feature.error`). Quickly couldn't pick those last two events in its preferences.
-- **The Notifications page** (All · Unread · Preferences, kept in `?tab=`):
+- **Categories:** Email (4 events, `email.sent` only for rows made before 2026-12-11), Leads (9,
+  including `lead.verification_changed`) and System (5, including `feature.error`). Quickly couldn't pick those last two events in its preferences.
+- **The Notifications page** (All · Unread, kept in `?tab=`; Preferences went on 2026-12-11, and an
+  old `?tab=preferences` opens All):
   - search, the category pills, 50 at a time with "Load more", and a refresh every 30 s while the
     tab is visible;
   - clicking one marks it read and opens its lead, campaign or mailbox (fix: Quickly's link went
-    to a page that doesn't exist); a feature error opens Settings → AI or Settings → Email
-    verification (Phase 6). Each one can be deleted, and "Mark all as read" clears them all;
+    to a page that doesn't exist). A feature error opened Settings → AI or Settings → Email
+    verification (Phase 6); since those went (2026-12-11) it opens nothing, and the notification
+    says what failed. Each one can be deleted, and "Mark all as read" clears them all;
   - `**bold**` and `*italic*` in a message are shown as such (Quickly showed the asterisks). Nothing
     else in a message is read as markup, so a lead's name or a subject line can't inject any;
   - the unread count shows on the Notifications tab and in the sidebar badge, and updates as soon
@@ -576,19 +628,18 @@ A **campaign's Analytics tab** has the same range picker and chart, plus:
 - **The API:** `GET /health` returns raw facts, cached for 15 seconds (`?refresh=true` skips the
   cache). The panel turns them into check cards, as Quickly does, so a wording change never needs
   an API deploy.
-- **The checks:** 9, where Quickly had 11. Google OAuth and Microsoft OAuth are gone with the Zoho
-  decision (§1).
+- **The checks:** 5, where Quickly had 11. Google OAuth and Microsoft OAuth are gone with the Zoho
+  decision (§1); custom tracking domains and Beacon relays went with those features (§5E.3), and
+  AI features and email address checks with their screens (2026-12-11, §1). `GET /health` still
+  reports the AI features and verification (`aiFeatures`, `emailVerification`); the panel doesn't
+  show them.
 
   | Check | Warning or error when |
   |---|---|
   | Sending (SMTP) | No mailbox; a mailbox failing to send, or with a last send error (error); one whose health is unknown or whose last test failed (warning). A mailbox never tested shows "Not checked yet", not "failed" (fix). |
   | Mailbox status | A mailbox paused, or no longer in `MAILCRM_MAILBOXES` |
-  | Tracking domains | Shown once a mailbox has one: a domain whose probe fails (error) |
-  | Beacon | Shown once a mailbox is connected (Phase 7): a relay that doesn't answer (error), or one missing links. Each check asks every relay once and sends a relay that is short of links all of them again; the card says so (§5E.3) |
-  | Unibox and replies | IMAP not set up; a mailbox's last sync failed (error); a first sync still running |
-  | AI features | A feature on without a key or not yet tested; one with a recent error (error) (Phase 6) |
-  | Email address checks | Verification on but not yet tested; a recent error (error) (Phase 6) |
-  | Active settings | Test mode on, or `MAILCRM_TEST_TO` diverting every send |
+  | Inbox and replies | IMAP not set up; a mailbox's last sync failed (error); a first sync still running |
+  | Active settings | Test mode on (no link since 2026-12-11: the banner turns it off), or `MAILCRM_TEST_TO` diverting every send |
   | Scheduling engine | The fallback planner in use, or unresolved queue incidents |
 
 - **On the page:**
@@ -614,28 +665,37 @@ Quickly's bounded sweep, nightly at 03:15 on the owner clock:
   unsubscribed, out of office, wrong person or auto-reply. This is Quickly's "Reply Interest
   Classifier". It runs as a job once the reply is stored, so the sync never waits for the
   provider.
-- **Providers:** Quickly's 19, in its order:
-  - OpenAI, Anthropic, Google (Gemini), Mistral, Groq, Cohere, Together AI, DeepSeek, OpenRouter,
-    Perplexity, xAI (Grok), Azure OpenAI, AWS Bedrock;
-  - then Cerebras, Fireworks AI, Hugging Face, Ollama (Cloud), SambaNova and Vertex AI.
-
-  How they are reached:
-  - Each is called over HTTPS at its own API host, with no SDK. The owner never types a provider's
-    address, except Azure's endpoint, which must be an Azure OpenAI host.
-  - The models are listed from the provider: up to 50 at a time, narrowed by typing, and any name
-    can be typed. Perplexity, Azure and Vertex AI don't list theirs, so the model is typed.
-  - AWS Bedrock takes a Bedrock API key and a region. Vertex AI takes an API key. Azure takes its
-    endpoint, with the deployment name as the model.
-- **Settings → Features → AI:**
-  - The feature can only be switched on with settings that passed **Test connection**, which sends
-    one short prompt ("Say 'Hello'"). The test may come before or after saving. Other settings
-    need a new test; switching off never does.
-  - The on switch saves at once; other changes wait for Save, with a notice while they are unsaved.
-  - The key is stored sealed and shown masked (`sk***yz`). A blank key keeps the saved one.
-  - **Fix:** a saved key is only ever sent to the provider it was saved for. Picking another
-    provider asks for its key, and saving drops the old one. Quickly sent the saved key to
-    whichever provider was picked, and put a typed key in the model list's URL (here it is a
-    POST).
+- **The provider, model and key come from the backend env (owner, 2026-12-11):**
+  - Groq, with `AUTOFILL_API_KEY` and `AUTOFILL_MODEL` (default `openai/gpt-oss-120b`): the key the
+    platform already holds for the admin store autofill
+    ([store-autofill-from-link.md](./store-autofill-from-link.md)).
+  - Settings has no provider, model or key inputs any more. Changing them means editing the env and
+    restarting the backend.
+  - `AUTOFILL_ENABLED` is the store autofill's switch and doesn't gate the classifier. The classifier's
+    own switch is its setting (`POST /settings/ai/:id`), and switching it on doesn't turn the autofill
+    on.
+  - With the key blank, the classifier can't be switched on, and one already on does nothing.
+  - **Why:** the owner didn't want a second key typed into the panel when the backend already has one.
+  - **Before:** Quickly's provider picker (19 providers), model list and a sealed key per feature,
+    built in Phase 6. Those settings are no longer read; the feature's next save drops them from its
+    row. The provider registry (`ai/providers.ts`, all 19 request shapes) stays, so moving to another
+    provider later is an env change plus a line in `AI_ENV` (`classifier.ts`).
+- **No screen since 2026-12-11 (owner):** the AI card went with Settings' Features tab, and Health's
+  AI check with it (§1). What stays:
+  - the routes (§7: `GET /settings/ai`, `POST /settings/ai/:id`, `POST /settings/ai/:id/verify`),
+    their place in the API keys' `settings` area and the n8n node's AI operations;
+  - the classifier itself, which runs only while switched on. Preprod has it off. Switching on and
+    the test still work as below, through the API.
+- **Settings → Features → AI (removed)** was:
+  - A card per feature: the on switch, then Provider (Groq), Model (`AUTOFILL_MODEL`'s value) and API
+    key ("Set" or "Not set"), read-only, each naming its env variable. The key itself never reaches
+    the panel, masked or not; the API says only `apiKeySet`.
+  - **Switching on** runs **Test connection** first (one short prompt, "Say 'Hello'") unless the env's
+    current settings already passed one, and refuses with the provider's error (400) when it fails.
+    Switching off never calls the provider. (The API still does this.)
+  - **Test connection** can also be run by itself. What passed is remembered as a keyed fingerprint
+    of the env settings, so a changed `AUTOFILL_MODEL` or key reads as "not tested" until the next
+    test.
 - **The call:**
   - The system prompt is Quickly's, word for word.
   - The user message follows Quickly's layout:
@@ -670,43 +730,59 @@ Quickly's bounded sweep, nightly at 03:15 on the owner clock:
   - **valid, catch-all or unknown:** sent as usual;
   - **invalid or risky:** never sent, and its planned emails are dropped;
   - **pending:** waiting for its check, so not sent yet.
-- **Providers:**
-  - **Mailtester Ninja,** with the owner's key:
-    - 15 s per request and 3 tries; a 429 waits 3, then 6, then 9 s.
-    - Quickly's mapping: Catch-All is catch-all; ok, Accepted or Limited is valid; Low Quality or
-      Low Deliverability is risky; anything else is invalid.
-    - **Fix:** an answer without a verdict, or one about the key or credits, is "unknown". Quickly
-      marked those leads invalid, so one bad key blocked a whole list.
-  - **My own API (custom):**
-    - A URL with `{email}`, called with GET or POST.
-    - One field of the JSON answer, as a dot path such as `data.status`.
-    - The values that mean good and bad, compared ignoring case. Any other value is unknown.
-    - The address is URL-encoded, redirects aren't followed, and every address the request
-      connects to is checked.
-    - The URL can carry the API's key, so it is stored sealed.
-- **Settings → Features → Email verification:**
-  - Like AI, it can only be switched on with settings that passed a test.
-  - A test counts only when some address got a real verdict (fix: Quickly's custom test passed
-    whatever came back).
-  - The custom API is set up in five steps:
-    1. the URL with `{email}`, and GET or POST;
-    2. one request, to preview the raw answer;
-    3. the field that holds the result;
-    4. the good and bad values;
-    5. a test: two mailboxes, two leads and two made-up addresses, plus up to 10 of the owner's
-       own (the API takes 20). Each row shows the address, where it came from, the decision, the
-       field's value and the raw answer.
-  - The test doesn't save (Quickly's did). Save stores the settings, and settings that passed may
-    be switched on.
-- **When leads are checked:**
-  - **Campaign → Leads → Verify all** checks the leads never checked. When there are none, the
-    panel offers to check them all again. A re-check writes only a changed result, and fires
-    `lead.verification_changed` for each change (Quickly fires it only on a re-check too).
-  - **"Verify emails after adding"**, on a manual add or an import.
-  - **Recovering a lead** with a new address (§5B.4): the new address waits as pending until it is
-    checked.
-  - While verification is off, Verify all answers 409 `VERIFICATION_OFF`. A lead that arrives as
-    pending goes back to unverified (fix: nothing would ever check it, and pending is never sent).
+- **Provider: Mailtester Ninja only, with the key from env (owner, 2026-12-11):**
+  - The key is `MAILCRM_MAILTESTER_API_KEY` (§10), read on every use, like the AI classifier's Groq
+    key. It is never stored, shown or logged. `MAILCRM_MAILTESTER_URL` points verification at a
+    stand-in, in tests only.
+  - 15 s per request and 3 tries; a 429 waits 3, then 6, then 9 s.
+  - Quickly's mapping: Catch-All is catch-all; ok, Accepted or Limited is valid; Low Quality or
+    Low Deliverability is risky; anything else is invalid.
+  - **Fix:** an answer without a verdict, or one about the key or credits, is "unknown". Quickly
+    marked those leads invalid, so one bad key blocked a whole list.
+  - **Removed (2026-12-11):** Quickly's custom API ("My own API"), with
+    `/settings/email-verification/test-custom`. It took a URL with `{email}`, a dot path to the
+    result and the good and bad values, set up in a five-step wizard with a test of up to 20
+    addresses. A settings row saved before keeps its provider, its key and the custom URL (both
+    sealed) until the next save, which drops them. Nothing reads them.
+- **No screen since 2026-12-11 (owner):** the panel no longer shows email verification anywhere (§1):
+  - gone: the Settings card (with the Features tab), Health's check, and on the leads screens Verify
+    all, "Verify emails after adding", the Verified filter pills and the result badge on each lead
+    (a campaign's Leads tab, the Leads list and a lead's page);
+  - the panel never asks for a check: an add or import sends no `verifyEmails`, and a recovery sends
+    `verifyEmail: false` (the API's own default for a recovery is a check);
+  - what stays: the routes (§7), their place in the API keys' `settings` and `campaigns` areas, the n8n
+    node's verification operations, the job and the result on each lead. A lead marked invalid still
+    counts as bad (Leads → Bounced & invalid), for instance from a CSV's
+    `email_verification_status` column. Preprod has verification off and no lead checked.
+- **Settings → Features → Email verification (removed)** was:
+  - **What it shows:**
+    - the on switch and the service (Mailtester Ninja);
+    - the key's state: "Set from `MAILCRM_MAILTESTER_API_KEY`", or a warning that it isn't set;
+    - Test connection and the last error.
+
+    It has no key or URL input.
+  - **Switching on** runs the connection test first, on one known address, unless this key already
+    passed one. The pass is kept as a fingerprint of the key (`testedFp`), never the key itself. A
+    test passes only when the answer has a verdict.
+  - **No key:** switching on and Test answer 400 and name the variable.
+  - **A key removed after switching on:** verification counts as off. Nothing is checked, and
+    Health warns.
+  - **A new key** shows as untested until Test connection passes. It doesn't switch verification
+    off.
+  - **A campaign's Verify** showed only when verification was on and the key set.
+- **When leads are checked** (through the API since 2026-12-11; the panel's buttons are named as they
+  were):
+  - **Campaign → Leads → Verify all** (`POST /campaigns/:id/leads/verify`) checks the leads never
+    checked. When there are none, the panel offered to check them all again (`?reverify=true`). A
+    re-check writes only a changed result, and fires `lead.verification_changed` for each change
+    (Quickly fires it only on a re-check too).
+  - **"Verify emails after adding"** (`verifyEmails=true`), on a manual add or an import.
+  - **Recovering a lead** with a new address (§5B.4), unless the request says `verifyEmail: false`
+    (the panel does): the new address waits as pending until it is checked.
+  - While verification is off, or on without a key, Verify all answers 409 `VERIFICATION_OFF`. Its
+    message says which of the two it is, and names the route that switches it on, since it has no
+    screen (2026-12-11). A lead that arrives as pending goes back to unverified
+    (fix: nothing would ever check it, and pending is never sent).
 - **The run:**
   - One lead at a time, in jobs of about 20 seconds each. The job runner does one job at a time,
     so a long list can't hold up webhooks or queue rebuilds.
@@ -739,7 +815,13 @@ Quickly's bounded sweep, nightly at 03:15 on the owner clock:
   - Checked when saved: a name that doesn't resolve yet is accepted, as in Quickly. Checked again
     on every request.
   - An address on the API's own machine is allowed only in development mode.
-- **Settings → Integrating → Webhooks:**
+- **No screen since 2026-12-11 (owner):** Settings no longer shows webhooks. What stays:
+  - the routes (§7), their place in the API keys' `settings` area and the n8n node's Webhook
+    resource;
+  - deliveries to any webhook made before. Preprod had none.
+
+  The bullet below is what the screen did.
+- **Settings → Integrating → Webhooks (removed):**
   - **Add:** URL, secret, description, and every event or a picked set. The events are grouped as
     in the notification preferences, with a select-all per group. An empty pick is refused.
   - **Each webhook** shows an on/off dot and its events, with these actions:
@@ -759,7 +841,10 @@ Quickly's bounded sweep, nightly at 03:15 on the owner clock:
 - **Which address:** the API only sees the panel's server, so the panel passes the browser's
   address in `X-MailCRM-Client-IP` (§3). It only decides which entry is "you" and what the
   heartbeat registers, which the owner could add by hand anyway.
-- **Settings → General → Known IPs** opens the list:
+- **No screen since 2026-12-11 (owner):** the list is no longer on Settings. The heartbeat (in
+  `McTabs.tsx`) and the skip both stay, so the owner's own opens and clicks are still left out. The
+  list can still be read and edited through the API (§7) and the n8n node.
+- **Settings → General → Known IPs (removed)** opened the list:
   - add a permanent address (IPv4 or IPv6), checked in the browser and again on the server, and
     written one way so it matches its opens;
   - "(you)" marks the current one, and automatic entries show when they expire;
@@ -814,6 +899,10 @@ owner session.
   minute). Revoke is soft: the row stays, marked revoked.
 - **Settings → Integrating → API keys:** create, with a name, an expiry, and None / Read /
   Read & write per area (or a preset). The key is shown once with Copy. The list has Revoke.
+  - Since 2026-12-11 Integrating holds only API keys and the pre-send hook.
+  - The "MCP tools" preset is gone with the MCP section; ticking `leads` and `campaigns` gives the
+    same.
+  - The example address comes from `/settings/server-info` (`<baseUrl>/api/v1/mailcrm-api`).
 - `GET /me` describes the key making the request: id, name, prefix, scopes, created, expires,
   last used, revoked and expired. The n8n credential test uses it.
 
@@ -841,62 +930,46 @@ Quickly's MCP server for leads, for AI tools such as Cursor or Claude.
   | `add_campaign_leads` | `campaigns:write` | `campaign_id`, `leads` (1–10,000 of `{email, name?, custom_data?}`), `skip_duplicates`, `verify_emails` |
 
   A failing tool, or one the key's scopes don't allow, answers with `isError: true`.
-- **Settings → Integrating → MCP:** the endpoint, the tools, and a Cursor configuration to copy.
-  It comes either direct (the URL with an `X-API-Key` header) or through `mcp-remote`.
+- **No screen since 2026-12-11 (owner):** Settings no longer shows the MCP setup. The endpoint
+  works as before with an API key, and `GET /settings/mcp-setup` still returns the endpoint, the
+  tools and the client configurations.
+- **Settings → Integrating → MCP (removed)** showed the endpoint, the tools, and a Cursor
+  configuration to copy. It came either direct (the URL with an `X-API-Key` header) or through
+  `mcp-remote`.
 
-### 5E.3 Tracking domains and Beacon (`tracking-domains.ts`, `beacon.ts`, `tracking-setup.routes.ts`)
+### 5E.3 Where tracking links point (`config.ts`)
 
-A mailbox's tracking links can use the app's own address, the owner's own hostname, or a Beacon
-relay. **Mailboxes → Edit → Tracking** offers three choices:
-- **App address** (the default): links on `MAILCRM_PUBLIC_BASE_URL`.
-- **DNS setup** (the owner's own hostname, such as `track.brand.com`):
-  - **The hostname:** a CNAME to the API's public host (the setting shows the target). It needs a
-    dot, can't be an IP address or carry a port, and is at most 253 characters.
-  - **Verify:**
-    1. Registering puts the name on a 24-hour pending list, so that `tls-ask` (§5A.3) lets the
-       proxy in front of the API issue its certificate.
-    2. The panel tries `https://<host>/api/v1/public/mailcrm/tracking-probe` five times, 8 seconds
-       apart.
-    3. Only a hostname that passed can be saved. It then becomes the mailbox's tracking domain.
-  - **Turning it off:** `MAILCRM_TRACKING_CNAME_UI=false` hides this choice where the host can't
-    serve HTTPS for other hostnames. A domain saved earlier is then shown as a legacy setting.
-  - **The host guard:** on a saved tracking hostname, only the tracking links (`/o`, `/c`, `/u`)
-    and the probe answer. Any other path there gets `200 {"ts":null,"ref":0}` and nothing else.
-    The guard never applies to the API's own names, `localhost` or IP addresses.
-- **Beacon:**
-  - **What it is:** a small relay the owner runs on the hostname they want in links. It serves the
-    pixel, the redirects and the unsubscribe page itself, and posts each event back, signed.
-  - **The protocol:** Quickly's open-source Beacon, so that relay works unchanged. One relay can
-    serve every mailbox. The relay numbers its mailboxes, so each mailbox has a `beacon_inbox_id`
-    (0057).
-  - **Connect** (the relay's setup URL, with its `?token=`):
-    1. A fresh webhook secret is made, then sent to the relay's connect call with the API's
-       address and the mailbox's number.
-    2. The relay's probe must answer `{ok: true}`.
-    3. The setup token and the secret are stored sealed (fix: Quickly kept both in plain text). The
-       mailbox's tracking domain is cleared, and every earlier link is sent to the relay in the
-       background.
+Every email's open pixel, tracked links and unsubscribe link (and its `List-Unsubscribe` header)
+use the API's own public address: `MAILCRM_PUBLIC_BASE_URL`, else `APP_BASE_URL`, plus
+`/api/v1/public/mailcrm` (`trackingBase()`). **Settings → Mailbox → Edit → Tracking** only shows
+that address; there is nothing to choose.
 
-    A failure is a 502 that says which step failed.
-  - **Reuse:** "Use another mailbox's tracker" connects to that mailbox's relay with a fresh secret.
-  - **While connected:** the other choices are blocked until Disconnect, and the tracking domain
-    can't be saved.
-  - **Before each send:** the pixel, every tracked link (with its address) and the unsubscribe
-    link are registered with the relay, 250 at a time. If the relay refuses, the email waits: its
-    log row is deleted and the slot kept. `feature.error` fires, at most once an hour per mailbox.
-  - **Events in:** `POST /api/v1/public/mailcrm/api/beacon/ingest`, read as raw bytes (64 KB at
-    most) and signed `X-Beacon-Signature: sha256=<HMAC-SHA256 of the body>`. The answers:
-    - 401 for a bad signature or an unknown mailbox;
-    - 400 for a body that isn't JSON, and 422 for a malformed event;
-    - 413 for one too large;
-    - 200 `{ok: true}` when recorded.
-
-    An event counts only for a link of the mailbox whose secret signed it; any other is answered
-    `skipped` (fix: Quickly accepted any token from any connected relay). Opens, clicks and
-    unsubscribes then go through the same code as the app's own links (§5A.3).
-  - **Disconnect** tells the relay to forget the mailbox, and always clears the settings here,
-    even if the relay can't be reached. Deleting a mailbox disconnects it first.
-  - **Health** asks each relay for the links it holds (§5C.3).
+- **Removed (owner, 2026-12-11):** Quickly's two other choices.
+  - **Beacon relay:** a small server the owner would run on a hostname of their own, answering the
+    pixel and links itself and posting each event back, signed.
+  - **DNS setup:** a hostname of their own (`track.brand.com`) with a CNAME to the API, which then
+    needed a certificate for that name from a proxy that asks `tls-ask` first.
+  - **Why:** both exist so that a shared app's address doesn't carry its customers' links. Here the
+    emails come from `support@tejotime.com` and the links from `api.tejotime.com`, the same domain,
+    already public on HTTPS. A separate hostname would add a server or a certificate setup and gain
+    little: domain blocklists judge `tejotime.com` as a whole.
+- **What went with them:**
+  - the setup routes: `/mailboxes/:id/beacon/*`, `/settings/register-tracking-domain-pending` and
+    `/settings/verify-tracking-domain`;
+  - the public routes: `tls-ask`, `tracking-probe` and the Beacon intake (`/api/beacon/ingest`), all
+    404 now;
+  - the guard that answered only tracking links on a tracking hostname;
+  - the links registered with a relay before each send;
+  - Health's two cards;
+  - `trackingDomain` on a mailbox edit (now a 400) and on the mailbox answer, `MAILCRM_TRACKING_CNAME_UI`,
+    and the n8n node's Verify Tracking Domain.
+- **What stays:** the columns (`mailcrm_mailbox.tracking_domain`, `beacon_*`, and 0057's
+  `beacon_inbox_id`) and the table `mailcrm_tracking_domain_pending`.
+  - Preprod already has them, so no migration drops them.
+  - Nothing reads them: a mailbox set up before the removal simply uses the app address. The
+    tracking smoke proves this with both columns filled in.
+- **On a local API** the address is `http://localhost:8080`, which no mail app can reach, so
+  opens and clicks are only counted once the API is public (§14).
 
 ### 5E.4 Addresses behind proxies (`client-ip.ts`)
 
@@ -934,7 +1007,16 @@ Quickly's Settings → Backup & restore, for MailCRM's own data.
       key from PBKDF2-SHA256 with 390,000 iterations and a 16-byte salt. Everything before the
       salt is bound in as additional data.
     - An unencrypted preview is kept for the restore summary, with the mailbox addresses masked.
-- **Settings → Setup → Backups:**
+- **No screen since 2026-12-11 (owner).** Settings no longer shows Backups or its encryption card.
+  The routes (§7) and `backup-cron.ts` stay.
+  - **Backups:** an API key with the `backup` scopes can still change the settings, run a backup,
+    and list, download and delete copies. A schedule set before keeps running. Preprod had none:
+    no `backup` setting.
+  - **Restore** now has no screen at all. Its three steps answer only to the panel's own admin
+    token, never an API key.
+
+  The bullets below are what the screen did.
+- **Settings → Setup → Backups (removed):**
   - **Schedule:** a 5-field cron (default `0 3 * * *`) on `DEFAULT_TIMEZONE`.
   - **Keep copies:** the newest 10 are kept in the private bucket (`S3_*`) under
     `mailcrm/backups/`. They can be listed, downloaded and deleted. There is no copy on local
@@ -965,11 +1047,13 @@ Quickly's Settings → Backup & restore, for MailCRM's own data.
 
 A community node for n8n, on the API-key mount. Its README is written for the people who install
 it.
-- 15 resources and 127 operations. The parity table maps 105 of Quickly's 111 operations, leaves
-  out 6 with a reason, and adds 23 of its own. It can be used as an AI-agent tool.
+- 15 resources and 123 operations. The parity table maps 101 of Quickly's 111 operations, leaves
+  out 10 with a reason, and adds 23 of its own. Two of the 10 were dropped on 2026-12-11: Verify
+  Tracking Domain (§5E.3) and Test Custom Verification (§5D.2). It can be used as an AI-agent tool.
 - **The credential:** the API's address (`/api/v1/mailcrm-api` is added) and an API key, sent as
   `X-API-Key`. Its test is `GET /me`.
-- It has no backup, Beacon or API-key operations: those stay in the panel.
+- It has no backup or API-key operations. Keys are made in the panel. Backups have had no screen
+  since 2026-12-11 (§5E.5).
 - **Its checks:**
   - `test/static.mjs` checks that the node's description holds together and that the parity table
     is complete;
@@ -989,9 +1073,14 @@ it.
   - The keys ←, →, Enter and Escape work.
   - It opens by itself the first time MailCRM is used in a browser. Finishing or skipping it is
     remembered there (`localStorage`).
+  - Since 2026-12-11 it doesn't mention email verification or AI reply labels, which the panel no
+    longer shows (§1): the Leads step lost its verification highlight and its tip says to clean the
+    list, and the last step lost "AI labels replies".
 - **Deliverability tips** (`/mailcrm/deliverability-tips`): 4 topics with 17 numbered rules, as an
   accordion, and a quick-reference table of safe and dangerous levels (bounce rate, complaint
-  rate, sends per day, follow-ups, warm-up). The page is static, with no API call.
+  rate, sends per day, follow-ups, warm-up). The page is static, with no API call. The rule "Clean
+  the list before the first send" no longer points at Settings → Features → Email verification
+  (2026-12-11): it says to take dead addresses out before importing.
 - **The test-mode banner:** shown on every MailCRM page while test mode is on (fix: Quickly's read
   the wrong field).
 
@@ -1005,12 +1094,12 @@ it.
 | Mailboxes | `mailcrm_mailbox`, `mailcrm_mailbox_health`, `mailcrm_sync_state` (IMAP cursor per folder: UIDVALIDITY, last UID) |
 | Leads and campaigns | `mailcrm_lead`, `mailcrm_campaign`, `mailcrm_campaign_mailbox`, `mailcrm_step`, `mailcrm_step_variant`, `mailcrm_campaign_lead`, `mailcrm_custom_email` |
 | Queue and sending | `mailcrm_queue_slot`, `mailcrm_email_log`, `mailcrm_job`, `mailcrm_queue_incident` |
-| Tracking | `mailcrm_tracked_link`, `mailcrm_email_open`, `mailcrm_email_click`, `mailcrm_unsub_token`, `mailcrm_known_ip`, `mailcrm_tracking_domain_pending` |
-| Replies and Unibox | `mailcrm_lead_reply`, `mailcrm_thread` (`thread_key`), `mailcrm_message` (`message_key`: `{folder}:{uidvalidity}:{uid}`, or `local-{sha1}` for sent mail mirrored locally), `mailcrm_attachment` (`part_id`) |
+| Tracking | `mailcrm_tracked_link`, `mailcrm_email_open`, `mailcrm_email_click`, `mailcrm_unsub_token`, `mailcrm_known_ip`; `mailcrm_tracking_domain_pending` is unused since 2026-12-11 (§5E.3) |
+| Replies and Inbox | `mailcrm_lead_reply`, `mailcrm_thread` (`thread_key`), `mailcrm_message` (`message_key`: `{folder}:{uidvalidity}:{uid}`, or `local-{sha1}` for sent mail mirrored locally), `mailcrm_attachment` (`part_id`) |
 | Integrations | `mailcrm_webhook`, `mailcrm_notification`, `mailcrm_notification_config`, `mailcrm_api_key` |
 | CSV import (0055) | `mailcrm_import_file`: a background import's file, kept in the database while its job runs (the API hosts wipe their disk on deploy), deleted when it finishes, swept after 48 hours |
-| Unibox indexes (0056) | GIN indexes on `mailcrm_message.to_addresses` and `cc_addresses`, for a lead page's mail |
-| Beacon (0057) | `mailcrm_mailbox.beacon_inbox_id` (unique, from the sequence `mailcrm_beacon_inbox_seq`): the number a Beacon relay knows the mailbox by, since relays number their mailboxes; and an index on when a pending tracking domain expires. The other Beacon columns, the pending-domain table and `mailcrm_api_key` were already in 0053 |
+| Inbox indexes (0056) | GIN indexes on `mailcrm_message.to_addresses` and `cc_addresses`, for a lead page's mail |
+| Beacon (0057) | `mailcrm_mailbox.beacon_inbox_id` (unique, from the sequence `mailcrm_beacon_inbox_seq`): the number a Beacon relay knows the mailbox by, since relays number their mailboxes; and an index on when a pending tracking domain expires. The other Beacon columns, the pending-domain table and `mailcrm_api_key` were already in 0053. **Unused since 2026-12-11**, with the other Beacon and tracking-domain columns (§5E.3) |
 
 0053 created every phase's tables at once. The later migrations only add what building a phase
 showed was missing: the staged import files, two indexes, and the Beacon mailbox number. Every
@@ -1026,16 +1115,17 @@ it had not been applied to any shared database.
 - **Other secrets are sealed** with `seal` / `unseal` (`domain/customer-data.ts`, AES-256-GCM,
   `ENCRYPTION_DATA_KEY`):
   - the pre-send hook secret (Phase 3);
-  - webhook secrets, AI keys, the Mailtester key and the custom verification URL (Phase 6);
-  - a Beacon relay's setup token and webhook secret, the backup password and the backup webhook's
-    `Authorization` header (Phase 7).
+  - webhook secrets (Phase 6). AI keys, the Mailtester key and the custom verification URL were
+    sealed here too until 2026-12-11. The AI key is now `AUTOFILL_API_KEY` in env (§5D.1), the
+    Mailtester key is `MAILCRM_MAILTESTER_API_KEY` (§5D.2), and the custom API is gone;
+  - the backup password and the backup webhook's `Authorization` header (Phase 7). A Beacon relay's
+    setup token and webhook secret were sealed here too, until the Beacon was removed (§5E.3).
 - **API keys** are never stored: only their 12-character prefix and an HMAC-SHA256 of the key,
   under a key derived from `ENCRYPTION_DATA_KEY` (§5E.1).
 
-  Answers never contain a secret: they say whether one is set (`secretSet`, `apiKeySet`), and an
-  AI key is shown masked. The custom verification URL is the exception: Settings shows it to the
-  owner, since it is the setting itself, and it is sealed only at rest. A secret that can't be
-  unsealed (after `ENCRYPTION_DATA_KEY` changed) counts as not set and must be saved again.
+  Answers never contain a secret: they say whether one is set (`secretSet`, `apiKeySet`). A secret
+  that can't be unsealed (after `ENCRYPTION_DATA_KEY` changed) counts as not set and must be saved
+  again.
 - **Lead data is not sealed.** That covers lead email addresses, names and custom fields. The
   reasoning:
   - They are the owner's own B2B prospects, not store customers.
@@ -1056,7 +1146,7 @@ arrays unless paging is asked for (`page` / `pageSize`), as in Quickly.
 | Method and path | What it does |
 |---|---|
 | `GET /mailboxes` | Every mailbox: limits, today's sent count and effective cap, scheduled sends, warm-up day, health, last test and send, and the flags `connected` (in env), `imapConfigured` and `detached` |
-| `GET` / `PATCH` / `DELETE /mailboxes/:id` | Read; edit (limits, warm-up, name, signature, tracking domain); delete a detached mailbox (`?reassign=true`). Deleting one still in env gives 409 `MAILBOX_IN_ENV` |
+| `GET` / `PATCH` / `DELETE /mailboxes/:id` | Read; edit (limits, warm-up, name, signature; a `trackingDomain` is a 400 since 2026-12-11); delete a detached mailbox (`?reassign=true`). Deleting one still in env gives 409 `MAILBOX_IN_ENV` |
 | `GET /mailboxes/:id/usage` | Campaigns using it, leads and sends scheduled on it |
 | `POST /mailboxes/:id/pause` | `{ action: "pause_leads" \| "reassign" }` |
 | `POST /mailboxes/:id/unpause` | Resume |
@@ -1075,7 +1165,7 @@ Test, Diagnose and test send give 409 `MAILBOX_NOT_IN_ENV` for a detached mailbo
 | `GET /campaigns` · `POST /campaigns` | List (optional `page`, `pageSize`, `search`, `sort` priority \| name \| created); create |
 | `GET /campaigns/options` · `GET /campaigns/has-leads` | Names for pickers; whether any campaign has leads (the strategy-change warning) |
 | `POST /campaigns/reorder` | Priority order (`{ campaignIds }`) |
-| `GET` / `PATCH` / `DELETE /campaigns/:id` · `POST /campaigns/:id/duplicate` | Read with stats; edit; delete; copy as "<name> (Copy)" |
+| `GET` / `PATCH` / `DELETE /campaigns/:id` · `POST /campaigns/:id/duplicate` | Read with stats; edit (`paused: false` is the panel's Start); delete; copy as "<name> (Copy)", not started (paused) |
 | `GET` / `POST /campaigns/:id/steps` · `PATCH` / `DELETE …/steps/:stepId` | Steps (standard or personalized, wait days, HTML, preview text, fallback copy) |
 | `POST …/steps/:stepId/use-fallback` | Use the fallback copy for every lead still unwritten |
 | `GET` / `POST …/steps/:stepId/variants` · `PATCH` / `DELETE …/variants/:variantId` | A/B variants (400 on a personalized step) |
@@ -1108,7 +1198,7 @@ Test, Diagnose and test send give 409 `MAILBOX_NOT_IN_ENV` for a detached mailbo
 | `POST /settings/queue-engine/audit` | Run the audit now and return its report |
 | `POST /health/queue-mode` | `{ mode: "v2" \| "legacy" }`; v2 clears the latch and rebuilds |
 
-**Unibox and leads (Phase 4)**
+**Inbox and leads (Phase 4)**
 
 | Method and path | What it does |
 |---|---|
@@ -1154,14 +1244,12 @@ summary and leads).
 
 | Method and path | What it does |
 |---|---|
-| `GET /settings/ai` · `GET /settings/ai/providers` | `{ features }`, each with enabled, provider, model, endpoint, `apiKeySet`, `apiKeyMasked`, `connectionTested` and the last error; `{ providers }`, each with `listsModels`, `modelHint` and the endpoint or region field it needs |
-| `POST /settings/ai/providers/:provider/models` | `{ apiKey?, endpoint?, featureId? }` → `{ models, error? }`. A POST, so a typed key never goes into a URL. Without a key, a saved key is used only if it was saved for the same provider |
-| `GET` / `POST /settings/ai/:featureId` | Read; save `{ enabled, provider, model, apiKey?, endpoint? }` → `{ ok, feature }`. Switching on settings that never passed a test gives 400. A blank key keeps the saved one (same provider only) |
-| `POST /settings/ai/:featureId/verify` | Test connection `{ provider?, model?, apiKey?, endpoint? }` (blank = saved, same provider only) → `{ ok, error?, connectionTested }` |
-| `GET` / `POST /settings/email-verification` | Read, with the providers; save `{ enabled, provider: "mailtester" \| "custom", apiKey?, customUrl, customMethod, customFieldPath, customValidValues, customInvalidValues }`, with the same test gate |
-| `POST /settings/email-verification/test` | Mailtester: one known address with the typed or saved key → `{ ok, status, message, connectionTested }` |
-| `POST /settings/email-verification/test-custom` | The wizard's test `{ url, method, fieldPath, validValues, invalidValues, testEmails }` (at most 20 addresses) → `{ ok, results, connectionTested }`. Each result has `email`, `source`, `status`, `rawFieldValue`, `rawResponse` and `message`. Nothing is saved |
-| `POST /campaigns/:id/leads/verify` | Verify all; `?reverify=true` checks every lead again. → `{ ok, queued, needsReverify, totalVerified, message? }`; 409 `VERIFICATION_OFF` while verification is off |
+| `GET /settings/ai` | `{ features }`, each with enabled, `provider` (`groq`), `providerLabel`, `model` (`AUTOFILL_MODEL`), `apiKeySet` (`AUTOFILL_API_KEY` is set), `keyVar`, `modelVar`, `connectionTested` (the env's current settings passed a test) and the last error. Since 2026-12-11 the provider and model lists are gone: `GET /settings/ai/providers` is an unknown feature (404) |
+| `GET` / `POST /settings/ai/:featureId` | Read; save `{ enabled }` only (a `provider`, `model`, `apiKey` or `endpoint` is a 400) → `{ ok, feature }`. Switching on without `AUTOFILL_API_KEY`, or when the connection test it runs fails, gives 400 with the reason |
+| `POST /settings/ai/:featureId/verify` | Test connection with the env's settings, body `{}` → `{ ok, error?, connectionTested }` |
+| `GET` / `POST /settings/email-verification` | Read: `{ enabled, provider, providerLabel, apiKeySet, keyVar, connectionTested, lastError, lastErrorAt }`, never the key. `provider` is `mailtester`, `apiKeySet` says whether `MAILCRM_MAILTESTER_API_KEY` is set, and `connectionTested` whether this key passed a test. Save `{ enabled }` only, strict (since 2026-12-11 a `provider`, `apiKey` or custom field is a 400) → `{ ok, …the same }`. Switching on with no key, or when the connection test it runs fails, gives 400 with the reason |
+| `POST /settings/email-verification/test` | Test connection with the env's key, body `{}` (strict): one known address → `{ ok, status, message, connectionTested }`. No key → 400 naming the variable. `…/test-custom` was removed on 2026-12-11 (404) |
+| `POST /campaigns/:id/leads/verify` | Verify all; `?reverify=true` checks every lead again. → `{ ok, queued, needsReverify, totalVerified, message? }`; 409 `VERIFICATION_OFF` while verification is off or has no key |
 | `GET` · `POST /settings/webhooks` | The list (a plain array with `secretSet`, never the secret); add `{ url, secret?, events, active, description }`, where `events` `[]` = every event |
 | `PATCH` / `DELETE /settings/webhooks/:id` | Edit only what is given: `secret` replaces, `clearSecret` removes, a blank secret keeps it. Delete (404 when unknown) |
 | `POST /settings/webhooks/:id/test` · `…/test-event` | Send a `test` event now, even to a webhook that is off; send `{ event }`'s sample payload. Both → `{ ok, status, error, payloadPreview }` |
@@ -1176,10 +1264,7 @@ summary and leads).
 | `GET /settings/api-keys/scopes` | `{ areas, scopes }`: the scope catalogue the panel's grid is drawn from |
 | `GET /settings/mcp-setup` | The MCP endpoint, server name, tools with their scopes, and the two Cursor configurations (§5E.2) |
 | `GET /settings/about` | Version and mode, for Help → About |
-| `GET /settings/server-info` | Version, mode, the public and tracking addresses, the CNAME target, whether DNS setup is offered, and the `tls-ask` address |
-| `POST /settings/register-tracking-domain-pending` · `GET /settings/verify-tracking-domain?domain=` | Put a hostname on the 24-hour pending list; probe it once → `{ ok }` or `{ ok: false, error }`, always 200 (§5E.3) |
-| `POST /mailboxes/:id/beacon/connect` · `…/connect-from` · `…/disconnect` | Connect a relay `{ setupUrl }` (502 naming the failed step); reuse another mailbox's `{ sourceMailboxId }`; disconnect. Each answers with the mailbox |
-| `GET /mailboxes/:id/beacon/pending-registration-count` | Development mode: links waiting to be sent to the relay |
+| `GET /settings/server-info` | `{ version, mode, baseUrl, trackingBaseUrl }`: the address every tracking link uses (§5E.3) |
 | `GET` / `PUT /settings/backup/config` | `{ scheduleEnabled, cron, keepCopies, sendWebhook, webhookUrl, webhookAuthHeader }`. A blank header keeps the saved one, and turning the webhook off drops it; answers show it masked. The answer adds `nextRunAt`, `keepCount` and the last run (§5E.5) |
 | `PUT /settings/backup/encryption` | `{ encrypt, password, hint }`: a password of at least 8 characters, stored sealed; a hint of up to 200 characters |
 | `POST /settings/backup/run` | Run a backup now (409 `BACKUP_RUNNING` while one runs) |
@@ -1204,7 +1289,7 @@ Rate limits (`middleware/rate-limit.ts`), per admin:
 - tracking setup (Phase 7) 120 per 10 minutes;
 - backups (Phase 7) 20 per 10 minutes, and 30 password checks an hour.
 
-The public routes (§5A.3) are limited per IP; the Beacon ingest takes 3000 a minute per address.
+The public routes (§5A.3) are limited per IP.
 API keys add their own limits (§5E.1).
 
 ## 8. The admin panel
@@ -1212,7 +1297,10 @@ API keys add their own limits (§5E.1).
 - **Layout:**
   - The **MailCRM** page head, then the section tabs and the page.
   - Tabs are links, one route per section; each phase adds its own. The full set is Analytics ·
-    Campaigns · Leads · Mailboxes · Unibox · Schedule · Notifications · Settings · Health.
+    Campaigns · Leads · Inbox · Schedule · Notifications · Settings · Health.
+  - There is no Mailboxes tab (owner, 2026-12-11): MailCRM sends from one address, so the mailbox
+    moved into **Settings → Mailbox**. `/mailcrm/mailboxes` still answers, as a redirect to
+    `/mailcrm/settings?section=mailbox` that keeps `?mailbox=`, so bookmarks and old links land.
   - Toasts in the alert colours come from `McToastProvider`.
   - The Notifications tab shows the unread count, and the Health tab a dot in the colour of the
     worst check that isn't muted.
@@ -1221,21 +1309,27 @@ API keys add their own limits (§5E.1).
 - **Analytics** (`/mailcrm`): the range presets and custom dates, the campaign picker, three KPIs,
   the daily activity chart with its table, and the campaign table (§5C.1). It renders only in the
   browser, since the days are the browser's.
-- **Mailboxes page:** a summary bar, the mailbox cards on the left, and the chosen mailbox on the
-  right. There is no Add button. An empty list explains how to add an entry to `MAILCRM_MAILBOXES`.
-  `?mailbox=<id>` opens that mailbox (used by Health and notifications).
+- **Settings → Mailbox** (the first Settings tab, and the one Settings opens on; it was the
+  Mailboxes page until 2026-12-11):
+  - **One mailbox** (the usual case) fills the section: its details, or its Edit form.
+  - **More than one** in `MAILCRM_MAILBOXES` brings back the summary bar and the mailbox cards on
+    the left, with the chosen mailbox on the right.
+  - There is no Add button. An empty list explains how to add an entry to `MAILCRM_MAILBOXES`.
+  - `/mailcrm/settings?section=mailbox&mailbox=<id>` opens that mailbox (Health's "Fix it" and
+    notifications; a bare `?mailbox=` also opens the tab).
   - **Cards:** the address's initial, status (Active / Paused / Failing / Not tested), detached,
     warm-up day, and sent today against the cap. A mailbox that isn't in env counts as failing.
   - **Detail:**
     - "Zoho Mail" under the address.
     - Banners for a detached mailbox and for the last send error.
     - Today's progress, settings, reply sync (IMAP) on or off, warm-up and the last test.
-    - Actions: Edit, Pause (two choices), Resume, Test connection, Send test email, Diagnose,
-      Delete (only when detached).
+    - Actions: Edit, Pause, Resume, Test connection, Send test email, Diagnose, Delete (only
+      when detached).
+    - **Pause** offers two choices (pause the leads, or move them to other mailboxes) only while
+      another mailbox that isn't paused exists. With one mailbox it just says the leads wait for it.
   - **Edit:**
     - Editable: sender name, signature, limits and warm-up.
-    - Tracking (Phase 7, §5E.3): the app's address, a Beacon relay (connect or disconnect), DNS
-      setup with Verify, or another mailbox's tracker.
+    - Tracking: one read-only line naming the address the links use (§5E.3).
     - The Zoho connection, read-only from env:
       - the SMTP server with its port and TLS mode, and the IMAP server;
       - the login, and whether the password is in env;
@@ -1246,14 +1340,35 @@ API keys add their own limits (§5E.1).
   - The scheduling strategy is shown above the table, with a link to change it.
   - Under the priority strategy, sorted by priority with no search, the rows can be dragged (mouse
     or keyboard). "Save priority order" sends the whole order.
-  - Each row: status (Paused, Completed, Needs writing, Draft, Active, by Quickly's rules), progress
-    with the reasons leads stopped, replies, and Pause/Resume, Duplicate and Delete, each confirmed.
+  - Each row: status (Not started, then Paused, Completed, Needs writing, Draft, Active by Quickly's
+    rules), progress with the reasons leads stopped, replies, and Start (a campaign not started) or
+    Pause/Resume, Duplicate and Delete, each confirmed.
 - **New campaign** (`/mailcrm/campaigns/new`):
   - Fields: name, the mailboxes to send from (with their daily cap), sending days, window and time
     zone (searchable, the browser's zone by default), and the options.
+  - **One sending address (owner, 2026-12-11):** with a single mailbox, "Send from" is that address
+    as plain text with its daily cap, not a checkbox, here and on the campaign's Settings tab. Every
+    campaign is pinned to it: a new one is created with it, and an older one without it gets it at
+    its next save. Two or more mailboxes bring the checkboxes back.
   - The options keep Quickly's dependencies and its three warnings about plain text and tracking.
   - It opens the new campaign on Sequences, since writing the emails comes next. The form renders
     only in the browser, because the default zone is the browser's.
+- **Not started and Start (owner, 2026-12-11):**
+  - New campaign creates the campaign paused. Duplicate makes its copy the same way.
+  - **Not started** is paused with no email ever sent (`notStarted` in `campaign-utils.ts`; the
+    campaign picker's `notStarted` from `GET /campaigns/options`). A campaign paused before its
+    first email reads "Not started" too.
+  - While not started:
+    - the campaign page's top right has **Start** where Pause is (disabled until a step is written),
+      with a banner saying nothing is queued or sent;
+    - added leads get no queue slot, and the add toast says they wait for Start;
+    - the Queue tab says the campaign hasn't started;
+    - the Settings tab has no "Pause this campaign" box, whose untick would start it unconfirmed.
+  - **Start** asks first, then sends `paused: false`, the same change as Resume. The rebuild it asks
+    for (`campaign_resumed`) queues every waiting lead. From then on the header has Pause/Resume.
+  - Once started, an added lead is queued straight away, as before.
+  - The API is unchanged: `POST /campaigns` without `paused` still creates a running campaign
+    (Quickly's default), so an integration that creates and fills a campaign keeps working.
 - **Campaign page** (`/mailcrm/campaigns/[id]`), with the tab kept in `?tab=`:
   - **Analytics:** six KPIs, the range picker and chart, then Step analytics (expand an A/B step
     for its variants and turn one on or off) and Sent emails (8 filters, 100 a page) (§5C.1).
@@ -1281,11 +1396,11 @@ API keys add their own limits (§5E.1).
       Escape cancels), the sending switch, the interest select and remove. Clicking an email
       opens that lead's queue.
     - Export of the filtered list.
-    - Verification (§5D.2), while it is on:
-      - "Verify all emails", which asks before checking every lead again when none is new;
-      - while results come in (read every 5 s), a notice and a toast for each result;
-      - the Verified filter pills with their counts, and a badge on each lead;
-      - "Verify emails after adding" on the add card and in the review.
+    - Verification (§5D.2): not shown since 2026-12-11 (owner), and adding or importing never asks
+      for a check. Before, while it was on, the tab had "Verify all emails" (asking before checking
+      every lead again when none was new), a notice and a toast per result while they came in (read
+      every 5 s), the Verified filter pills with their counts, a badge on each lead, and "Verify
+      emails after adding" on the add card and in the review.
   - **Queue:**
     - Recalculate, and a filter for one lead.
     - Warnings when the campaign is paused or leads are missing a step.
@@ -1304,34 +1419,42 @@ API keys add their own limits (§5E.1).
   - Recalculate all, which waits up to two minutes for the rebuild. The page refreshes every 30 s.
 - **Schedule → Validate queue** opens the report: what was checked, issues by campaign or mailbox,
   each mailbox's load against its capacity, and what passed.
-- **Settings** (`/mailcrm/settings`), in Quickly's five tabs (Phase 6):
+- **Settings** (`/mailcrm/settings`), in Quickly's tabs (Phase 6) after **Mailbox** (above). Since
+  2026-12-11 the tabs are Mailbox, General, Setup and Integrating:
   - **Navigation:**
     - The open tab is the URL's hash (`#general` …), so it survives a reload.
     - `?section=<id>` opens that section's tab and scrolls to it. Health's "Fix it" links,
       notifications and the strategy links use it.
     - "On this page" lists the open tab's sections and marks the one being read. A section that
-      isn't shown, such as the time offset outside development mode, isn't listed (fix).
+      isn't shown isn't listed (fix).
+  - **Mailbox:** the mailbox, as described above. Settings opens on it when the URL names no tab,
+    or an old `#dev` or `#features`, or a section that is gone (`?section=ai`, `verification` or
+    `notifications`).
   - **General:**
     - scheduling strategy (confirmed when campaigns have leads);
     - **Queue engine:** the mode (v2 or legacy, and whether it was switched automatically), the
       audit mode (shadow or repair), the last audit and its incidents, "Run audit now", and the
       switch between engines (confirmed);
-    - **Known IPs** (§5D.4);
     - **About** (Phase 7): the version and mode.
-  - **Setup:**
-    - **Unibox sync:** minutes between IMAP reads, 1–60 (applies from the next run);
-    - **Backups** (Phase 7, §5E.5): the schedule, stored copies, the webhook, encryption, Run now,
-      downloads and the three-step restore.
-  - **Features:**
-    - **AI** (§5D.1): a card per feature with the on switch, the provider and model pickers
-      (searchable), the key, Azure's endpoint or Bedrock's region, Test connection and Save;
-    - **Notifications** (Quickly's Notification center card): whether notifications are also
-      emailed, with links to the list and to Email preferences;
-    - **Email verification** (§5D.2): the on switch, and Mailtester's key or the custom API's
-      five steps.
-  - **Integrating:** **Webhooks** (§5D.3), the pre-send hook with an example of its request, and
-    (Phase 7) **API keys** (§5E.1) and **MCP** (§5E.2).
-  - **Dev:** test mode, and the time offset (development mode only).
+  - **Setup:** **Inbox sync**: minutes between IMAP reads, 1–60 (applies from the next run).
+  - **Integrating:** (Phase 7) **API keys** (§5E.1), and the pre-send hook with an example of its
+    request.
+  - **Left out on 2026-12-11 (owner, screens only):**
+    - **Webhooks** (§5D.3), **MCP** (§5E.2), **Backups** with its encryption card (§5E.5) and
+      **Known IPs** (§5D.4);
+    - the **Dev** tab: test mode and the time offset (development mode only);
+    - later that day, the whole **Features** tab:
+      - **AI** (§5D.1): a card per feature with the on switch (which tested the connection first),
+        the provider, model and whether the key was set, read-only from env, and Test connection;
+      - **Notifications** (Quickly's Notification center card): whether notifications were also
+        emailed, with links to the list and to Email preferences;
+      - **Email verification** (§5D.2): the on switch (which tested the connection first),
+        Mailtester Ninja and whether `MAILCRM_MAILTESTER_API_KEY` was set, read-only from env, Test
+        connection and the last error.
+
+    Their routes stay. Test mode is turned off from its banner (§5A.5). The time offset has no
+    screen: one set earlier still applies, and Schedule shows "offset N days". Reset it with
+    `POST /settings/time-offset` `{ "timeOffsetDays": 0 }` on a development-mode API.
 - **Leads** (`/mailcrm/leads`, `?tab=bad` for Bounced & invalid):
   - Tabs with their counts; export of the current list; import a recovery CSV (confirmed).
   - Status pills with counts (the enrollment statuses, "Invalid address", "Has a reply") on the All
@@ -1339,19 +1462,20 @@ API keys add their own limits (§5E.1).
   - Select the page, or every matching lead, with exclusions. Bulk: delete, set an enrollment status,
     and re-enroll, which recovers the selected bounced or invalid leads with the addresses typed in
     their rows (not with "select all": each lead needs its own address). Each is confirmed.
-  - Columns: email (to the lead page), name, the address check and up to three enrollment statuses
-    (+N), campaign chips (to each campaign's Leads tab), the mailbox per campaign, and the earliest
-    enrollment.
+  - Columns: email (to the lead page), name, up to three enrollment statuses (+N; the address
+    check's badge went on 2026-12-11, §5D.2), campaign chips (to each campaign's Leads tab), the
+    mailbox per campaign, and the earliest enrollment.
   - Bounced & invalid adds a New email box, "Save & recover" (Enter works too) and "Active only".
-- **A lead** (`/mailcrm/leads/[id]`): breadcrumb, the address check and mail provider, a card per
+- **A lead** (`/mailcrm/leads/[id]`): breadcrumb, the mail provider (the address check's badge went on
+  2026-12-11), a card per
   campaign (status, interest, opened / clicked / replied, paused, enrolled, mailbox), the custom
   fields, and the interactions: each row opens to its channel, campaign, time, Message-ID and
-  snippet, with "Open in Unibox".
-- **Unibox** (`/mailcrm/unibox`, `?thread=` opens one):
+  snippet, with "Open in Inbox".
+- **Inbox** (`/mailcrm/inbox`, `?thread=` opens one; the old `/mailcrm/unibox` address redirects here, with its query):
   - The list: the total, Leads / All mail, the lead-status filter, "Sync now", "Show older" (7 days),
     notices for IMAP off, the first sync and a mailbox's sync error, and infinite scroll by 25. Each
     row: mailbox, status chip, unread dot, subject, lead and snippet, time.
-  - An empty Unibox syncs once by itself; while the first sync runs, the page re-reads every 2 s.
+  - An empty Inbox syncs once by itself; while the first sync runs, the page re-reads every 2 s.
   - The conversation: each message in a sandboxed frame sized to its content. Scripts, forms and
     frames are removed, MailCRM's own pixel and click links are taken out (reading a thread must not
     count as an open), and quoted text folds behind "⋯". Attachments are listed.
@@ -1360,16 +1484,16 @@ API keys add their own limits (§5E.1).
     Ctrl+Enter sends, Escape closes.
   - Live: the event stream refreshes the list and the open conversation (bursts folded into one
     refresh a second later), with a once-a-minute re-read in case the stream drops.
-- **Notifications** (`/mailcrm/notifications`, `?tab=all|unread|preferences`): §5C.2.
-  Preferences: email on or off, the address, the hourly limit, the sending mailbox, and every
-  event or a picked set (grouped, with a select-all per group). A problem shows once Save is tried
-  and goes as soon as it's fixed.
+- **Notifications** (`/mailcrm/notifications`, `?tab=all|unread`): §5C.2. The Preferences tab went
+  on 2026-12-11 (owner); an old `?tab=preferences` opens All. It had email on or off, the address,
+  the hourly limit, the sending mailbox (plain text when there was one mailbox), and every event or
+  a picked set (grouped, with a select-all per group).
 - **Health** (`/mailcrm/health`): the overall banner with "Checked … ago" and Refresh, then the
   check cards, each with its issues, fixes, "Fix it" links and a mute switch (§5C.3). It renders
   only in the browser (times and mutes are the browser's).
 - **Deliverability tips** (`/mailcrm/deliverability-tips`, from the Help menu): §5E.7.
 - **Sidebar badge:** unread lead replies plus unread notifications on the MailCRM item ("99+" past
-  99), read every minute, and at once when the Unibox or the Notifications page changes them.
+  99), read every minute, and at once when the Inbox or the Notifications page changes them.
 - **Components:**
   - `McModal` (stacked Escape: only the top dialog closes) and `McConfirm` for every confirmation.
   - `useVisibleInterval` (polling stops while the tab is hidden).
@@ -1377,7 +1501,7 @@ API keys add their own limits (§5E.1).
     hydration; the server can't know the zone.
   - The step editor is in-house (`RichTextEditor`, `contentEditable`). Pasted HTML is cleaned of
     scripts, frames, forms, event handlers and `javascript:` links.
-  - Email bodies are shown in a sandboxed `iframe`: `sandbox=""` for previews; the Unibox's
+  - Email bodies are shown in a sandboxed `iframe`: `sandbox=""` for previews; the Inbox's
     `EmailFrame` adds only same-origin (to size the frame) and popups (links open in a new tab),
     never scripts, plus a Content-Security-Policy that blocks everything but images, inline styles
     and fonts.
@@ -1400,10 +1524,8 @@ API keys add their own limits (§5E.1).
   `CORS_ALLOWED_ORIGINS` (when set) is refused.
 - **Writes and limits:** same-origin writes only; rate limits per admin (and per IP for the public
   routes, from Phase 3).
-- **Tracking hostnames:** on a saved tracking hostname only the tracking links answer (§5E.3), so
-  the name can't be used to reach the API.
-- **Beacon:** events count only with a valid signature from the mailbox's own relay, and only for
-  that mailbox's links. Its token and secret are sealed.
+- **Tracking links:** only the API's own address, with no Beacon intake and no tracking hostnames
+  (§5E.3), so there is no event route from outside and no extra name to guard.
 - **Client addresses:** forwarding headers are believed only from `MAILCRM_TRUSTED_PROXIES`
   (§5E.4).
 - **Backups:**
@@ -1419,13 +1541,14 @@ API keys add their own limits (§5E.1).
 - **Outbound connections:**
   - **Mail:** only the env servers. TLS certificates are verified, and plain SMTP is refused
     (§4.4).
-  - **Addresses the owner types in** (the pre-send hook, webhooks, the custom verification API, a
-    Beacon relay, a tracking domain's probe, the backup webhook) go through `safe-fetch`:
+  - **Addresses the owner types in** (the pre-send hook, webhooks, the backup webhook) go through
+    `safe-fetch`:
     - every address a request connects to is checked, and private ones are refused;
     - redirects aren't followed;
     - https only. An address on the API's own machine is allowed only in development mode; the
       pre-send hook keeps Quickly's http://localhost.
-  - **Fixed hosts:** the AI providers' own APIs (Azure: an Azure OpenAI host) and Mailtester Ninja.
+  - **Fixed hosts:** Groq's API for the reply classifier (the only provider in use since 2026-12-11)
+    and Mailtester Ninja.
 - **Test sends:** `MAILCRM_TEST_TO` diverts every send.
 - **Local runs:** `backend/.env` points at the live preprod database. Never run the smoke test
   against it; the smoke script refuses that database. Run the migration against it only when the
@@ -1441,16 +1564,23 @@ list in `backend/.env.example`:
   notification emails. Blank sends them without links;
 - plus the test-only `MAILCRM_SMTP_ALLOW_PLAIN`.
 
-Phase 6 adds none:
-- AI, verification and webhooks are set in Settings, and their secrets are sealed with the existing
-  `ENCRYPTION_DATA_KEY`;
-- `MAILCRM_MODE=development` is what allows a webhook or a custom verification API on the API's
-  own machine (Quickly's `QUICKLY_WEBHOOK_ALLOW_LOCALHOST`).
+Phase 6 added none at first:
+- webhooks are set through the API (Settings showed them until 2026-12-11), and their secrets are
+  sealed with the existing `ENCRYPTION_DATA_KEY`;
+- the AI reply classifier reads the existing Groq `AUTOFILL_API_KEY` and `AUTOFILL_MODEL` (since
+  2026-12-11; before, its provider, model and key were set in Settings). `AUTOFILL_ENABLED` doesn't
+  gate it (§5D.1);
+- `MAILCRM_MODE=development` is what allows a webhook on the API's own machine (Quickly's
+  `QUICKLY_WEBHOOK_ALLOW_LOCALHOST`).
 
-Phase 7 adds two:
-- `MAILCRM_TRACKING_CNAME_UI` (default `true`): offer DNS setup as a tracking choice (§5E.3);
-- `MAILCRM_TRUSTED_PROXIES` (default blank): the proxies allowed to report a client's address
-  (§5E.4).
+Since 2026-12-11 email verification has one: `MAILCRM_MAILTESTER_API_KEY` (default blank), the
+Mailtester Ninja key, read on every use and never stored (§5D.2). Before, the key or a custom API's
+URL was typed in Settings and sealed. The test-only `MAILCRM_MAILTESTER_URL` points verification at
+a stand-in.
+
+Phase 7 adds `MAILCRM_TRUSTED_PROXIES` (default blank): the proxies allowed to report a client's
+address (§5E.4). It also added `MAILCRM_TRACKING_CNAME_UI`, which went with DNS setup on 2026-12-11
+(§5E.3); a value left in an env file is ignored.
 
 Backups use the existing private bucket (`S3_*`), `ENCRYPTION_DATA_KEY` and `DEFAULT_TIMEZONE`.
 API keys and MCP need nothing new (the MCP origin check reads `CORS_ALLOWED_ORIGINS`).
@@ -1513,19 +1643,30 @@ The admin panel needs nothing new (`BACKEND_API_BASE_URL` as before).
     - analytics ranges cut at the owner's midnight, across a daylight-saving change;
     - the query rules: dates in order, campaign ids repeated or comma-separated (50 at most for the
       summary), real time zones only, the paging limits, and the eight Sent emails filters;
-    - the retention run at 03:15 on the owner clock;
-    - the tracking-domain probe failing closed on a blank, private or unreachable domain.
-  - `tests/unit/mailcrm-extras.test.ts` (Phase 6, 41 tests):
+    - the retention run at 03:15 on the owner clock.
+  - `tests/unit/mailcrm-extras.test.ts` (Phase 6, 41 tests; the AI settings and verification blocks rewritten 2026-12-11):
     - the reply classifier: labels in Quickly's order, the accepted spellings and `<think>`, the
       system prompt word for word, and the user message's layout and cuts;
     - the 19 providers: each request shape (OpenAI-compatible, Anthropic, Gemini and Vertex AI,
       Cohere, Bedrock, and Azure on Azure hosts only), error names without the key, model lists,
       and the temperature retry;
-    - the AI test gate (test before or after saving; other settings need a new test), and a saved
-      key never sent to another provider;
-    - Mailtester: the mapping, the "unknown" fix and the retries;
-    - the custom API: dot paths, the URL rules, and a local stand-in API (GET, POST, errors,
-      redirects refused); the verification test gate;
+    - the AI settings from env (2026-12-11): Groq and `AUTOFILL_MODEL` shown, never the key;
+      switching on runs the test once with the env key and then classifies with it; refused
+      without `AUTOFILL_API_KEY` or when the test fails (key hidden in the error); a changed model
+      reads as not tested; a provider and key saved earlier are ignored and dropped; a typed
+      provider, model, key or endpoint is a 400;
+    - Mailtester: the mapping, the "unknown" fix, the retries, and the address from
+      `MAILCRM_MAILTESTER_URL`;
+    - the verification settings from env (2026-12-11):
+      - without `MAILCRM_MAILTESTER_API_KEY`, switching on and Test name the variable and call
+        nobody;
+      - switching on runs the test first, and the key is never stored or shown;
+      - a changed key reads as untested;
+      - a row saved before 2026-12-11 is dropped on the next save;
+      - the bodies are strict;
+      - Verify all while it is off is a 409 whose message names `POST /settings/email-verification`,
+        with or without the key, and never "Settings →" (added when the screen went; it failed on
+        the old wording);
     - webhooks: `<` and `>` stripped, the address rules, a sample for every event, a signed delivery
       to a local receiver, only a 2xx delivered, this machine refused outside development mode;
     - known IPs: one spelling per address, the browser's address from the panel, and the URL check
@@ -1541,19 +1682,49 @@ The admin panel needs nothing new (`BACKEND_API_BASE_URL` as before).
     admin who sent it, and a new upload replaces it.
   - `tests/unit/mailcrm-client-ip.test.ts` (Phase 7): a blank and a set proxy list, the header
     order, chains read from the right, and the forms an address can take.
-  - `tests/unit/mailcrm-tracking.test.ts` (Phase 7):
-    - the Beacon setup URL, the relay's network errors in words, and the links registered with
-      each email (the pixel always, 250 a request);
-    - the hostname rules, and what Verify says for each failure;
-    - where a mailbox's links point;
-    - every refusal of the ingest, the signature over the exact bytes, and an event counted only
-      for a link of the mailbox that signed it;
-    - the ingest route answering a body over 64 KB, an unreadable one and a non-JSON one in the
-      relay's own words (parity gate);
-    - the tracking-host guard.
-  - Last run on 2026-12-11: `npx vitest run tests/unit/mailcrm-`, 13 files, 260 tests passed.
-  - **The whole backend suite** (`npx vitest run`, 2026-12-11, after Phase 7): 85 files,
-    1321 tests passed.
+  - `tests/unit/mailcrm-tracking.test.ts` (rewritten 2026-12-11, when the Beacon relay and DNS
+    setup were removed, §5E.3; 5 tests):
+    - every link and the preview's unsubscribe link on the app address;
+    - the pixel, a tracked link and the unsubscribe page answering, and the Beacon intake, `tls-ask`
+      and the tracking probe gone (404);
+    - the open pixel allowed inside another site's page (`Cross-Origin-Resource-Policy`).
+  - `tests/unit/mailcrm-scanners.test.ts` (2026-12-11, mail scanners not counted, §5A.3; 12 tests):
+    - Google's scanner known by its user agent on a pixel or a link, from any address, whatever its
+      EdgeHTML build;
+    - a click from Zoho's network known however the address is written (IPv4, IPv4 inside IPv6,
+      IPv6, upper case), and the edges of 103.89.74.0/23;
+    - an open from Zoho's network still counted;
+    - no mail app or browser taken for a scanner: Gmail's image proxy, Chrome, Chromium Edge, a real
+      legacy Edge, Outlook for Windows, Apple Mail, Yahoo's proxy and iPhone Safari;
+    - a missing or odd address or user agent doesn't throw;
+    - `recordOpen` / `recordClick` write nothing and emit no event for a scanner but still return the
+      link, and record a person's open and click as before.
+  - `tests/unit/mailcrm-routes.test.ts` also checks (2026-12-11) that the route table has no
+    Beacon or tracking-domain route, that server info has only its four fields, that a mailbox
+    whose old columns are filled in shows none of them, and that `trackingDomain` is a 400. It also
+    checks that email verification takes its key from env:
+    - `/test` exists and `/test-custom` doesn't;
+    - the bodies are strict, and nothing is written;
+    - with no key, the answers are 400s naming the variable;
+    - with a key, the view shows `apiKeySet` but never the key.
+
+    18 tests.
+  - Last run on 2026-12-11, after the verification change: `npx vitest run tests/unit/mailcrm-`,
+    14 files, 249 tests passed (extras −1, routes +1).
+  - **The whole backend suite** (`npx vitest run`, 2026-12-11, after the verification change):
+    88 files, 1380 tests passed. After the `VERIFICATION_OFF` wording (the same day): 88 files, 1381
+    tests passed on the second run. The first run had two stray 404s, the collision below, in
+    `mailcrm-routes` and `public-chat`; both files pass alone (29/29).
+    - **Parallel files can collide, which shows as a stray 404.** On 2026-12-11 a supertest request
+      sometimes got a 404 from an unrelated route: 1 full run in 3, and 4 runs in 6 of the MailCRM
+      files alone (`login-rate-limit`, `mailcrm-routes`, `mailcrm-api`). Each file passes alone.
+    - **Cause,** shown on macOS with two node processes:
+      - supertest listens on all interfaces, at a port the OS picks;
+      - other files keep stand-ins open on `127.0.0.1`;
+      - once the port counter wraps, the OS can hand supertest a port such a stand-in holds, and
+        the stand-in then answers.
+    - **Until it's fixed:** run again, or run the file alone. The fix is to make every test server
+      listen on `127.0.0.1`.
     - A WhatsApp webhook test (`whatsapp-webhook.test.ts`, not MailCRM) can time out when the
       machine is busy: its first case builds the whole app inside a 30-second limit. It did so
       after Phase 6, and in an earlier Phase 7 run with the test servers still up. Run alone, the
@@ -1575,7 +1746,7 @@ The admin panel needs nothing new (`BACKEND_API_BASE_URL` as before).
   - warm-up and pause;
   - a detached mailbox (409 on test, then delete), and delete refused while a mailbox is in env.
 
-  Last run on 2026-12-10: 39/39.
+  Last run on 2026-12-11, after the Beacon and DNS removal: 39/39.
 - **Sending smoke test** (`scripts/smoke-mailcrm-send.mjs`, Phase 3): same setup, plus
   `MAILCRM_MODE=development` and `MAILCRM_PUBLIC_BASE_URL=http://localhost:8081`. It takes about
   12 minutes, because the sender works in real time. What it proves:
@@ -1594,7 +1765,26 @@ The admin panel needs nothing new (`BACKEND_API_BASE_URL` as before).
     asked again);
   - test mode simulating without delivering.
 
-  Last run on 2026-12-10 (throwaway database): 91/91.
+  - (2026-12-11) a NOTIFICATIONS section: the sent emails make no notification and no
+    notification job, while the open and the bounce of the same campaign still make theirs.
+
+  Last run on 2026-12-11 (throwaway database, its own API on another port), after the Beacon and DNS
+  removal: 95/95. Run it alone: a panel sign-in during the run (its known-IP heartbeat adds `::1`)
+  makes the smoke's own opens and clicks count as the owner's, and five checks fail (seen that day).
+- **AI settings smoke** (`scripts/smoke-mailcrm-ai.mjs`, 2026-12-11): same setup as the smoke test
+  above, with `AUTOFILL_API_KEY=` on the command line so nothing reaches Groq (the script refuses
+  an API that reports a key). It proves:
+  - owner-only; the view shows Groq, `AUTOFILL_MODEL`'s value and the two variable names, with no
+    key, masked key or endpoint;
+  - a typed provider, model, key or endpoint is a 400, and the provider and model routes are 404;
+  - without `AUTOFILL_API_KEY`, switching on is a 400 naming it, Test connection says so, and
+    Health reads "no key";
+  - a provider and sealed key saved before the change are ignored, and the next save leaves the
+    row with only `enabled`, `testedFp`, `lastError` and `lastErrorAt`.
+
+  About 15 seconds. Switching on with a real key and classifying with it are unit-tested against a
+  stubbed provider (`mailcrm-extras.test.ts`); no real Groq call has been made. Last run on
+  2026-12-11: 21/21.
 
   The shared parts of both smoke scripts (the database guard, the stand-in server) are in
   `scripts/smoke-mailcrm-lib.mjs`.
@@ -1610,7 +1800,7 @@ The admin panel needs nothing new (`BACKEND_API_BASE_URL` as before).
     switch back clears the latch.
 
   18/18.
-- **Unibox and Leads smoke** (Phase 4, 2026-12-10, throwaway database, scratch scripts: the API
+- **Inbox and Leads smoke** (Phase 4, 2026-12-10, throwaway database, scratch scripts: the API
   had no IMAP server, so inbound mail was handed to the real inbound code by a small script). It
   proved:
   - sending from a mailbox, pushed live over the event stream to a lead thread;
@@ -1625,8 +1815,8 @@ The admin panel needs nothing new (`BACKEND_API_BASE_URL` as before).
   - the Leads API: paging and search, the bad list, `status=replied` and status + interest on one
     enrollment, lean and full lists, counts, export, recover (409 for a taken address, 400 for an
     empty one), the recovery CSV with its errors, bulk status with an exclusion, mark replied once,
-    bulk delete leaving nothing behind but the Unibox thread, 405 on `POST /leads`;
-  - the lead page: its mailbox mail and reply, each linked to its Unibox thread; its campaign card;
+    bulk delete leaving nothing behind but the Inbox thread, 405 on `POST /leads`;
+  - the lead page: its mailbox mail and reply, each linked to its Inbox thread; its campaign card;
     history and replies; 404 for an unknown lead.
 
   44/44.
@@ -1671,7 +1861,7 @@ The admin panel needs nothing new (`BACKEND_API_BASE_URL` as before).
 - **Browser check, Phase 4** (2026-12-10, the same setup):
   - **Sidebar and tabs:** the tab order; the unread badge on MailCRM, cleared when the conversation
     is opened.
-  - **Unibox:**
+  - **Inbox:**
     - the IMAP-off notice with Sync now and Show older disabled;
     - Leads / All mail, and a status filter re-reading the list;
     - opening a conversation marks it read and puts it in the URL; a deep link opens it;
@@ -1681,7 +1871,7 @@ The admin panel needs nothing new (`BACKEND_API_BASE_URL` as before).
     - a reply with To, "Re:" and the quote, sent with Ctrl+Enter as HTML with `gmail_quote`;
     - a live update from another send.
   - **A lead:** breadcrumb, campaign, custom fields, the interaction labels, a row opened to "Open in
-    Unibox"; an unknown lead shows Not found.
+    Inbox"; an unknown lead shows Not found.
   - **Leads:**
     - search, the Bounced pill, the links;
     - the Bounced & invalid tab, with `?tab=bad` and its export link;
@@ -1728,7 +1918,7 @@ The admin panel needs nothing new (`BACKEND_API_BASE_URL` as before).
   from MailCRM:
   - three came from the extras smoke's leftover campaign, whose sent email changed the 7-day
     figures. The smoke now removes its campaigns at the end;
-  - one came from the Unibox section, now alone on its Settings tab. The page is too short to
+  - one came from the Inbox section, now alone on its Settings tab. The page is too short to
     scroll it to the top, so the check now also accepts the page scrolled to the bottom with the
     whole section in view.
 - **Extras smoke** (Phase 6, 2026-12-11, throwaway database, a scratch script). A local webhook
@@ -1797,15 +1987,30 @@ The admin panel needs nothing new (`BACKEND_API_BASE_URL` as before).
     strategy" link.
 
   48/48, with no console errors and no failed BFF calls.
-- **Tracking smoke** (`scripts/smoke-mailcrm-tracking.mjs`, Phase 7). A stand-in Beacon relay on
-  127.0.0.1 and the stand-in SMTP server, so nothing leaves the machine. It takes about five
-  minutes, because the sender looks for due emails once a minute. It proves:
-  - **DNS setup:** a mailbox's own hostname, the pending list `tls-ask` reads, Verify, and the
-    guard that hides everything but tracking links on that hostname;
-  - **Beacon:** connect and reuse, the links registered before each email, the signed events
-    coming back (opens, clicks, unsubscribes), Health's reconciliation, and disconnect.
+- **Tracking smoke** (`scripts/smoke-mailcrm-tracking.mjs`, rewritten 2026-12-11 for the removal of
+  the Beacon relay and DNS setup, §5E.3). The stand-in SMTP server only, so nothing leaves the
+  machine; about two minutes. Its mailbox starts with the old columns filled in (a tracking domain
+  and a "connected" Beacon), as a mailbox set up earlier would be. It proves:
+  - server info gives the one tracking address and nothing about DNS;
+  - the six Beacon and DNS setup routes, the Beacon intake, `tls-ask` and the tracking probe all
+    answer 404, and `trackingDomain` on a mailbox edit is a 400 that changes nothing;
+  - the mailbox and Health answers carry no Beacon or tracking-domain fields;
+  - a request on the old tracking hostname is answered normally (the guard is gone);
+  - the preview, and a real send, put the pixel, the tracked link and the unsubscribe link and
+    header on the app address, with no trace of the old hostname or relay;
+  - the pixel answers as an image webmail may show, and the link redirects;
+  - (2026-12-11) mail scanners are not counted (§5A.3), replaying what the owner's live test
+    recorded:
+    - Google's scanner gets the pixel, and Zoho's servers (IPv4 and IPv6) and Google's scanner are
+      sent on to the page, with no open, no click and no notification job;
+    - a person opening the email through Gmail's image proxy, and a person's click, each count once
+      and make their notification;
+    - an open from Zoho's network still counts.
 
-  Last run on 2026-12-11: 61/61.
+  The scanners and the stand-in people come in through `X-Forwarded-For` (the API trusts one proxy).
+  Last run on 2026-12-11: 29/29. Before the fix,
+  on the old code, the scanner part failed 5 of its 9 checks (24 passed, 5 failed): the scanner's
+  load was an open, the three scanner requests were clicks, and they queued 4 notification jobs.
 - **Operations smoke** (`scripts/smoke-mailcrm-ops.mjs`, Phase 7). A stand-in S3 bucket and a
   stand-in webhook receiver on 127.0.0.1. Its restore replaces every MailCRM table of the
   throwaway database. It proves:
@@ -1825,12 +2030,21 @@ The admin panel needs nothing new (`BACKEND_API_BASE_URL` as before).
 
   Last run on 2026-12-11 (after the queue-lock change): 69/69.
 - **Campaigns smoke** (`scripts/smoke-mailcrm-campaigns.mjs`, the parity gate). Every §13.2
-  campaign and lead rule, over real HTTP. A stand-in verification API and the stand-in SMTP server
+  campaign and lead rule, over real HTTP. A stand-in Mailtester Ninja and the stand-in SMTP server
   answer, and every campaign sends only on the day after tomorrow, so nothing is due during the
-  run. It takes about two minutes. It proves:
+  run. It takes about two minutes. Since 2026-12-11 start its API with
+  `MAILCRM_MAILTESTER_API_KEY=smoke-mailtester-key MAILCRM_MAILTESTER_URL=http://127.0.0.1:9197/ninja`;
+  without the key it stops and says so. It proves:
   - campaign defaults;
   - adding leads by hand: dedupe, skip duplicates, find-or-create, per-row values, the review's
     shape, replied leads skipped;
+  - email verification from env (2026-12-11):
+    - the view shows that the key is set, but never the key;
+    - the old body, a typed key and `/test-custom` are refused;
+    - switching on runs the connection test, and an answer without a verdict keeps it off;
+    - while it is off, Verify all is a 409 `VERIFICATION_OFF` whose message names
+      `POST /settings/email-verification`, not a screen (it has none since 2026-12-11);
+    - the env key is the one used, and Test passes;
   - verify after adding;
   - CSV imports:
     - the dialects and reserved columns, merges, the dry run;
@@ -1842,7 +2056,11 @@ The admin panel needs nothing new (`BACKEND_API_BASE_URL` as before).
   - search and bulk remove;
   - export;
   - stats;
-  - duplicate and delete;
+  - duplicate (a copy is not started) and delete;
+  - not started, then Start (2026-12-11): a lead added before Start gets no slot, the picker says
+    "not started", Start asks for the `campaign_resumed` rebuild and queues the waiting lead, a lead
+    added after Start is queued at once, and a campaign paused after it has sent is Paused, not
+    "Not started". 195/195 on 2026-12-11;
   - preview and test send;
   - every edit that asks for a queue rebuild, and the ones that don't;
   - nine deletes at once beside the rebuilds they ask for, all succeeding with no rebuild failing.
@@ -1859,8 +2077,10 @@ The admin panel needs nothing new (`BACKEND_API_BASE_URL` as before).
   - a rebuild asked for at the moment the running one finished could be lost;
   - a CSV row the parser couldn't read was always reported as row 2.
 
-  Last run on 2026-12-11: 187/187.
-- **Browser check, Phase 7** (2026-12-11, the same setup, plus a stand-in Beacon relay):
+  Last run on 2026-12-11, after the verification change: 201/201 (throwaway database, its own API).
+  With the `VERIFICATION_OFF` check, the same day: 202/202.
+- **Browser check, Phase 7** (2026-12-11, the same setup, plus a stand-in Beacon relay; its
+  mailbox-tracking part checked screens removed later that day, §5E.3):
   - **the tour:** opening on the first visit, keys, focus kept in the card, not again after a
     reload, restarted from Help;
   - **the Help menu:** keyboard, About with Copy details;
@@ -1878,16 +2098,114 @@ The admin panel needs nothing new (`BACKEND_API_BASE_URL` as before).
   30/30. The only failed calls were the deliberate ones (the wrong Beacon token and the wrong
   password). The Phase 4, 5 and 6 browser checks were run again on the Phase 7 build: 28/28,
   52/52 and 48/48.
+- **Browser check, one sending address** (2026-12-11, the same setup, one mailbox in env). It runs
+  the owner's whole path, from sign-in to the analytics:
+  - **Settings → Mailbox:**
+    - `/mailcrm/mailboxes` redirects to it, and Settings opens on it;
+    - a mailbox taken out of env is shown in a list and deleted with Delete;
+    - with one mailbox there is no list and the heading reads "Mailbox";
+    - Test connection, an Edit of the limits (checked in the database), and Pause with no "move the
+      leads" choice.
+  - **The campaign:**
+    - New campaign shows the address as text, pinned in the database, with tracking on;
+    - a step with a link, then a lead added on the campaign's Leads tab.
+  - **Not started, then Start:**
+    - the new campaign reads "Not started", with Start (disabled until the step) and no Pause;
+    - the added lead gets no slot, and the toast says it waits;
+    - the Queue tab says so, Settings has no "Pause this campaign" box, and the list shows Start;
+    - nothing is sent through a whole sender round;
+    - Start asks, sends `paused: false`, reads "Active" with Pause, and queues the lead;
+    - at the end, a lead added to the started campaign is queued at once.
+  - **The send:** the real sender sends it once a minute to the stand-in Zoho, with `{{name}}` filled
+    and the pixel and link rewritten.
+  - **Opens, clicks and the reply:**
+    - an open from the browser's own known IP isn't counted;
+    - an open and a click from another address are counted, and the link 302s to the page;
+    - a reply threaded on the sent Message-ID goes through the inbound code (IMAP is off there).
+  - **What the owner sees:**
+    - the campaign's Analytics reads 100% open, click and reply, and the lead's row shows the three
+      flags;
+    - the Inbox shows the reply;
+    - Analytics, Leads, Notifications → Preferences (the address as text once emails are on),
+      Schedule, Health, Queue, campaign Settings and Tips all load.
+  - **Errors:** none on any page, no console errors and no failed panel calls.
+
+  55/55, and the delete step 4/4 on the run that had the leftover mailbox. With Not started and Start
+  added: 76/76, and 76/76 again after the Beacon and DNS removal. A focused check of the screens that
+  removal changed (the mailbox details and Edit form showing one Tracking line, no radio buttons,
+  Save untouched by tracking, and no Beacon or tracking-domain card on Health, all for a mailbox whose
+  old columns were filled in): 13/13.
+- **Browser check, the Inbox name** (2026-12-11, the same setup, with one lead reply handed to the
+  inbound code; §1 "Inbox"):
+  - `/mailcrm/unibox` and `/mailcrm/unibox?thread=…` answer 307 to `/mailcrm/inbox` with the query
+    kept, before signing in and after, and an old link lands on the open conversation;
+  - the tab reads "Inbox", links to `/mailcrm/inbox` and shows as open; opening a conversation puts
+    `/mailcrm/inbox?thread=…` in the address bar;
+  - the lead page's mail reads "Inbox ↗" and "Open in Inbox →", links to the new address and opens
+    that conversation, and its hint names the Inbox;
+  - Settings → Setup has "Inbox sync", the API-key form's areas include "Inbox", and Health has
+    "Inbox and replies";
+  - "Unibox" appears on no page: Analytics, Campaigns, Leads, Inbox, Schedule, Notifications, every
+    Settings tab, Health and the lead page;
+  - no page, console or panel-call errors.
+
+  34/34. A first run got 33/34 because the check read the Inbox while its loading skeleton was still
+  showing (fixed in the check). The n8n static checks pass with the new names, and the built node
+  lists the resource as "Inbox" (value `unibox`).
+- **Browser check, AI, verification and notification emails off the panel** (2026-12-11, the same
+  setup, with a feature-error and a reply notification, and two leads marked in the database as
+  checked, one invalid and one valid; §1 "AI, verification, notification emails"):
+  - **Settings:**
+    - the tabs are Mailbox, General, Setup and Integrating, and no tab has an AI, verification or
+      notifications section;
+    - an old `#features` link and `?section=ai`, `verification` or `notifications` open Mailbox, with
+      the query dropped; `?section=api-keys` still opens Integrating.
+  - **Notifications:**
+    - the tabs are All and Unread only, and an old `?tab=preferences` shows All;
+    - a feature error's notification opens nothing and is marked read: in the database too, and the
+      Unread count drops;
+    - a reply's still opens its lead.
+  - **Health:** five checks: Sending (SMTP), Inbox and replies, Mailbox status, Active settings and
+    Scheduling engine.
+  - **A campaign's Leads tab:**
+    - no Verified filter row, no Verify button, and no result on the two checked leads;
+    - neither the add card nor the review has "Verify emails after adding";
+    - adding a lead sends no `verifyEmails`, and the lead is not set to pending.
+  - **Leads:**
+    - the column reads "Enrollments", and Bounced & invalid still lists the invalid lead;
+    - Save & recover sends `verifyEmail: false`; the lead gets its new address with
+      `verification_status` null, and the toast says nothing about a check;
+    - the lead page shows no result.
+  - **The tour,** in a browser that has never seen it: the Leads step has no verification line and
+    its tip says to clean the list; the last step has no AI labels.
+  - **Tips:** the list-cleaning rule no longer points at Settings → Features.
+  - **Words:** the removed screens' words (Email verification, AI features, Verify all, Email
+    notifications, Events to email, Preferences, Features, the env key names and more) are on no
+    MailCRM page, shown or hidden. The one exception is the API-key form's Settings area (§1).
+  - **Calls:** in 247 calls, neither the browser nor the panel's server asked the API for
+    `settings/ai`, `settings/email-verification`, `notifications/config` or a check (read from the
+    test API's log).
+  - no page, console or panel-call errors.
+
+  62/62. The first run got 56/62. Two failures were bugs in the check: `/AI/i` matched "Mailbox", and
+  the column headings are upper-cased by CSS. The other four were the API-key area text above, found
+  on each Settings tab. The panel's `npx tsc --noEmit`, eslint on the MailCRM files, `npm run build`
+  and `npm run check:wacrm` pass.
 - **n8n node** (`n8n-nodes-mailcrm/`):
   - `node test/static.mjs`: every static check passed, and the parity table covers Quickly's 111
-    operations;
-  - `test/live.mjs` against the test API, with keys of different scopes: 65/65, in 176 API calls.
+    operations (101 mapped, 10 left out since 2026-12-11);
+  - `test/live.mjs` against the test API, with keys of different scopes and a mail sink on the
+    mailboxes' SMTP: 64/64, in 169 API calls (2026-12-11, after the verification change).
+    - The first run that day got 61 passed and 3 failed. Two steps still asked for the AI provider
+      list, removed with the AI-from-env change; they now check the env-based settings instead.
+    - The third failure, Inbox → Send Email, failed for want of a mail sink. Test mode never
+      simulates an Inbox reply, so that step always needs a mail server.
 - **By hand** (Phase 1, on preprod; its migrations are applied there since 2026-12-11):
   1. Create a Zoho app password for the address and turn on IMAP Access (§4.2).
   2. Set `MAILCRM_TEST_TO=<your address>` and the address in `MAILCRM_MAILBOXES`, plus the server
      variables if the account isn't in Zoho's India data centre. Restart.
   3. Log in as the owner. MailCRM shows under WACRM; an employee gets 403 at `/mailcrm`.
-  4. Mailboxes lists the address as Zoho Mail.
+  4. Settings → Mailbox shows the address as Zoho Mail.
      - Test connection passes SMTP and IMAP.
      - Send test arrives at `MAILCRM_TEST_TO`.
      - Diagnose shows every stage passing.
@@ -1901,10 +2219,10 @@ The admin panel needs nothing new (`BACKEND_API_BASE_URL` as before).
 | 1. Foundation | Env and migration, durable job runner, the Zoho SMTP transport and Diagnose, env-mailbox sync, owner gating, sidebar, BFF, the Mailboxes page | **Built 2026-12-10**, Zoho only (migrated and smoke-tested on a throwaway database only) |
 | 2. Leads and campaigns | Leads, CSV (sync and async), campaigns, steps, variants, personalized steps, rendering, preview and test | **Built 2026-12-10**, backend and panel (smoke- and browser-checked on a throwaway database) |
 | 3. Queue engine | Projection, strategies, recalculation, horizon, audit, send worker, pre-send hook, tracking and unsubscribe, bounces, Schedule, the campaign Queue tab | **Built 2026-12-10**, backend and panel (smoke- and browser-checked on a throwaway database) |
-| 4. Inbound | IMAP sync of the Zoho mailboxes; reply and bounce detection; Unibox with live updates; lead timeline; Leads page and recovery | **Built 2026-12-10**, backend and panel (smoke- and browser-checked on a throwaway database; IMAP not yet tried against Zoho) |
-| 5. Insight | Analytics (the account and each campaign), the 9 health checks (Quickly's 11 without the Google and Microsoft OAuth ones), notifications and their preferences (and emails from a chosen mailbox), sidebar badges, the retention sweep | **Built 2026-12-11**, backend and panel (smoke- and browser-checked on a throwaway database) |
-| 6. Extras | AI classification (provider registry), email verification (built-in and custom), webhooks, known IPs; Settings in Quickly's five tabs | **Built 2026-12-11**, backend and panel (smoke-, engine- and browser-checked on a throwaway database; no real AI provider or Mailtester call yet) |
-| 7. Operations | Tracking domains and Beacon, backups, API keys, MCP, n8n, test mode and time offset, onboarding, deliverability tips, Help menu | **Built 2026-12-11**, backend, panel and n8n node (smoke-, browser- and n8n-checked on a throwaway database, with stand-ins for the Beacon relay and the S3 bucket) |
+| 4. Inbound | IMAP sync of the Zoho mailboxes; reply and bounce detection; Inbox with live updates; lead timeline; Leads page and recovery | **Built 2026-12-10**, backend and panel (smoke- and browser-checked on a throwaway database; IMAP not yet tried against Zoho) |
+| 5. Insight | Analytics (the account and each campaign), the 9 health checks (Quickly's 11 without the Google and Microsoft OAuth ones; 5 on the panel since 2026-12-11, §5C.3), notifications and their preferences (and emails from a chosen mailbox; the preferences' screen removed 2026-12-11), sidebar badges, the retention sweep | **Built 2026-12-11**, backend and panel (smoke- and browser-checked on a throwaway database) |
+| 6. Extras | AI classification (provider registry), email verification (built-in and custom; custom removed 2026-12-11, §5D.2), webhooks, known IPs (their screens removed 2026-12-11, and the AI and verification screens later that day, §1); Settings in Quickly's five tabs (four since 2026-12-11) | **Built 2026-12-11**, backend and panel (smoke-, engine- and browser-checked on a throwaway database; no real AI provider or Mailtester call yet) |
+| 7. Operations | Tracking domains and Beacon (removed 2026-12-11, §5E.3), backups, API keys, MCP, n8n, test mode and time offset (the Backups, MCP and Dev screens removed 2026-12-11), onboarding, deliverability tips, Help menu | **Built 2026-12-11**, backend, panel and n8n node (smoke-, browser- and n8n-checked on a throwaway database, with stand-ins for the Beacon relay and the S3 bucket) |
 
 ## 13. Parity checklist
 
@@ -1917,12 +2235,12 @@ mailboxes added or credentials edited in the panel.
 - [x] Test-mode banner reads the right field (Phase 7) · [x] no blank toasts · [x] no undefined button variants
 - [x] Deep links keep the section (`?section=`, `?mailbox=`, `?tab=`; Phase 5) · [x] hidden sections left out of the table of contents (Phase 6)
 - [x] Webhook toggle labelled by state (Phase 6) · [x] AI key never in a URL: the model list is a POST (Phase 6) · [x] real `nextSendAt` (Phase 3)
-- [x] Rate limits on every route · [x] `lead.verification_changed` and `feature.error` subscribable (the event list and notification preferences, Phase 5)
+- [x] Rate limits on every route · [x] `lead.verification_changed` and `feature.error` subscribable (the event list and notification preferences, Phase 5; the preferences have no screen since 2026-12-11, and the API keeps them)
 - [–] Office 365 disconnect keeps the provider (no Office 365) · [x] unpause releases only the mailbox's own pauses
 - [x] Single lead delete removes notifications and unsubscribe tokens (Phase 4) · [x] secrets masked in answers (none in them at all)
-- [x] API-key scopes enforced (Phase 7) · [x] webhook HMAC `X-MailCRM-Signature` (Phase 6) · [x] notification click routes exist (Phase 5; a feature error opens its Settings section, Phase 6)
+- [x] API-key scopes enforced (Phase 7) · [x] webhook HMAC `X-MailCRM-Signature` (Phase 6) · [x] notification click routes exist (Phase 5; a feature error opened its Settings section, Phase 6, and opens nothing since those sections went, 2026-12-11)
 - [x] A saved AI key is sent only to its own provider · [x] webhook secrets never returned · [x] only a 2xx counts as a delivered webhook (Quickly counted a redirect) (Phase 6)
-- [x] Verification: an answer without a verdict is unknown, not invalid · [x] five failures in a row stop the run · [x] no lead left pending while verification is off · [x] a custom test passes only with a real verdict (Phase 6)
+- [x] Verification: an answer without a verdict is unknown, not invalid · [x] five failures in a row stop the run · [x] no lead left pending while verification is off · [–] a custom test passes only with a real verdict (Phase 6; the custom API was removed on 2026-12-11, §5D.2)
 - [x] AI labels written with a space ("not interested") or after a `<think>` block are read (Phase 6)
 - [x] Lead filters on the server (select-all with filters) · [x] `ConfirmDialog` / `McModal`, never `window.confirm`
 - [x] "Needs writing" reachable: Quickly compared two counts that never overlap (sendable leads vs leads waiting for writing)
@@ -1951,7 +2269,7 @@ mailboxes added or credentials edited in the panel.
 
 **Campaigns, personalized steps, previews, leads, import, verification, export** (Phase 2; proved over HTTP by the campaigns smoke in §11, unless a row names another phase)
 - [x] Campaign stats (total_leads schedule-eligible, sent, scheduled, open/click rates of sent, replies without OOO/auto-reply, sequences, bounced, unsubscribed, needs_custom_email)
-- [x] Duplicate: "<name> (Copy)" with settings, mailboxes and steps; no variants, priority, paused or leads
+- [x] Duplicate: "<name> (Copy)" with settings, mailboxes and steps; no variants, priority or leads. Unlike Quickly the copy is paused, i.e. not started (owner, 2026-12-11)
 - [x] Delete: unsubscribe tokens and cascades, then orphan leads with their logs and replies
 - [x] Custom email write: 400 on a terminal enrollment; `wait_for_all` activates when all are written; `asap` on the first write; each write recalculates
 - [x] Variant endpoints refuse personalized steps (400)
@@ -1967,18 +2285,18 @@ mailboxes added or credentials edited in the panel.
 - [x] Global export columns; bulk delete in batches of 1000 across notifications, tokens, logs, replies, slots, enrollments (Phase 4)
 - [x] Recover: new email, MX provider reset, every enrollment active, verification pending once verification exists (Phase 6); codes not_found / empty_email / duplicate_email (409); recovery CSV; mark replied (Phase 4)
 
-**Schedule, Unibox, analytics, settings, backups, webhooks, health, API keys** (Phases 3–7)
+**Schedule, Inbox, analytics, settings, backups, webhooks, health, API keys** (Phases 3–7)
 - [x] Schedule sent/scheduled filters (`days_back`, `days_ahead`, limit ≤5000, offset, include_body/events, campaign, q); scheduled = unpaused active/contacted; detail content resolution and events (Phase 3)
 - [x] Campaign queue, queue summary (per day, per mailbox, leads missing a step) and per-campaign recalculation; recalculate-all queued or `?sync`; test mode, time offset (writes in development mode only), scheduling strategy (rebuilds) (Phase 3)
-- [x] Unibox send with In-Reply-To, mirrored, SSE `unibox.thread.updated` (Phase 4)
+- [x] Inbox send with In-Reply-To, mirrored, SSE `unibox.thread.updated` (Phase 4)
 - [–] Gmail push (Pub/Sub) and Graph change notifications: IMAP polling only
 - [x] Analytics summary per day (in the owner's time zone: fix); campaigns table and sorts; open and click rates from opened and clicked emails, so never over 100% (fix) (Phase 5)
-- [x] AI and verification refuse enabling until tested; changed settings need a new test; verification test-custom (≤20, sampling, result fields). The test doesn't save the mapping: Save does, and a tested mapping may be switched on (Phase 6)
+- [x] AI and verification refuse enabling until tested; changed settings need a new test (Phase 6; since 2026-12-11 both read their key from env, and a changed env key needs a new test) · [–] verification test-custom (≤20, sampling, result fields; the test didn't save the mapping): removed with the custom API on 2026-12-11 (§5D.2)
 - [x] Known IPs (upsert, 7-day expiry, `is_current`, the heartbeat with the browser's address) (Phase 6)
 - [x] Pre-send hook URL rules (https, or http to localhost), SSRF check at save and per request, sealed secret, `clearSecret`, empty URL = off (Phase 3; the env override is dropped)
 - [x] Backups: config (cron, copies kept in the private S3 bucket with the newest 10 kept, rather than on the server's disk, webhook), encryption (≥8 chars, hint ≤200), download modes, restore metadata → preview (15 minutes, for the admin who uploaded) → execute (once) (Phase 7; the operations smoke and `mailcrm-backup.test.ts`)
 - [x] Webhook delivery (payload, Bearer + HMAC + `X-MailCRM-Delivery`, `<`/`>` stripped, SSRF re-check, notification dispatch) (Phase 6)
-- [x] Health payload (version, queue, backlog, pool, SMTP, mailboxes, tracking, Beacon, sync, AI, verification, test mode; no OAuth tokens), 15 s cache and `?refresh` (Phase 5; the Beacon fields since Phase 7)
+- [x] Health payload (version, queue, backlog, pool, SMTP, mailboxes, sync, AI, verification, test mode; no OAuth tokens), 15 s cache and `?refresh` (Phase 5; no tracking-domain or Beacon fields since 2026-12-11, §5E.3)
 - [x] API keys `mc_` + 48-byte token, 12-char prefix, hash only, shown once, soft revoke
 
 ### 13.3 UI
@@ -1990,14 +2308,14 @@ mailboxes added or credentials edited in the panel.
 **Mailboxes** (Phase 1)
 - [x] Cards: avatar (the address's initial), warm-up stage, sent today / effective cap, status badge, detached badge
 - [–] Provider mark and token-expired badge: one provider, no tokens
-- [x] Detail: banners, today's progress, settings, warm-up, tracking domain, date added
+- [x] Detail: banners, today's progress, settings, warm-up, tracking (always the app address), date added
 - [x] Actions: Edit, Pause (modal), Resume, Delete (offers to reassign when used)
 - [–] Reconnect, Copy connect URL: no OAuth
 - [x] Edit: read-only email, sender name, the Zoho connection read-only with the last send error, limits 1–1000 / 1–120 / 0–10 in 0.5, warm-up with explanation, Keep / Discard / Save
 - [x] Edit: Diagnose and Send test
 - [–] Add modal (provider choice, OAuth notes, SMTP/IMAP fields, Diagnose unsaved settings, create → credentials → test → test send): mailboxes come from env only
 - [x] Diagnose report: stages with raw lines, verdict, hints, copy, suggested mode with the `MAILCRM_SMTP_PORT` to set, countdown after a 429
-- [x] Tracking options: app default / Beacon / DNS with CNAME and 5 verify tries 8 s apart, legacy-domain notice, reuse another mailbox's tracker, leaving Beacon blocked until disconnected; a hostname saved only once Verify passes (Phase 7)
+- [–] Tracking options (app default / Beacon / DNS): built in Phase 7, then removed by the owner on 2026-12-11; every mailbox uses the app address (§5E.3)
 
 **Campaigns, New campaign, the campaign page, Schedule, Settings** (Phases 2–3; browser check in §11)
 - [x] Campaigns list:
@@ -2005,7 +2323,8 @@ mailboxes added or credentials edited in the panel.
   - search, sort, paging;
   - drag reorder (keyboard too) only in priority order, with no search and at most 1000 campaigns, then "Save priority order";
   - status badges and the progress breakdown;
-  - pause/resume, duplicate (toast) and delete, each confirmed.
+  - pause/resume, duplicate (toast) and delete, each confirmed;
+  - (beyond Quickly, owner 2026-12-11) "Not started" and Start, confirmed.
 - [x] New campaign:
   - name, mailboxes with their daily cap, days (Mon–Fri), 09:00–17:00;
   - searchable time zones with offsets (at most 100 results, the browser's by default);
@@ -2033,7 +2352,7 @@ mailboxes added or credentials edited in the panel.
   - select-all with exclusions and bulk remove;
   - columns: email → queue, name, badges, stage, mailbox, provider pill, custom fields edited in place (Enter/Escape), added, sending switch, interest, remove;
   - pages of 100.
-- [x] Leads tab verification: "Verify all" with the re-verify confirm and 5 s polling that toasts each result, "verify after adding", the verified filter with counts, a badge per lead (Phase 6)
+- [–] Leads tab verification: "Verify all" with the re-verify confirm and 5 s polling that toasts each result, "verify after adding", the verified filter with counts, a badge per lead (Phase 6). **Removed from the panel later on 2026-12-11 (owner):** all of it, with the result badge on the Leads list and a lead's page; the API keeps verification (§5D.2)
 - [x] Queue tab:
   - Recalculate, and the lead filter chip;
   - summary with the incomplete-leads warning, the range, and the collapsible load per day and per mailbox;
@@ -2047,18 +2366,18 @@ mailboxes added or credentials edited in the panel.
   - Recalculate all, polled up to 120 s;
   - lists grouped by date in the campaign's zone, row detail, full preview, load more by 200.
 - [x] Schedule: Validate queue (Phase 3; browser-checked in Phase 5)
-- [x] Settings, part: scheduling strategy (confirmed when campaigns have leads), test mode, pre-send hook, time offset (development), "On this page"
+- [x] Settings, part: scheduling strategy (confirmed when campaigns have leads), test mode, pre-send hook, time offset (development), "On this page". **Changed 2026-12-11 (owner):** [–] test mode and the time offset left Settings with the Dev tab; test mode is turned off from its banner (§5A.5)
 - [x] Settings → Queue engine: mode, latch, audit mode, last audit and incidents, run now, switch engines (Phase 3; browser-checked in Phase 5)
-- [x] Settings → Unibox: the sync interval, 1–60 (the API in Phase 4, the Settings section in Phase 5) · [x] Settings → Notifications: whether emails are on, links to the list and the preferences (Phase 5)
-- [x] Settings navigation: Quickly's five tabs in the hash, `?section=` opening the right tab, "On this page" per tab with scroll-spy (Phase 6)
-- [x] Settings → Known IPs: the dialog, add with the format check, "(you)", remove (Phase 6)
-- [x] Settings → AI: the feature card, its on switch gated by a test, provider and model pickers (≤50, free text, loaded by themselves), the key, the unsaved notice, test, save (Phase 6)
-- [x] Settings → Email verification: Mailtester's key, or the custom API's five steps (URL with `{email}`, method, response preview, field, good and bad values, a test of up to 10 addresses with its decision table) (Phase 6)
-- [x] Settings → Webhooks: add (URL, secret, description, every event or a grouped pick with select-all and its mixed state, empty pick refused), the list (active dot, event chips), enable/disable labelled by state, edit in place, test, simulate with the payload, delete (Phase 6)
-- [x] Settings, the rest: About (version, mode, Copy details), Backups, API keys (shown once, copy, expiry, revoke), MCP (endpoint, tools, client config) (Phase 7)
+- [x] Settings → Inbox sync: the sync interval, 1–60 (the API in Phase 4, the Settings section in Phase 5) · [–] Settings → Notifications: whether emails are on, links to the list and the preferences (Phase 5; removed from the panel later on 2026-12-11 (owner), with the Features tab)
+- [x] Settings navigation: Quickly's five tabs in the hash, `?section=` opening the right tab, "On this page" per tab with scroll-spy (Phase 6; [–] the Dev and Features tabs, removed 2026-12-11: an old `#dev` or `#features`, or a removed section, opens Mailbox)
+- [–] Settings → Known IPs: the dialog, add with the format check, "(you)", remove (Phase 6; the screen was removed by the owner on 2026-12-11, and the API keeps the list, §5D.4)
+- [–] Settings → AI: the feature card, its on switch gated by a test, provider and model pickers (≤50, free text, loaded by themselves), the key, the unsaved notice, test, save (Phase 6). **Changed 2026-12-11 (owner):** the provider, model and key come from env (Groq, `AUTOFILL_API_KEY` / `AUTOFILL_MODEL`) and are shown read-only; the on switch runs the test itself; [–] the provider and model pickers, the key field and Save. **Removed from the panel later on 2026-12-11 (owner):** the whole card, with the Features tab and Health's AI check; the API keeps the classifier and its settings (§5D.1)
+- [–] Settings → Email verification: Mailtester's key, or the custom API's five steps (URL with `{email}`, method, response preview, field, good and bad values, a test of up to 10 addresses with its decision table) (Phase 6). **Changed 2026-12-11 (owner):** the key comes from env (`MAILCRM_MAILTESTER_API_KEY`) and is shown only as set or not; the on switch runs the test itself; Test connection and the last error stay; [–] the key field and the custom API's five steps (§5D.2). **Removed from the panel later on 2026-12-11 (owner):** the whole card, with the Features tab and Health's check; the API keeps verification (§5D.2)
+- [–] Settings → Webhooks: add (URL, secret, description, every event or a grouped pick with select-all and its mixed state, empty pick refused), the list (active dot, event chips), enable/disable labelled by state, edit in place, test, simulate with the payload, delete (Phase 6; the screen was removed by the owner on 2026-12-11, and the API keeps webhooks, §5D.3)
+- [x] Settings, the rest: About (version, mode, Copy details), API keys (shown once, copy, expiry, revoke) (Phase 7) · [–] Backups and MCP (endpoint, tools, client config): their screens were removed by the owner on 2026-12-11 (§5E.5, §5E.2)
 - [–] Settings → Gmail push topic and token: IMAP polling only
 
-**Leads, Lead detail, Unibox** (Phase 4; browser check in §11)
+**Leads, Lead detail, Inbox** (Phase 4; browser check in §11)
 - [x] Leads page:
   - tabs All and Bounced & invalid, with counts;
   - export, and a recovery CSV (confirmed);
@@ -2067,8 +2386,8 @@ mailboxes added or credentials edited in the panel.
   - select-all with exclusions;
   - columns: email link, name, check and enrollment pills (+N), campaign chips, mailbox per campaign, enrolled;
   - Bounced & invalid: new address, "Save & recover", "Active only".
-- [x] Lead detail: breadcrumb, check and provider chips; campaign cards (status, interest, opened / clicked / replied, paused, enrolled); custom fields; interactions opening to channel, campaign, time, Message-ID, snippet and "Open in Unibox"; error state
-- [x] Unibox:
+- [x] Lead detail: breadcrumb, check and provider chips; campaign cards (status, interest, opened / clicked / replied, paused, enrolled); custom fields; interactions opening to channel, campaign, time, Message-ID, snippet and "Open in Inbox"; error state
+- [x] Inbox:
   - total, Leads / All toggle, 12-value status filter, infinite scroll by 25;
   - rows: mailbox, status chip, unread dot, subject, lead, snippet, time;
   - "Show older" (7 days); the first sync starts by itself when empty and is polled every 2 s; "Sync now" shown (Quickly hid it);
@@ -2084,10 +2403,10 @@ mailboxes added or credentials edited in the panel.
   - campaign include search (250 ms) with chips, keyboard-operable;
   - the table: search, sort, 50 a page; name, leads, sent, pending, progress, replies, reply / open / click rates; empty states.
 - [x] Notifications:
-  - mark all read; tabs All, Unread, Preferences (in the URL); search; category pills Email, Leads, System;
+  - mark all read; tabs All, Unread (in the URL; [–] Preferences, removed 2026-12-11); search; category pills Email, Leads, System;
   - an icon per event, "New", time ago; `**bold**` / `*italic*` shown as such (Quickly showed the asterisks);
   - a click marks it read and opens its lead, campaign or mailbox (route fixed); delete; load more;
-  - preferences: email on or off, address, rate per hour, sending mailbox, every event or a picked set (all 18, grouped).
+  - [–] preferences: email on or off, address, rate per hour, sending mailbox, every event or a picked set (all 18, grouped). Removed from the panel on 2026-12-11 (owner); the API keeps them (§5C.2).
 - [x] Health: the checks with issues, fixes and "Fix it" links; mute per check (this browser) and "Unmute all"; the overall banner, "checked X ago", refresh every 5 minutes
 - [–] Health: the Google OAuth and Microsoft OAuth checks (Zoho only)
 - [x] Deliverability tips: 4 topics, 17 numbered rules with tags, the quick-reference table (Phase 7)
@@ -2134,14 +2453,14 @@ mailboxes added or credentials edited in the panel.
 - [x] Outcomes: bounce / invalid recipient, auth / permission (pause, `token_expired`), transient (keep; `inbox.send_failing` after 3), success (ids stored, slot deleted, contacted / completed)
 - [x] Events only after the commit (fix); a step with a log row is never resent, and an interrupted send is settled, not resent (new)
 - [x] Test mode: simulated sends with simulated opens (40 %), clicks (half) and replies (15 %, through the real reply handling: fix); never delivers (fix)
-- [x] Tracking: absolute http(s) hrefs rewritten (not mailto, #, tel, relative, or our own), bare URLs linked, 16-byte click tokens and 8-byte pixel tokens, pixel before `</body>`; opens deduped per log + IP for 5 s under a row lock; known IPs skipped; a click doesn't set opened; unknown click 404
+- [x] Tracking: absolute http(s) hrefs rewritten (not mailto, #, tel, relative, or our own), bare URLs linked, 16-byte click tokens and 8-byte pixel tokens, pixel before `</body>`; opens deduped per log + IP for 5 s under a row lock; known IPs skipped; a click doesn't set opened; unknown click 404; mail scanners skipped (new, owner 2026-12-11: Google's delivery scanner, and clicks from Zoho's network; `mailcrm-scanners.test.ts`, §5A.3)
 - [x] Unsubscribe: invalid 404, already-done page, unsubscribed + interest cleared + slots deleted + events; one-click POST (fix) and the real old status in the event (fix); TLS ask
 - [x] Pre-send hook: 3 s timeout, hold retry 6 h default / 7 days max, 30-day reuse, payload and contact fields with size caps, `v1=` HMAC, headers, strict address check per request, error texts, errors never reused, decision kept on the lead, deny pauses + drops + `lead.status_changed`, hold / on-error, never in test mode
 - [x] Queue audit and failsafe: issue codes, incidents (updated in place, resolved by a clean audit, 30 days / 500), score, repair trial kept only if strictly better, three wins in 7 days or a failed rebuild switch to legacy, the owner switches back, hashed ids; `validate-queue` (unit test `mailcrm-queue-audit.test.ts`, audit check in §11)
 - [x] Fixes: a switch of engine mode rebuilds at once; the horizon extension counts what it adds
-- [x] Client IP only from trusted proxies (`MAILCRM_TRUSTED_PROXIES`, headers in Quickly's order, lists read from the right: fix; `mailcrm-client-ip.test.ts`) · [x] Beacon: links registered before each email (250 a request, 45 s), the full resync from Health, signed events in (the tracking smoke) (Phase 7)
+- [x] Client IP only from trusted proxies (`MAILCRM_TRUSTED_PROXIES`, headers in Quickly's order, lists read from the right: fix; `mailcrm-client-ip.test.ts`) · [–] Beacon: removed 2026-12-11 (§5E.3)
 
-**Unibox sync** (Phase 4; unit test `mailcrm-unibox.test.ts`, smoke in §11)
+**Inbox sync** (Phase 4; unit test `mailcrm-unibox.test.ts`, smoke in §11)
 - [x] IMAP: skipped without `MAILCRM_IMAP_HOST`, INBOX read-only, UIDVALIDITY reset, at most 200 a run (oldest first: fix, Quickly lost the rest), the mailbox's own mail skipped, key `{uidvalidity}:{uid}`, threading through the In-Reply-To/References of known messages, `imap_auth_failed` / `imap_sync_failed` only on a change of state (fix)
 - [x] Limits: first sync 7 days, thread view 200, four mailboxes at once, one sync per mailbox, paused mailboxes keep syncing; Show older 7 days (up to 60)
 - [x] Snippet 180 characters without quotes, signatures or preview text; the notification count is the number of unread lead threads
@@ -2151,7 +2470,7 @@ mailboxes added or credentials edited in the panel.
 - [–] Gmail History and push, Graph delta and subscriptions, OAuth token refresh: IMAP only
 
 **Notifications and retention** (Phase 5; unit test `mailcrm-insight.test.ts`, smoke in §11)
-- [x] Every event queues a `notification_dispatch` job (3 tries): an in-app row for every owner, then an email only when it's on and the event is picked (none = all)
+- [x] Every event queues a `notification_dispatch` job (3 tries): an in-app row for every owner, then an email only when it's on and the event is picked (none = all). **Changed 2026-12-11 (owner):** [–] `email.sent` makes no notification (webhooks still get it)
 - [x] Hourly cap, counted only when the email goes out; the body ends with "View in MailCRM" links (`MAILCRM_PANEL_URL`); sent from the chosen MailCRM mailbox (Quickly used the owner's Google or Microsoft login)
 - [x] Quickly's per-event texts, with its slips fixed: the `email.sent` precedence bug, the status-change keys, the verification change read as an AI label, leads named by id
 - [x] Retention: opens and clicks after 365 days, notifications after 90; batches of 5000, each its own statement; 0 days turns a part off; 03:15 nightly on the owner clock
@@ -2162,7 +2481,7 @@ mailboxes added or credentials edited in the panel.
 - [x] AI errors: the key scrubbed, the last error kept (500 characters), `feature.error`; the key test "Say 'Hello'"
 - [x] Webhooks: one job per matching webhook (5 tries, 30 s / 1 / 2 / 4 minutes apart), the timestamp set per attempt, 10 s timeout, no redirects, the address checked again per request, `<` and `>` stripped, a sample payload per event, `campaign_id` on `lead.replied` (fix)
 - [x] Mailtester: its URL, 15 s, 3 tries, a 429 waiting 3·(n+1) s, an error 2 s; Quickly's mapping, and an answer without a verdict counted as unknown (fix)
-- [x] Custom verification: `{email}`, the strict address check, no redirects, GET or POST, the dot path compared ignoring case
+- [–] Custom verification: `{email}`, the strict address check, no redirects, GET or POST, the dot path compared ignoring case (built in Phase 6, removed by the owner on 2026-12-11, §5D.2)
 - [x] The verification run: one lead at a time; invalid or risky drop the lead's slots in every campaign (the result belongs to the lead); the rest planned as each part finishes (about 20 s; Quickly flushed every 60 s); `feature.error` on a failure; five failures in a row stop the run (fix)
 
 **CSV, MX, personalized reconcile and backup** (Phases 2 and 7)
@@ -2185,50 +2504,73 @@ mailboxes added or credentials edited in the panel.
   (PostgreSQL 18.6), with WACRM's 0054 between them. The preprod API doesn't run MailCRM code yet,
   because the code isn't committed or deployed, so the tables stay empty until it is. Production has
   none of these migrations.
-- **Not tried against Zoho itself yet.** The automated tests use a stand-in SMTP server, and the
-  IMAP sync has only been exercised by handing messages to the inbound code. The first real check is
-  the by-hand run (§11) with the owner's app password, plus a reply to a test send.
-- **No real AI provider or Mailtester call yet.** The checks used stand-ins for both. The first
-  real check is the owner's own key with Test connection in Settings.
-- **AI providers on the API's own machine can't be used.** "Ollama" means Ollama's cloud API.
-  Local model servers (Ollama, LM Studio, llamafile, llama.cpp, vLLM), which Quickly could reach
-  through its AI library, aren't reachable. AWS Bedrock takes a Bedrock API key and a region (not
-  IAM access keys).
+- **Zoho and Gmail by hand, once.** On 2026-12-11 a laptop API reached the owner's Zoho mailbox:
+  the SMTP and IMAP logins passed (IMAP after the owner turned on IMAP Access). Behind a Cloudflare
+  quick tunnel it sent a tracked campaign to Gmail:
+  - Gmail's image fetch counted the open, from a Google address 19 s after the send;
+  - the link click was counted and redirected;
+  - the reply was read by the IMAP sync and recorded.
+
+  The automated tests still use a stand-in SMTP server and hand replies to the inbound code.
+- **Opens, clicks and replies on a local API.** A run on a laptop shows 0% with nothing broken,
+  for these reasons:
+  - **Tracking is off by default.** A new campaign has "Track email opens" and "Track link clicks"
+    off (as in Quickly), so nothing is rewritten; Analytics says "Not tracked". Turn them on in the
+    campaign's Settings before it sends.
+  - **The links point at the laptop.** With `MAILCRM_PUBLIC_BASE_URL` blank they use `APP_BASE_URL`,
+    e.g. `http://localhost:8080`. A lead's mail app (and Gmail's or Zoho's image proxy) can't
+    reach that, so no open or click arrives. They need a public https address: the deployed API,
+    or a tunnel to the laptop. **Not ngrok's free plan:** it answers any browser-like request
+    (Gmail's image proxy included) with its "You are about to visit" page, so the pixel never
+    reaches the API and a click needs an extra "Visit Site". A Cloudflare quick tunnel
+    (`cloudflared tunnel --url http://localhost:8080`) has no such page.
+  - **Your own opens don't count.** Opening a test email in the browser the panel runs in comes
+    from a known IP (§5D.4), which is skipped.
+  - **Replies:** with `MAILCRM_TEST_TO` set, every email goes to that address, and mail from the
+    mailbox's own address is skipped, so replying to yourself is never a reply. A reply must come
+    from the lead's address, or in the thread, and is seen at the next sync (5 minutes, or Inbox →
+    Sync now).
+- **No real AI provider or Mailtester call yet.** The checks used stand-ins for both. With their
+  screens gone (2026-12-11), the first real check would be the API's test route
+  (`POST /settings/ai/:id/verify`, `POST /settings/email-verification/test`), with the key set.
+- **One AI provider: Groq, from env.** Using another provider (or a model server on the API's own
+  machine) means a code change to `AI_ENV` and its env variables; the request shapes for Quickly's
+  19 providers are still in `ai/providers.ts`.
 - **AI labels only new replies:** a reply that arrived before the classifier was switched on isn't
   labelled afterwards (as in Quickly).
-- **Webhooks and the custom verification API must use https.** One on the API's own machine works
-  only in development mode.
+- **Webhooks must use https.** One on the API's own machine works only in development mode.
+- **Since 2026-12-11 some settings can be reached only through the API, not the panel.** That
+  covers webhooks, known IPs, the MCP setup, backups and test mode on, and (later that day) the AI
+  classifier, email verification and the notification emails. Restore can't be reached at
+  all without a screen, since API keys can't use it. Before bringing a screen back, ask the owner.
 - **Known IPs only catch the owner's own address.** A mail app that loads images through a proxy
   (Gmail, Apple Mail Privacy Protection) opens the pixel from the proxy's address, which no list
   can know. The "(you)" address is the one the panel's server sees for the browser.
 - **Replies are read by polling.** Zoho has no push for IMAP, so a reply is seen at the next sync
-  (every 5 minutes by default; Settings → Unibox). A follow-up due inside that gap can still go out.
+  (every 5 minutes by default; Settings → Inbox sync). A follow-up due inside that gap can still go out.
   Only INBOX is read: a reply that Zoho files elsewhere (spam, a filter's folder) isn't seen.
-- **Unibox status filters** only match conversations that began with a campaign email (Quickly's
+- **Inbox status filters** only match conversations that began with a campaign email (Quickly's
   rule); a lead's own first email shows under "All statuses".
-- **The Unibox live stream** runs inside the API process. With more than one API process, a
+- **The Inbox live stream** runs inside the API process. With more than one API process, a
   browser only hears the events of the process it is connected to (the 60-second re-read covers
   the rest). The API runs as one process today.
-- **Beacon and backups have only met stand-ins.** The checks used a stand-in Beacon relay and a
-  stand-in S3 bucket on the test machine. The first real checks are connecting a real relay to one
-  mailbox, and "Run backup now" against the real bucket followed by a restore on preprod.
-- **DNS tracking hostnames need a proxy that can issue certificates on demand.** The hostname's
-  CNAME points at the API's host, so whatever terminates TLS there must get a certificate for each
-  new hostname. That proxy must ask `tls-ask` before it does (§5E.3), or it will issue them for
-  anyone who points a name at the host. Until such a proxy is in place, use the app default or
-  Beacon.
+- **Backups have only met a stand-in.** The checks used a stand-in S3 bucket on the test machine.
+  The first real check is "Run backup now" against the real bucket, followed by a restore on preprod.
 - **The MCP origin check needs `CORS_ALLOWED_ORIGINS`.** With it blank, a browser page on any site
   could send MCP requests. They would still need a valid API key, which a page can't read.
 - **A malformed JSON body gets a 500, across the whole API.** The app-wide error handler has no
   case for the body parser's errors, so a broken JSON body is answered `500 INTERNAL_ERROR`
-  instead of a 400. This predates MailCRM and is left as it is. MailCRM's own uploads (CSV files,
-  backups, the Beacon ingest) map those errors to 400 and 413 themselves.
+  instead of a 400. This predates MailCRM and is left as it is. MailCRM's own uploads (CSV files and
+  backups) map those errors to 400 and 413 themselves.
 - **Unique opens and clicks are per IP address and day** (Quickly's definition, kept for the chart):
   one person on two devices counts twice, and an office behind one address counts once. The open and
   click rates don't use them: they count opened and clicked emails (§5C.1).
-- **Opens include machine opens.** Mail-privacy proxies and security scanners load the pixel too,
-  and, as in Quickly, nothing filters them out, so open rates run high.
+- **Some machine opens and clicks still count.** Google's delivery-time scanner and Zoho's servers
+  are recognised and skipped (§5A.3). Other mail-privacy proxies (Apple Mail Privacy Protection)
+  and security scanners (Microsoft Safe Links, Mimecast, Proofpoint …) load the pixel or follow
+  links too, so open and click rates can still run high.
 - **Health mutes live in one browser** (`localStorage`); another browser or a cleared cache shows
   every check again.
-- **Notification emails need an address in Preferences:** admins sign in with a mobile number, so
-  the panel has no email of theirs to use.
+- **Notification emails need an address in their settings:** admins sign in with a mobile number,
+  so the panel has no email of theirs to use. Since 2026-12-11 the settings have no screen: set
+  them through `PUT /notifications/config`.

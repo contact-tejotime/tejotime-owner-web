@@ -1,14 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
 import { dailyQuery, leaderboardQuery, sentPageQuery, summaryQuery } from '../../src/modules/mailcrm/analytics.schemas';
 import { rangeBounds, sentFilterSql } from '../../src/modules/mailcrm/analytics.service';
-import { MAILCRM_EVENTS } from '../../src/modules/mailcrm/events';
-import { probeTrackingDomain } from '../../src/modules/mailcrm/health.service';
+import * as pool from '../../src/db/pool';
+import { emitMailcrmEvent, MAILCRM_EVENTS } from '../../src/modules/mailcrm/events';
 import {
   buildNotification,
   categoryOf,
+  dispatchNotification,
   emailBody,
   NOTIFICATION_CATEGORIES,
+  notifies,
   plainText,
+  SILENT_EVENTS,
 } from '../../src/modules/mailcrm/notifications.service';
 import { msUntilNextSweep } from '../../src/modules/mailcrm/retention';
 
@@ -112,6 +115,36 @@ describe('notification categories', () => {
   });
 });
 
+describe('a sent email makes no notification (owner, 2026-12-11)', () => {
+  const one = vi.mocked(pool.one);
+  const many = vi.mocked(pool.many);
+  const queued = () => one.mock.calls.filter(([sql, params]) => String(sql).includes('insert into mailcrm_job') && (params as unknown[])[0] === 'notification_dispatch');
+  const payloadOf = (call: unknown[]) => JSON.parse(String((call[1] as unknown[])[1])) as { event: string };
+
+  it('only email.sent is silent; every other event still notifies', () => {
+    expect(SILENT_EVENTS).toEqual(['email.sent']);
+    expect(notifies('email.sent')).toBe(false);
+    for (const e of MAILCRM_EVENTS.filter((x) => x !== 'email.sent')) expect(notifies(e)).toBe(true);
+  });
+
+  it('queues no notification job for email.sent, but does for an open', async () => {
+    one.mockReset();
+    one.mockResolvedValue({ id: 'job-1' } as never);
+    await emitMailcrmEvent('email.sent', { lead_email: 'a@x.io', campaign_id: CAMPAIGN });
+    expect(queued()).toHaveLength(0);
+    await emitMailcrmEvent('email.opened', { lead_email: 'a@x.io', campaign_id: CAMPAIGN });
+    expect(queued().map(payloadOf).map((p) => p.event)).toEqual(['email.opened']);
+    one.mockReset();
+  });
+
+  it('a job queued before the change writes nothing for email.sent', async () => {
+    many.mockReset();
+    expect(await dispatchNotification('email.sent', { lead_email: 'a@x.io' })).toEqual({ inApp: 0, emailed: 0 });
+    expect(many).not.toHaveBeenCalled();
+    expect(pool.transaction).not.toHaveBeenCalled();
+  });
+});
+
 describe('notification e-mails', () => {
   const n = buildNotification('email.sent', { lead_email: 'a@x.io', campaign_name: 'Spring', lead_id: LEAD, campaign_id: CAMPAIGN });
 
@@ -205,13 +238,5 @@ describe('retention schedule', () => {
     expect(msUntilNextSweep(new Date('2026-12-10T22:00:00Z'), 'Asia/Kolkata')).toBe((23 * 60 + 45) * 60_000);
     // Exactly 03:15 → the next day, never 0.
     expect(msUntilNextSweep(new Date('2026-12-10T21:45:00Z'), 'Asia/Kolkata')).toBe(24 * 3_600_000);
-  });
-});
-
-describe('tracking-domain probe', () => {
-  it('fails closed on a blank, private or unreachable domain without throwing', async () => {
-    expect(await probeTrackingDomain('')).toBe('error');
-    expect(await probeTrackingDomain('localhost')).toBe('error');
-    expect(await probeTrackingDomain('tracker.internal')).toBe('error');
   });
 });

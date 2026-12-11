@@ -8,7 +8,6 @@ import { mailcrmRouter } from './mailcrm.routes';
 import { mailcrmPublicRouter } from './public.routes';
 import { mailcrmApiRouter } from './api-mount';
 import './mailboxes.routes';
-import './tracking-setup.routes';
 import './campaigns.routes';
 import './leads.routes';
 import './schedule.routes';
@@ -32,5 +31,4 @@ import './unibox/store';
 import './unibox/sync';
 
 export { mailcrmRouter, mailcrmPublicRouter, mailcrmApiRouter };
-export { trackingHostGuard } from './tracking-domains';
 export { startMailcrm, stopMailcrm } from './lifecycle';

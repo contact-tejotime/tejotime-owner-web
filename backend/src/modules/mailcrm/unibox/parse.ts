@@ -1,5 +1,5 @@
 /**
- * Reading synced mail (docs/mailcrm.md §Unibox): addresses, snippets and bounce reports. Port of
+ * Reading synced mail (docs/mailcrm.md §5B): addresses, snippets and bounce reports. Port of
  * the helpers at the top of Quickly's unibox.py, kept pure so they are unit-tested on their own.
  */
 

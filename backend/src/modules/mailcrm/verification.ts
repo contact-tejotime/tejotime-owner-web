@@ -1,37 +1,40 @@
 import { env } from '../../config/env';
 import { logger } from '../../config/logger';
-import { seal, unseal } from '../../domain/customer-data';
 import { Errors } from '../../domain/errors';
 import { exec, many, one, transaction } from '../../db/pool';
-import { isSafeFetchError, safeGet, safePost } from '../../lib/safe-fetch';
 import { emitMailcrmEvent } from './events';
 import { enqueueJob, registerJob } from './jobs';
-import { checkTargetAtSave, isLoopbackUrl } from './outbound';
 import { requestGlobalRecalc, requestReserveLeads } from './queue/requests';
 import { credentialFingerprint, getSetting, setSetting, SETTING } from './settings.service';
 
 /**
  * Email verification (Quickly's email_verification.py and its background runner; docs/mailcrm.md
- * §Verification). Before a lead is emailed, its address can be checked with Mailtester Ninja or
- * with the owner's own HTTP API ("custom": a URL with `{email}`, one field of the JSON answer, and
- * which values of it mean good or bad).
+ * §5D.2). Before a lead is emailed, its address is checked with Mailtester Ninja.
+ *
+ * The key comes from the backend env, MAILCRM_MAILTESTER_API_KEY, never from Settings (owner,
+ * 2026-12-11), as the AI classifier's does. Settings only switches verification on or off and tests
+ * the connection. Quickly had a provider picker (Mailtester, or the owner's own API set up in five
+ * steps) and a typed key; MailCRM had them too until this change. A key or a custom API saved then is
+ * no longer read, and the next save drops it.
  *
  * The result is kept on the lead (`verification_status`, `verification_raw`):
  *   valid / catch_all / unknown → sent as usual; invalid / risky → never sent (its queued emails
  *   are dropped); pending → waiting for the check, not sent yet.
  *
+ * Switching on needs a passed connection test of the env's key, and runs one when the last pass was
+ * for another key (the env changed since) or there was none. The key that passed is remembered as a
+ * keyed fingerprint, so a changed key reads as "not tested" until the next test.
+ *
  * Fixed from Quickly:
  *  - An answer Mailtester gives without a verdict (no code and no message, or a key or credit
  *    problem) is "unknown". Quickly marked such leads invalid, so one bad key blocked a whole list.
- *  - The address is URL-encoded in both providers.
- *  - After 5 failed checks in a row (the provider is down, or the key stopped working) the run
- *    stops: the leads not checked yet go back to unverified and are sent as usual. The error is
- *    recorded once and `feature.error` fires once. Quickly kept trying every lead.
- *  - Leads waiting for a check while verification is off (or has no key or URL) go back to
+ *  - The address is URL-encoded.
+ *  - After 5 failed checks in a row (Mailtester is down, or the key stopped working) the run stops:
+ *    the leads not checked yet go back to unverified and are sent as usual. The error is recorded
+ *    once and `feature.error` fires once. Quickly kept trying every lead.
+ *  - Leads waiting for a check while verification is off (or the env has no key) go back to
  *    unverified instead of waiting forever.
- *  - "Test" only counts when an address got a real answer (valid or invalid). Quickly's custom
- *    test passed whatever came back.
- *  - The custom URL can carry an API key, so it is stored sealed, like the Mailtester key.
+ *  - "Test" only counts when the address got a real answer, not "unknown".
  */
 
 export const VERIFY_JOB = 'verify_leads';
@@ -39,15 +42,15 @@ const JOB_LEADS = 500;
 const CHUNK_MS = 20_000;
 const MAX_FAILURES_IN_A_ROW = 5;
 const TIMEOUT_MS = 15_000;
-const MAILTESTER_URL = 'https://happy.mailtester.ninja/ninja';
 const TEST_ADDRESS = 'test@gmail.com';
-const SYNTHETIC = ['test@gmail.com', 'invalid@nonexistent-domain-xyz123.com'];
 
-export const VERIFICATION_PROVIDERS = [
-  { value: 'mailtester', label: 'Mailtester Ninja' },
-  { value: 'custom', label: 'My own API (custom)' },
-] as const;
-export type VerificationProvider = (typeof VERIFICATION_PROVIDERS)[number]['value'];
+/** Where verification's settings come from: shown in Settings, Health and the errors below. */
+export const VERIFY_ENV = { provider: 'mailtester', providerLabel: 'Mailtester Ninja', keyVar: 'MAILCRM_MAILTESTER_API_KEY' } as const;
+
+/** The env's Mailtester key, or '' while MAILCRM_MAILTESTER_API_KEY is blank. */
+const envKey = () => env.MAILCRM_MAILTESTER_API_KEY.trim();
+
+const NO_KEY = `Set ${VERIFY_ENV.keyVar} in the backend env and restart the backend: the Mailtester Ninja key comes from there.`;
 
 export type VerifyStatus = 'valid' | 'invalid' | 'catch_all' | 'unknown' | 'risky';
 /** Quickly's BLOCK_SEND_STATUSES. */
@@ -56,19 +59,11 @@ export const BLOCKING: readonly string[] = ['invalid', 'risky'];
 export interface VerifyResult {
   email: string;
   status: VerifyStatus;
-  /** The provider's JSON answer (null when there was none). */
+  /** Mailtester's JSON answer (null when there was none). */
   raw: unknown;
   message: string;
-  /** The check itself failed (no answer, an error status, not JSON, not allowed). */
+  /** The check itself failed (no answer, an error status, not JSON, a key or credit problem). */
   failed: boolean;
-}
-
-export interface CustomConfig {
-  url: string;
-  method: 'GET' | 'POST';
-  fieldPath: string;
-  validValues: string[];
-  invalidValues: string[];
 }
 
 const result = (email: string, status: VerifyStatus, message: string, extra: Partial<VerifyResult> = {}): VerifyResult => ({
@@ -110,9 +105,12 @@ export function normaliseMailtester(email: string, data: unknown): VerifyResult 
   return result(email, 'invalid', message || 'Invalid', { raw: data });
 }
 
-/** Three tries, 15 s each; a 429 waits 3·n s, an error 2 s (Quickly's loop). */
+/**
+ * Three tries, 15 s each; a 429 waits 3·n s, an error 2 s (Quickly's loop). The address is
+ * MAILCRM_MAILTESTER_URL, which is Mailtester's own unless a smoke test points it at a stand-in.
+ */
 export async function verifyWithMailtester(email: string, apiKey: string): Promise<VerifyResult> {
-  const url = `${MAILTESTER_URL}?key=${encodeURIComponent(apiKey)}&email=${encodeURIComponent(email)}`;
+  const url = `${env.MAILCRM_MAILTESTER_URL}?key=${encodeURIComponent(apiKey)}&email=${encodeURIComponent(email)}`;
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const res = await fetchImpl(url, { headers: { accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(TIMEOUT_MS) });
@@ -139,103 +137,18 @@ export async function verifyWithMailtester(email: string, apiKey: string): Promi
   return failedCheck(email, 'All retries exhausted');
 }
 
-// ---- Custom HTTP API ----
-
-/** A dot path into the JSON answer ("result.status"; a number indexes a list). Missing → undefined. */
-export function getNested(data: unknown, path: string): unknown {
-  let v: unknown = data;
-  for (const part of path.split('.')) {
-    if (Array.isArray(v) && /^\d+$/.test(part)) v = v[Number(part)];
-    else if (v && typeof v === 'object' && !Array.isArray(v)) v = (v as Record<string, unknown>)[part];
-    else return undefined;
-  }
-  return v;
-}
-
-const normValue = (v: string) => v.trim().toLowerCase();
-const cellText = (v: unknown) => (v === undefined || v === null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v));
-
-export function normaliseCustom(cfg: CustomConfig, email: string, data: unknown): VerifyResult {
-  const value = cfg.fieldPath ? getNested(data, cfg.fieldPath) : undefined;
-  const v = normValue(cellText(value));
-  const valid = new Set(cfg.validValues.map(normValue).filter(Boolean));
-  const invalid = new Set(cfg.invalidValues.map(normValue).filter(Boolean));
-  const status: VerifyStatus = v && valid.has(v) ? 'valid' : v && invalid.has(v) ? 'invalid' : 'unknown';
-  return result(email, status, `field '${cfg.fieldPath}' = ${JSON.stringify(value ?? null)}`, { raw: data });
-}
-
-/** https, or http/https to this machine in development mode (a test API next to the server). */
-export function customUrlProblem(url: string): string | null {
-  if (!url.includes('{email}')) return 'The URL must contain {email}';
-  let u: URL;
-  try {
-    u = new URL(url.split('{email}').join('test%40example.com'));
-  } catch {
-    return 'That does not look like a valid link';
-  }
-  if (u.username || u.password) return 'Links with a username or password are not supported';
-  if (isLoopbackUrl(u.href)) return env.MAILCRM_MODE === 'development' ? null : 'Addresses on this machine are allowed only in development mode';
-  if (u.protocol !== 'https:') return 'The URL must use https';
-  return null;
-}
-
-export async function verifyWithCustom(cfg: CustomConfig, email: string): Promise<VerifyResult> {
-  if (!cfg.url || !cfg.url.includes('{email}')) return failedCheck(email, 'Invalid URL template — must contain {email}');
-  const url = cfg.url.split('{email}').join(encodeURIComponent(email));
-  const problem = customUrlProblem(cfg.url);
-  if (problem) return failedCheck(email, `URL not allowed: ${problem}`);
-  const opts = {
-    timeoutMs: TIMEOUT_MS,
-    allowLoopback: env.MAILCRM_MODE === 'development',
-    headers: { accept: 'application/json', 'user-agent': 'MailCRM-EmailVerification/1' },
-  };
-  try {
-    const res = cfg.method === 'POST' ? await safePost(url, '', opts) : await safeGet(url, opts);
-    if (res.status !== 200) return failedCheck(email, `HTTP ${res.status}`);
-    let data: unknown;
-    try {
-      data = JSON.parse(res.body.toString('utf8'));
-    } catch {
-      return failedCheck(email, 'Response was not valid JSON');
-    }
-    return normaliseCustom(cfg, email, data);
-  } catch (err) {
-    if (isSafeFetchError(err)) {
-      if (err.code === 'BLOCKED' || err.code === 'BAD_URL') return failedCheck(email, `URL not allowed: ${err.message}`);
-      if (err.code === 'TIMEOUT') return failedCheck(email, `Request error: no answer within ${TIMEOUT_MS / 1000}s`);
-      return failedCheck(email, `Request error: ${err.message}`);
-    }
-    return failedCheck(email, `Unexpected error: ${(err as Error)?.name ?? 'Error'}`);
-  }
-}
-
 // ---- Settings ----
 
+/**
+ * What Settings keeps. Rows saved before 2026-12-11 also hold `provider`, a sealed `apiKey`, the
+ * custom API's `custom…` fields and `tested`: nothing reads them, and `writeStored` drops them.
+ */
 interface StoredVerification {
   enabled?: boolean;
-  provider?: string;
-  /** Sealed. */
-  apiKey?: string;
-  /** Sealed: it may carry the API's key. */
-  customUrl?: string;
-  customMethod?: string;
-  customFieldPath?: string;
-  customValidValues?: string[];
-  customInvalidValues?: string[];
-  tested?: boolean;
+  /** Fingerprint of the env key that last passed a test. */
   testedFp?: string;
   lastError?: string;
   lastErrorAt?: string | null;
-}
-
-function unsealOrBlank(v: string | undefined, what: string): string {
-  if (!v) return '';
-  try {
-    return unseal(v) ?? '';
-  } catch {
-    logger.warn(`MailCRM verification ${what} could not be unsealed; it has to be saved again`);
-    return '';
-  }
 }
 
 const readStored = async (): Promise<StoredVerification> => {
@@ -243,229 +156,80 @@ const readStored = async (): Promise<StoredVerification> => {
   return v && typeof v === 'object' ? v : {};
 };
 
-const cleanList = (values: unknown): string[] =>
-  Array.isArray(values) ? [...new Set(values.map((v) => String(v).trim()).filter(Boolean))].slice(0, 50) : [];
+/** Only the fields this version keeps, so a pre-2026-12-11 row loses its saved key and custom API. */
+const writeStored = (v: StoredVerification) =>
+  setSetting(SETTING.verification, { enabled: v.enabled === true, testedFp: v.testedFp ?? '', lastError: v.lastError ?? '', lastErrorAt: v.lastErrorAt ?? null });
 
-interface Config {
-  enabled: boolean;
-  provider: VerificationProvider;
-  apiKey: string;
-  custom: CustomConfig;
-  stored: StoredVerification;
+/** The fingerprint a typed Mailtester key got before 2026-12-11 too, so a key tested then still counts once it is in the env. */
+const fingerprint = (apiKey: string) => credentialFingerprint(['verify', 'mailtester', apiKey]);
+
+/** Whether the env's current key is the one that last passed a test. */
+async function envTested(s: StoredVerification, key: string): Promise<boolean> {
+  return key !== '' && !!s.testedFp && s.testedFp === (await fingerprint(key));
 }
 
-function toConfig(s: StoredVerification): Config {
+/** Verification is on and the env has a key: new leads are checked before they are sent. */
+export async function verificationActive(): Promise<boolean> {
+  return (await readStored()).enabled === true && envKey() !== '';
+}
+
+/** The key itself never leaves the server, masked or not: only whether the env has one. */
+export async function verificationView() {
+  const s = await readStored();
   return {
     enabled: s.enabled === true,
-    provider: s.provider === 'custom' ? 'custom' : 'mailtester',
-    apiKey: unsealOrBlank(s.apiKey, 'key'),
-    custom: {
-      url: unsealOrBlank(s.customUrl, 'URL'),
-      method: s.customMethod === 'POST' ? 'POST' : 'GET',
-      fieldPath: s.customFieldPath ?? '',
-      validValues: cleanList(s.customValidValues),
-      invalidValues: cleanList(s.customInvalidValues),
-    },
-    stored: s,
+    provider: VERIFY_ENV.provider,
+    providerLabel: VERIFY_ENV.providerLabel,
+    apiKeySet: envKey() !== '',
+    keyVar: VERIFY_ENV.keyVar,
+    connectionTested: await envTested(s, envKey()),
+    lastError: s.lastError ?? '',
+    lastErrorAt: s.lastErrorAt ?? null,
   };
 }
 
-const loadConfig = async () => toConfig(await readStored());
-
-/** Which settings a passed test vouches for: the key, or the whole custom mapping. */
-function fingerprint(provider: VerificationProvider, apiKey: string, c: CustomConfig): Promise<string> {
-  if (provider === 'mailtester') return credentialFingerprint(['verify', 'mailtester', apiKey]);
-  const set = (l: string[]) => [...new Set(l.map(normValue))].sort();
-  return credentialFingerprint(['verify', 'custom', c.url, c.method, c.fieldPath, set(c.validValues), set(c.invalidValues)]);
-}
-
-const usable = (c: Config) => c.enabled && (c.provider === 'mailtester' ? c.apiKey !== '' : c.custom.url.includes('{email}'));
-
-/** Verification is on and has what it needs: new leads can be sent through it. */
-export async function verificationActive(): Promise<boolean> {
-  return usable(await loadConfig());
-}
-
-const mask = (v: string) => (!v ? '' : v.length <= 4 ? '****' : `${v.slice(0, 2)}***${v.slice(-2)}`);
-
-export async function verificationView() {
-  const c = await loadConfig();
-  return {
-    enabled: c.enabled,
-    provider: c.provider,
-    providers: VERIFICATION_PROVIDERS,
-    apiKeySet: c.apiKey !== '',
-    apiKeyMasked: mask(c.apiKey),
-    customUrl: c.custom.url,
-    customMethod: c.custom.method,
-    customFieldPath: c.custom.fieldPath,
-    customValidValues: c.custom.validValues,
-    customInvalidValues: c.custom.invalidValues,
-    connectionTested: c.stored.tested === true,
-    lastError: c.stored.lastError ?? '',
-    lastErrorAt: c.stored.lastErrorAt ?? null,
-  };
-}
-
-/** Health → Email verification. */
-export async function verificationHealth() {
-  const c = await loadConfig();
-  return {
-    enabled: c.enabled,
-    provider: c.provider,
-    // The custom provider is configured by its URL, not a key.
-    apiKeySet: c.provider === 'custom' ? c.custom.url.includes('{email}') : c.apiKey !== '',
-    connectionTested: c.stored.tested === true,
-    lastError: c.stored.lastError ?? '',
-    lastErrorAt: c.stored.lastErrorAt ?? null,
-  };
-}
-
-export interface SaveVerificationInput {
-  enabled: boolean;
-  provider: VerificationProvider;
-  /** Blank keeps the saved key. */
-  apiKey?: string;
-  customUrl: string;
-  customMethod: 'GET' | 'POST';
-  customFieldPath: string;
-  customValidValues: string[];
-  customInvalidValues: string[];
-}
-
-async function assertCustomUrl(url: string): Promise<void> {
-  const problem = customUrlProblem(url);
-  if (problem) throw Errors.validation(`Custom URL rejected: ${problem}`, [{ field: 'customUrl', message: problem }]);
-  const target = await checkTargetAtSave(url.split('{email}').join('test%40example.com'), { allowLoopback: env.MAILCRM_MODE === 'development' });
-  if (target) throw Errors.validation(`Custom URL rejected: ${target}`, [{ field: 'customUrl', message: target }]);
-}
-
-export async function saveVerification(input: SaveVerificationInput) {
-  const prev = await loadConfig();
-  const custom: CustomConfig = {
-    url: input.customUrl.trim(),
-    method: input.customMethod,
-    fieldPath: input.customFieldPath.trim(),
-    validValues: cleanList(input.customValidValues),
-    invalidValues: cleanList(input.customInvalidValues),
-  };
-  if (custom.url) await assertCustomUrl(custom.url);
-  if (input.provider === 'custom' && input.enabled && !custom.url) {
-    throw Errors.validation('Enter the URL of your verification API', [{ field: 'customUrl', message: 'required' }]);
-  }
-  const newKey = (input.apiKey ?? '').trim();
-  const apiKey = newKey || prev.apiKey;
-  const [fpNext, fpStored] = await Promise.all([fingerprint(input.provider, apiKey, custom), fingerprint(prev.provider, prev.apiKey, prev.custom)]);
-  const tested = fpNext === fpStored ? prev.stored.tested === true : !!prev.stored.testedFp && fpNext === prev.stored.testedFp;
-  if (input.enabled && !tested) {
-    throw Errors.validation('Run "Test Connection" and verify credentials successfully before enabling email verification.', [
-      { field: 'enabled', message: 'test the connection first' },
-    ]);
-  }
-  await setSetting(SETTING.verification, {
-    ...prev.stored,
-    enabled: input.enabled,
-    provider: input.provider,
-    apiKey: newKey ? seal(newKey) : (prev.stored.apiKey ?? ''),
-    customUrl: custom.url ? seal(custom.url) : '',
-    customMethod: custom.method,
-    customFieldPath: custom.fieldPath,
-    customValidValues: custom.validValues,
-    customInvalidValues: custom.invalidValues,
-    tested,
-  } satisfies StoredVerification);
-  // Nothing will check the leads still waiting: they go back to unverified and are planned.
-  if (!input.enabled && (await releaseAllPending()) > 0) await requestGlobalRecalc('verification_off');
-  return { ok: true, ...(await verificationView()) };
-}
-
-/** A test passed: remember for which settings, and mark the saved ones tested when they match. */
-async function recordPassedTest(fp: string): Promise<boolean> {
-  const c = await loadConfig();
-  const tested = (await fingerprint(c.provider, c.apiKey, c.custom)) === fp ? true : c.stored.tested === true;
-  await setSetting(SETTING.verification, { ...c.stored, testedFp: fp, tested, lastError: '', lastErrorAt: null } satisfies StoredVerification);
-  return tested;
-}
-
-/** Settings → Test connection for Mailtester: checks one known address with the typed or saved key. */
-export async function testMailtester(typedKey?: string) {
-  const c = await loadConfig();
-  const apiKey = (typedKey ?? '').trim() || c.apiKey;
-  if (!apiKey) throw Errors.validation('No API key configured for email verification', [{ field: 'apiKey', message: 'required' }]);
-  const r = await verifyWithMailtester(TEST_ADDRESS, apiKey);
-  const ok = r.status !== 'unknown';
-  const connectionTested = ok ? await recordPassedTest(await fingerprint('mailtester', apiKey, c.custom)) : c.stored.tested === true;
-  return { ok, status: r.status, message: r.message, connectionTested };
-}
-
-export interface CustomTestInput extends CustomConfig {
-  /** Up to 20; none = two mailboxes, two leads and two made-up addresses. */
-  testEmails: string[];
-}
-
-async function sampleEmails(): Promise<{ email: string; source: string }[]> {
-  const out: { email: string; source: string }[] = [];
-  const boxes = await many<{ email: string }>('select email from mailcrm_mailbox where not detached order by created_at limit 2');
-  for (const b of boxes) out.push({ email: b.email, source: 'inbox' });
-  const leads = await many<{ email: string }>('select email from mailcrm_lead where not (lower(email) = any($1::text[])) order by created_at limit 2', [
-    out.map((o) => o.email.toLowerCase()),
-  ]);
-  for (const l of leads) out.push({ email: l.email, source: 'lead' });
-  for (const s of SYNTHETIC) out.push({ email: s, source: 'synthetic' });
-  return out;
-}
-
-async function inParallel<T, R>(items: T[], limit: number, fn: (t: T) => Promise<R>): Promise<R[]> {
-  const out: R[] = new Array(items.length);
-  let next = 0;
-  await Promise.all(
-    Array.from({ length: Math.min(limit, items.length) }, async () => {
-      while (next < items.length) {
-        const i = next++;
-        out[i] = await fn(items[i]!);
-      }
-    }),
-  );
-  return out;
-}
+/** Health → Email verification: what Settings shows. */
+export const verificationHealth = verificationView;
 
 /**
- * The wizard's test: the given (unsaved) mapping against a few addresses, with each raw answer.
- * Nothing is saved; a run where some address came back valid or invalid counts as a passed test
- * for exactly this mapping.
+ * The on switch, the only setting left. Switching on runs the connection test first unless the
+ * env's key already passed one, and refuses with Mailtester's answer when it fails, so verification
+ * is never on with a key that doesn't work. Switching off never calls Mailtester; the leads waiting
+ * for a check go back to unverified and are planned.
  */
-export async function testCustom(input: CustomTestInput) {
-  const cfg: CustomConfig = {
-    url: input.url.trim(),
-    method: input.method,
-    fieldPath: input.fieldPath.trim(),
-    validValues: cleanList(input.validValues),
-    invalidValues: cleanList(input.invalidValues),
-  };
-  await assertCustomUrl(cfg.url);
-  const targets = input.testEmails.length
-    ? input.testEmails.map((e) => e.trim()).filter(Boolean).slice(0, 20).map((email) => ({ email, source: 'user' }))
-    : await sampleEmails();
-  const results = await inParallel(targets, 4, async (t) => {
-    const r = await verifyWithCustom(cfg, t.email);
-    return {
-      email: t.email,
-      source: t.source,
-      status: r.status,
-      rawFieldValue: r.raw !== null && cfg.fieldPath ? (getNested(r.raw, cfg.fieldPath) ?? null) : null,
-      rawResponse: r.raw,
-      message: r.message,
-    };
-  });
-  const ok = results.some((r) => r.status === 'valid' || r.status === 'invalid');
-  const c = await loadConfig();
-  const connectionTested = ok ? await recordPassedTest(await fingerprint('custom', c.apiKey, cfg)) : c.stored.tested === true;
-  return { ok, results, connectionTested };
+export async function saveVerification(input: { enabled: boolean }) {
+  const stored = await readStored();
+  if (!input.enabled) {
+    await writeStored({ ...stored, enabled: false });
+    if ((await releaseAllPending()) > 0) await requestGlobalRecalc('verification_off');
+    return { ok: true as const, ...(await verificationView()) };
+  }
+  const key = envKey();
+  if (!key) throw Errors.validation(NO_KEY, [{ field: 'enabled', message: `${VERIFY_ENV.keyVar} is not set` }]);
+  let testedFp = stored.testedFp;
+  if (!(await envTested(stored, key))) {
+    const r = await verifyWithMailtester(TEST_ADDRESS, key);
+    if (r.status === 'unknown') throw Errors.validation(`The connection test failed: ${r.message}`, [{ field: 'enabled', message: r.message }]);
+    testedFp = await fingerprint(key);
+  }
+  await writeStored({ ...stored, enabled: true, testedFp, lastError: '', lastErrorAt: null });
+  return { ok: true as const, ...(await verificationView()) };
+}
+
+/** "Test connection": checks one known address with the env's key. It passes when the answer has a verdict. */
+export async function testVerification(): Promise<{ ok: boolean; status: VerifyStatus; message: string; connectionTested: boolean }> {
+  const key = envKey();
+  if (!key) throw Errors.validation(NO_KEY, [{ field: 'enabled', message: `${VERIFY_ENV.keyVar} is not set` }]);
+  const stored = await readStored();
+  const r = await verifyWithMailtester(TEST_ADDRESS, key);
+  if (r.status === 'unknown') return { ok: false, status: r.status, message: r.message, connectionTested: await envTested(stored, key) };
+  await writeStored({ ...stored, testedFp: await fingerprint(key), lastError: '', lastErrorAt: null });
+  return { ok: true, status: r.status, message: r.message, connectionTested: true };
 }
 
 async function recordRunError(message: string): Promise<void> {
   const s = await readStored();
-  await setSetting(SETTING.verification, { ...s, lastError: message.slice(0, 500), lastErrorAt: new Date().toISOString() } satisfies StoredVerification);
+  await writeStored({ ...s, lastError: message.slice(0, 500), lastErrorAt: new Date().toISOString() });
 }
 
 // ---- Leads ----
@@ -525,15 +289,22 @@ export async function campaignVerificationRunning(campaignId: string): Promise<b
 }
 
 /**
- * Campaign → Leads → Verify all. Without `reverify`, the leads that were never checked; with it,
- * every lead of the campaign. `needsReverify` tells the panel to offer re-checking when there is
- * nothing new. 409 while verification is off (Quickly queued a run that then did nothing).
+ * Quickly's Campaign → Leads → Verify all, API-only since the panel stopped showing verification
+ * (owner, 2026-12-11). Without `reverify`, the leads that were never checked; with it, every lead of
+ * the campaign. `needsReverify` says re-checking is all that is left when there is nothing new. 409
+ * while verification is off or the env has no key (Quickly queued a run that then did nothing). The
+ * message names the route, since there is no screen left to switch it on.
  */
 export async function verifyCampaignLeads(campaignId: string, reverify: boolean) {
   const campaign = await one('select 1 from mailcrm_campaign where id = $1', [campaignId]);
   if (!campaign) throw Errors.notFound('Campaign not found');
   if (!(await verificationActive())) {
-    throw Errors.conflict('VERIFICATION_OFF', 'Email verification is off. Turn it on in Settings → Email verification first.');
+    throw Errors.conflict(
+      'VERIFICATION_OFF',
+      envKey()
+        ? 'Email verification is off. Turn it on first: POST /settings/email-verification with {"enabled": true}.'
+        : `Email verification is off: ${VERIFY_ENV.keyVar} isn't set in the backend env. Set it, restart the backend, and turn verification on: POST /settings/email-verification with {"enabled": true}.`,
+    );
   }
   const counted = await one<{ n: string }>(
     `select count(*) as n from mailcrm_campaign_lead cl join mailcrm_lead l on l.id = cl.lead_id
@@ -562,10 +333,6 @@ interface VerifyJobPayload {
   failuresInARow?: number;
 }
 
-async function check(c: Config, email: string): Promise<VerifyResult> {
-  return c.provider === 'custom' ? verifyWithCustom(c.custom, email) : verifyWithMailtester(email, c.apiKey);
-}
-
 /**
  * Checks leads one at a time, about 20 seconds' worth per job (the job runner does one job at a
  * time, so a long list must not hold up webhooks and queue rebuilds), then queues the rest.
@@ -573,8 +340,8 @@ async function check(c: Config, email: string): Promise<VerifyResult> {
  * whole list (Quickly flushed every 60 seconds).
  */
 export async function handleVerifyJob(p: VerifyJobPayload): Promise<void> {
-  const c = await loadConfig();
-  if (!usable(c)) {
+  const key = (await verificationActive()) ? envKey() : '';
+  if (!key) {
     await releasePending(p.leadIds);
     return;
   }
@@ -593,7 +360,7 @@ export async function handleVerifyJob(p: VerifyJobPayload): Promise<void> {
     );
     // Gone, or (first checks) already decided some other way meanwhile.
     if (!lead || (!p.reverify && lead.verification_status !== 'pending')) continue;
-    const r = await check(c, lead.email);
+    const r = await verifyWithMailtester(lead.email, key);
     failures = r.failed ? failures + 1 : 0;
     if (failures >= MAX_FAILURES_IN_A_ROW) {
       stopped = r;
@@ -605,7 +372,7 @@ export async function handleVerifyJob(p: VerifyJobPayload): Promise<void> {
       await db.query(`update mailcrm_lead set verification_status = $2, verification_raw = $3::jsonb, updated_at = now() where id = $1`, [
         leadId,
         r.status,
-        JSON.stringify({ provider: c.provider, message: r.message, checkedAt: new Date().toISOString(), response: r.raw }),
+        JSON.stringify({ provider: VERIFY_ENV.provider, message: r.message, checkedAt: new Date().toISOString(), response: r.raw }),
       ]);
       if (BLOCKING.includes(r.status)) {
         await db.query(`delete from mailcrm_queue_slot where campaign_lead_id in (select id from mailcrm_campaign_lead where lead_id = $1)`, [leadId]);
@@ -629,7 +396,7 @@ export async function handleVerifyJob(p: VerifyJobPayload): Promise<void> {
 
   if (stopped) {
     const error = `${stopped.message} (${MAX_FAILURES_IN_A_ROW} checks in a row failed; the leads not checked yet were let through unverified)`;
-    logger.warn({ provider: c.provider, left: remaining.length }, 'MailCRM verification stopped after repeated failures');
+    logger.warn({ provider: VERIFY_ENV.provider, left: remaining.length }, 'MailCRM verification stopped after repeated failures');
     if (!p.reverify) await releasePending(remaining);
     await recordRunError(error);
     await emitMailcrmEvent('feature.error', { feature: 'email_verification', label: 'Email Verification', error });

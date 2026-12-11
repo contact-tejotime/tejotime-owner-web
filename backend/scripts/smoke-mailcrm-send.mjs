@@ -11,6 +11,11 @@
 // then
 //   SMOKE_BASE_URL=http://localhost:8081/api/v1 SMOKE_DATABASE_URL=<the same throwaway> node scripts/smoke-mailcrm-send.mjs
 //
+// Run it on a freshly started API, or at least 15 minutes after smoke-mailcrm.mjs: that script's
+// wrong-password checks put wrongpw@fake.test into the sender's 15-minute login cooldown, which is
+// kept in the API's memory (credentials.ts), so the "refused login pauses its mailbox" step below
+// never gets its send and the whole SENDING wait times out (seen 2026-12-11, run straight after it).
+//
 // It takes about 10 minutes: the mailbox waits a minute between two sends, and the sender looks for
 // due emails once a minute, exactly as in production. Each campaign it creates is deleted at the
 // end; both env mailboxes are put back to 50 a day, 5 minutes apart, 180 s jitter, not paused, and
@@ -28,6 +33,8 @@
 //   - a follow-up with no subject is sent as "Re: <first subject>" in the same thread (In-Reply-To,
 //     References) with the first email quoted, and completes the lead;
 //   - a recipient the server refuses becomes "bounced" with no log and no slots left;
+//   - the sent emails make no notification (nor a notification job), while the open and the bounce
+//     still do (owner, 2026-12-11);
 //   - a mailbox whose password the server refuses is paused; its lead stays active, nothing is logged;
 //   - Schedule, status and Queue APIs report all of it;
 //   - the sending settings: test mode, scheduling strategy, time offset, pre-send hook;
@@ -284,6 +291,25 @@ async function main() {
   const clicks = await q('select count(*)::int as n from mailcrm_email_click where email_log_id = $1', [sent.l1.id]);
   ok(afterClick.clicked === true && clicks[0].n === 1, 'the click is recorded');
   ok((await call('GET', '/public/mailcrm/c/not-a-token', { raw: true })).status === 404, 'an unknown click token is 404');
+
+  console.log('\nNOTIFICATIONS (a sent email makes none: owner, 2026-12-11)');
+  // The open and the bounce still notify: wait for those, so the dispatch jobs of the earlier sends
+  // have long run by the time the sent ones are counted.
+  const notes = await waitFor(async () => {
+    const rows = await q(`select event from mailcrm_notification where campaign_id = $1`, [campaignA]);
+    const events = rows.map((r) => r.event);
+    return events.includes('email.opened') && events.includes('email.bounced') ? events : null;
+  }, 90_000, 3000);
+  ok(!!notes, `the open and the bounce made notifications (${(notes ?? []).join(', ')})`);
+  ok(!!notes && !notes.includes('email.sent'), 'no "Email sent" notification for the emails sent');
+  const sentJobs = await q(
+    `select count(*)::int as n from mailcrm_job
+      where kind = 'notification_dispatch' and payload->>'event' = 'email.sent' and payload->'data'->>'campaign_id' = $1`,
+    [campaignA],
+  );
+  ok(sentJobs[0].n === 0, `and no notification job was even queued for them (${sentJobs[0].n})`);
+  const sentLogs = await q(`select count(*)::int as n from mailcrm_email_log where campaign_id = $1 and message_id is not null`, [campaignA]);
+  ok(sentLogs[0].n >= 2, `while ${sentLogs[0].n} emails of that campaign were sent`);
 
   const m2 = parseMail(mailTo(LEAD2)[0]?.data ?? '');
   const unsub2 = /\/public\/mailcrm\/u\/([A-Za-z0-9_-]+)/.exec(m2.headers['list-unsubscribe'] ?? '')?.[1];

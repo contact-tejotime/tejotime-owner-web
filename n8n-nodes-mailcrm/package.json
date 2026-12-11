@@ -1,7 +1,7 @@
 {
   "name": "n8n-nodes-tejotime-mailcrm",
   "version": "1.0.0",
-  "description": "n8n node for TejoTime MailCRM: campaigns, leads, mailboxes, the Unibox and the rest of the MailCRM API, with an API key",
+  "description": "n8n node for TejoTime MailCRM: campaigns, leads, mailboxes, the Inbox and the rest of the MailCRM API, with an API key",
   "license": "UNLICENSED",
   "private": true,
   "keywords": [

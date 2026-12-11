@@ -3,7 +3,7 @@ import { AppError, Errors } from '../../domain/errors';
 import { isMailSendError } from '../../integrations/mail/types';
 import { campaignRow, firstMailbox, type CampaignRow } from './campaigns.service';
 import type { PreviewInput, SendTestInput } from './campaigns.schemas';
-import { previewUnsubscribeUrl, trackingBaseFor } from './config';
+import { previewUnsubscribeUrl, trackingBase } from './config';
 import { smtpCredentials } from './credentials';
 import {
   PLACEHOLDER_LEAD,
@@ -110,8 +110,8 @@ export async function previewEmail(campaignId: string, input: PreviewInput): Pro
   const campaign: CampaignRow = await campaignRow(campaignId);
   const c = await resolveContent(campaignId, input);
   const mailbox = await firstMailbox(campaignId);
-  const base = trackingBaseFor(mailbox ?? {});
-  const data = withSender({ ...(await leadVariables(input.leadId, PLACEHOLDER_LEAD)), unsubscribe_link: previewUnsubscribeUrl(mailbox) }, mailbox);
+  const base = trackingBase();
+  const data = withSender({ ...(await leadVariables(input.leadId, PLACEHOLDER_LEAD)), unsubscribe_link: previewUnsubscribeUrl() }, mailbox);
 
   const ctx = new RenderContext();
   let body = renderTemplate(c.body, data, ctx);
@@ -137,7 +137,7 @@ export async function sendTestEmail(campaignId: string, input: SendTestInput) {
     throw new AppError(409, 'MAILBOX_NOT_IN_ENV', `${mailbox.email} has no password in MAILCRM_MAILBOXES, so it cannot send`);
   }
   const data = withSender(
-    { ...(await leadVariables(input.leadId, { name: 'Test User', email: input.toEmail })), unsubscribe_link: previewUnsubscribeUrl(mailbox) },
+    { ...(await leadVariables(input.leadId, { name: 'Test User', email: input.toEmail })), unsubscribe_link: previewUnsubscribeUrl() },
     mailbox,
   );
   const ctx = new RenderContext();

@@ -27,9 +27,6 @@ export interface Mailbox {
   rampUpStartedAt: string | null;
   rampUpPausedAt: string | null;
   rampUpDay: number | null;
-  trackingDomain: string | null;
-  beaconConnected: boolean;
-  beaconBaseUrl: string | null;
   health: MailboxHealth;
   lastTestOk: boolean | null;
   lastTestAt: string | null;
@@ -49,27 +46,18 @@ export interface MailboxUsage {
   pendingSlots: number;
 }
 
-/** Where a mailbox's tracking links point: the app's address, a Beacon relay, or its own hostname (DNS). */
-export type TrackingMode = "app" | "beacon" | "dns";
-
-/** GET settings/server-info: what the tracking options need to explain themselves. */
+/**
+ * GET settings/server-info: where every tracking link points. There is no Beacon relay or DNS setup
+ * to choose (owner, 2026-12-11): every mailbox uses this one address.
+ */
 export interface ServerInfo {
   version: string;
   mode: "production" | "development";
   /** The API's public address. */
   baseUrl: string;
-  /** Where links go for a mailbox on the app address. */
+  /** The open pixel, tracked links and unsubscribe page of every email hang off this. */
   trackingBaseUrl: string;
-  /** The hostname a tracking domain's CNAME points at. */
-  cnameTarget: string;
-  /** MAILCRM_TRACKING_CNAME_UI: whether DNS setup is offered. */
-  customTrackingCnameUiEnabled: boolean;
-  /** Where a reverse proxy issuing certificates on demand asks about a hostname. */
-  tlsAskUrl: string;
 }
-
-/** GET settings/verify-tracking-domain. */
-export type VerifyDomainResult = { ok: true } | { ok: false; error: string };
 
 export interface StageResult {
   name: string;
@@ -137,7 +125,6 @@ export interface MailboxUpdate {
   maxPerDay?: number;
   waitMinutes?: number;
   jitterSeconds?: number;
-  trackingDomain?: string | null;
   rampUpEnabled?: boolean;
   rampUpStart?: number;
   rampUpStep?: number;
@@ -276,7 +263,6 @@ export const ENROLLMENT_STATUSES = ["active", "contacted", "completed", "bounced
 export type EnrollmentStatus = (typeof ENROLLMENT_STATUSES)[number];
 export const LEAD_INTERESTS = ["interested", "not_interested", "out_of_office", "auto_reply"] as const;
 export type LeadInterest = (typeof LEAD_INTERESTS)[number];
-export const VERIFICATION_STATUSES = ["pending", "valid", "invalid", "catch_all", "unknown", "risky"] as const;
 
 export interface CampaignLead {
   campaignLeadId: string;
@@ -487,6 +473,8 @@ export interface CampaignOption {
   name: string;
   paused: boolean;
   priority: number;
+  /** Paused with nothing ever sent: "Not started" (absent from an API older than 2026-12-11). */
+  notStarted?: boolean;
 }
 
 // ---- Queue check and queue engine (docs/mailcrm.md §Queue audit) ----
@@ -827,18 +815,7 @@ export interface NotificationList {
   matching: number;
 }
 
-export interface NotificationConfig {
-  enabled: boolean;
-  notificationEmail: string;
-  /** None chosen = every event. */
-  events: string[];
-  rateLimitPerHour: number;
-  senderMailboxId: string | null;
-}
-
 // ---- Health (docs/mailcrm.md §Health) ----
-
-export type ProbeStatus = "ok" | "error";
 
 export interface HealthMailbox {
   id: string;
@@ -854,16 +831,6 @@ export interface HealthMailbox {
   lastTestAt: string | null;
   lastTestError: string;
   effectiveMaxPerDay: number;
-  trackingDomain: string | null;
-  trackingDomainStatus: ProbeStatus | null;
-  beaconConnected: boolean;
-  beaconBaseUrl: string | null;
-  beaconStatus: ProbeStatus | null;
-  beaconRegistrationExpected: number | null;
-  beaconRegistrationActual: number | null;
-  beaconRegistrationOk: boolean | null;
-  beaconRegistrationNote: string | null;
-  beaconRegistrationRepaired: boolean;
 }
 
 export interface HealthSmtpAccount {
@@ -900,85 +867,11 @@ export interface HealthPayload {
   smtp: { host: string; port: number; ssl: boolean; startTls: boolean; imapHost: string; accounts: HealthSmtpAccount[] };
   mailboxes: HealthMailbox[];
   uniboxSync: UniboxSyncStatus;
-  aiFeatures: { id: string; label: string; enabled: boolean; apiKeySet: boolean; connectionTested: boolean; lastError: string; lastErrorAt: string | null }[];
-  emailVerification: { enabled: boolean; provider: string; apiKeySet: boolean; connectionTested: boolean; lastError: string; lastErrorAt: string | null };
+  // The backend also sends aiFeatures and emailVerification; the panel shows neither (owner, 2026-12-11).
   flags: { testMode: boolean; mode: "production" | "development"; testTo: string };
-  beaconReconciliation: { repairedMailboxIds: string[] };
 }
 
-// ---- Settings → AI, email verification, webhooks and known IPs (Phase 6) ----
-
-export interface AiProviderInfo {
-  value: string;
-  label: string;
-  /** Whether the provider lists its models over the API; otherwise the model is typed in. */
-  listsModels: boolean;
-  /** An example model name, for a provider that doesn't list them. */
-  modelHint: string | null;
-  /** A second setting, stored as `endpoint`: Azure's resource endpoint or Bedrock's region. */
-  extra: { kind: "endpoint" | "region"; label: string; placeholder: string } | null;
-}
-
-export interface AiFeature {
-  id: string;
-  label: string;
-  description: string;
-  enabled: boolean;
-  provider: string;
-  model: string;
-  endpoint: string;
-  apiKeySet: boolean;
-  apiKeyMasked: string;
-  /** The saved settings passed "Test connection". */
-  connectionTested: boolean;
-  lastError: string;
-  lastErrorAt: string | null;
-}
-
-export interface AiModel {
-  id: string;
-  name: string;
-}
-
-export type VerificationProvider = "mailtester" | "custom";
-
-export interface VerificationSettings {
-  enabled: boolean;
-  provider: VerificationProvider;
-  providers: { value: VerificationProvider; label: string }[];
-  apiKeySet: boolean;
-  apiKeyMasked: string;
-  customUrl: string;
-  customMethod: "GET" | "POST";
-  customFieldPath: string;
-  customValidValues: string[];
-  customInvalidValues: string[];
-  connectionTested: boolean;
-  lastError: string;
-  lastErrorAt: string | null;
-}
-
-/** One address in the custom API's test: what the API answered and what MailCRM makes of it. */
-export interface CustomVerificationResult {
-  email: string;
-  source: "user" | "inbox" | "lead" | "synthetic";
-  status: "valid" | "invalid" | "risky" | "catch_all" | "unknown";
-  rawFieldValue: unknown;
-  rawResponse: unknown;
-  message: string;
-}
-
-export interface Webhook {
-  id: string;
-  url: string;
-  secretSet: boolean;
-  /** Empty = every event, including ones added later. */
-  events: string[];
-  active: boolean;
-  description: string;
-  createdAt: string;
-  updatedAt: string;
-}
+// ---- Settings → API keys (Phase 6) ----
 
 /** Settings → API keys: a key as listed. The key itself is sent once, when it is made. */
 export interface ApiKey {
@@ -1008,124 +901,4 @@ export interface ApiKeyArea {
   label: string;
   read: string;
   write?: string;
-}
-
-/** Settings → MCP: where the API and the MCP endpoint are, the tools, and client configs. */
-export interface McpSetup {
-  apiBaseUrl: string;
-  mcpHttpUrl: string;
-  serverName: string;
-  tools: { name: string; description: string; scope: string }[];
-  cursorDirectFragment: Record<string, unknown>;
-  cursorMcpFragment: Record<string, unknown>;
-}
-
-/** A test or simulated delivery: the receiver's answer and the payload that was sent. */
-/** Settings → Setup → Backups (GET settings/backup/config). */
-export interface BackupRun {
-  at: string;
-  trigger: "manual" | "schedule";
-  ok: boolean;
-  sizeBytes: number | null;
-  encrypted: boolean;
-  copy: string | null;
-  copyError: string | null;
-  webhookOk: boolean | null;
-  webhookError: string | null;
-  error: string | null;
-  durationMs: number;
-}
-
-export interface BackupConfig {
-  scheduleEnabled: boolean;
-  cron: string;
-  cronValid: boolean;
-  timezone: string;
-  nextRunAt: string | null;
-  keepCopies: boolean;
-  keepCount: number;
-  sendWebhook: boolean;
-  webhookUrl: string;
-  webhookAuthConfigured: boolean;
-  webhookAuthMasked: string;
-  encrypt: boolean;
-  encryptionConfigured: boolean;
-  hint: string;
-  lastRun: BackupRun | null;
-  running: boolean;
-}
-
-export interface BackupCopy {
-  name: string;
-  sizeBytes: number;
-  createdAt: string | null;
-}
-
-/** A backup's summary (masked addresses until the password is given), or today's data beside it. */
-export interface BackupSummary {
-  appVersion?: string;
-  schema?: string | null;
-  backedUpAt?: string;
-  counts?: Record<string, number>;
-  mailboxEmails?: string[];
-}
-
-/** Restore step 1 (restore/metadata, copies/:name/stage). */
-export interface RestoreStaged {
-  uploadToken: string;
-  expiresInSeconds: number;
-  encrypted: boolean;
-  passwordRequired: boolean;
-  hint: string;
-  sizeBytes: number;
-  backup: BackupSummary;
-  current: BackupSummary;
-}
-
-/** Restore step 2 (restore/preview). */
-export interface RestoreChecked {
-  restoreToken: string;
-  expiresInSeconds: number;
-  hint: string;
-  backup: BackupSummary;
-  tables: { name: string; rows: number }[];
-  current: BackupSummary;
-}
-
-export interface WebhookTestResult {
-  ok: boolean;
-  status: number | null;
-  error: string | null;
-  payloadPreview: unknown;
-  event?: string;
-}
-
-export interface KnownIp {
-  id: string;
-  ipAddress: string;
-  permanent: boolean;
-  isCurrent: boolean;
-  lastSeenAt: string | null;
-  expiresAt: string | null;
-}
-
-export interface KnownIpList {
-  knownIps: KnownIp[];
-  currentIp: string | null;
-}
-
-/** A campaign's leads per verification status ("unverified" = never checked). */
-export interface VerificationSummary {
-  statuses: Record<string, number>;
-  /** A check of this campaign's leads is queued or running. */
-  running: boolean;
-}
-
-export interface VerifyLeadsResult {
-  ok: boolean;
-  message?: string;
-  queued: number;
-  /** Nothing new to check, but some leads were checked before: offer to check them again. */
-  needsReverify: boolean;
-  totalVerified: number;
 }

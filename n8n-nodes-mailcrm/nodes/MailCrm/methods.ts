@@ -168,9 +168,4 @@ export const loadOptions = {
     const list = await rows(this, '/settings/ai', undefined, 'features');
     return list.length ? list.map((f) => ({ name: String(f.label ?? f.id), value: String(f.id) })) : [{ name: 'Reply Interest Classifier', value: 'reply_classifier' }];
   },
-
-  async getAiProviders(this: ILoadOptionsFunctions): Promise<INodePropertyOptions[]> {
-    const list = await rows(this, '/settings/ai/providers', undefined, 'providers');
-    return list.length ? list.map((p) => ({ name: String(p.label ?? p.value), value: String(p.value) })) : failed('providers');
-  },
 };

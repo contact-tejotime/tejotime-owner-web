@@ -228,7 +228,7 @@ export default function ScheduleView({
             {campaigns.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name}
-                {c.paused ? ` (${t.mailcrm.campaigns.state.paused})` : ""}
+                {c.paused ? ` (${c.notStarted ? t.mailcrm.campaigns.state.notStarted : t.mailcrm.campaigns.state.paused})` : ""}
               </option>
             ))}
           </select>

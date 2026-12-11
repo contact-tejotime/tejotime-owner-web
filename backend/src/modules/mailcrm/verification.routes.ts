@@ -5,10 +5,14 @@ import { validate } from '../../middleware/validate';
 import { campaignParam } from './campaigns.schemas';
 import { clearHealthCache } from './health.service';
 import { mailcrmRouter } from './mailcrm.routes';
-import { saveVerification, testCustom, testMailtester, verificationView, verifyCampaignLeads } from './verification';
-import { saveVerificationBody, testCustomBody, testMailtesterBody, verifyLeadsQuery } from './verification.schemas';
+import { saveVerification, testVerification, verificationView, verifyCampaignLeads } from './verification';
+import { saveVerificationBody, testVerificationBody, verifyLeadsQuery } from './verification.schemas';
 
-/** Settings → Email verification, and a campaign's "Verify all" (Quickly's verification routes). */
+/**
+ * Settings → Email verification, and a campaign's "Verify all" (Quickly's verification routes). The
+ * Mailtester key comes from the backend env (owner, 2026-12-11), so the settings are the on switch
+ * and the test. Quickly's custom-API test (`/test-custom`) went with the custom provider.
+ */
 
 mailcrmRouter.get(
   '/settings/email-verification',
@@ -18,6 +22,7 @@ mailcrmRouter.get(
   }),
 );
 
+/** `{ enabled }`. Switching on runs the connection test first unless the env's key already passed one. */
 mailcrmRouter.post(
   '/settings/email-verification',
   limiters.mailcrmWrite,
@@ -29,25 +34,13 @@ mailcrmRouter.post(
   }),
 );
 
-/** Mailtester: checks one known address (a real request, so a probe). */
+/** Checks one known address with the env's key (a real request, so a probe). */
 mailcrmRouter.post(
   '/settings/email-verification/test',
   limiters.mailcrmProbe,
-  validate({ body: testMailtesterBody }),
-  asyncHandler(async (req: Request, res: Response) => {
-    const out = await testMailtester(req.body.apiKey);
-    clearHealthCache();
-    res.json(out);
-  }),
-);
-
-/** The custom API wizard: the unsaved mapping against up to 20 addresses. */
-mailcrmRouter.post(
-  '/settings/email-verification/test-custom',
-  limiters.mailcrmProbe,
-  validate({ body: testCustomBody }),
-  asyncHandler(async (req: Request, res: Response) => {
-    const out = await testCustom(req.body);
+  validate({ body: testVerificationBody }),
+  asyncHandler(async (_req: Request, res: Response) => {
+    const out = await testVerification();
     clearHealthCache();
     res.json(out);
   }),

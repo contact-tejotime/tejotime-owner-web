@@ -44,7 +44,7 @@ export class MailCrm implements INodeType {
     group: ['transform'],
     version: 1,
     subtitle: '={{$parameter["operation"] + ": " + $parameter["resource"]}}',
-    description: 'Campaigns, leads, mailboxes, the Unibox and the rest of TejoTime MailCRM',
+    description: 'Campaigns, leads, mailboxes, the Inbox and the rest of TejoTime MailCRM',
     defaults: { name: 'MailCRM' },
     inputs: [NodeConnectionTypes.Main],
     outputs: [NodeConnectionTypes.Main],

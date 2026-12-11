@@ -2,7 +2,7 @@ import { escapeHtml } from "./campaign-utils";
 import type { UniboxMessage } from "./types";
 
 /**
- * Helpers for the Unibox (docs/mailcrm.md §Unibox): replying with Gmail's quote, and showing
+ * Helpers for the Inbox (docs/mailcrm.md §5B.3): replying with Gmail's quote, and showing
  * received mail safely. Port of Quickly's utils/emailQuote.js and EmailContent.jsx.
  */
 

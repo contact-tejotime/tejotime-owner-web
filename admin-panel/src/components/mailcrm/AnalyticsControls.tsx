@@ -181,7 +181,7 @@ export function CampaignPicker({ selected, onChange }: { selected: CampaignOptio
                   onClick={() => pick(o)}
                 >
                   {o.name}
-                  {o.paused && <span className="badge badge-inactive">{t.mailcrm.campaigns.state.paused}</span>}
+                  {o.paused && <span className="badge badge-inactive">{o.notStarted ? t.mailcrm.campaigns.state.notStarted : t.mailcrm.campaigns.state.paused}</span>}
                 </li>
               ))
             )}

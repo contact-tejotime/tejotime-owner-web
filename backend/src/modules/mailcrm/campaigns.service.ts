@@ -269,16 +269,21 @@ export async function listCampaigns(q: {
   return { items: await withDetails(rows), total: Number(total?.n ?? 0), page, pageSize };
 }
 
-/** id / name / paused / priority only, for pickers. */
+/**
+ * id / name / paused / priority only, for pickers, plus notStarted: paused with nothing ever sent,
+ * the panel's "Not started" (a new campaign is created paused, owner 2026-12-11).
+ */
 export async function campaignOptions(search: string | undefined, limit: number) {
   const params: unknown[] = [limit];
   let where = '';
   if (search) {
     params.push(likePattern(search));
-    where = `where name ilike $2 escape '\\'`;
+    where = `where c.name ilike $2 escape '\\'`;
   }
-  const rows = await many<{ id: string; name: string; paused: boolean; priority: number }>(
-    `select id, name, paused, priority from mailcrm_campaign ${where} order by priority, id limit $1`,
+  const rows = await many<{ id: string; name: string; paused: boolean; priority: number; notStarted: boolean }>(
+    `select c.id, c.name, c.paused, c.priority,
+            c.paused and not exists (select 1 from mailcrm_email_log l where l.campaign_id = c.id) as "notStarted"
+       from mailcrm_campaign c ${where} order by c.priority, c.id limit $1`,
     params,
   );
   return rows;
@@ -445,16 +450,20 @@ export async function updateCampaign(id: string, patch: UpdateCampaignInput): Pr
   return getCampaign(id);
 }
 
-/** "<name> (Copy)" with the same settings, mailboxes and steps; no variants, leads, priority or pause. */
+/**
+ * "<name> (Copy)" with the same settings, mailboxes and steps; no variants, leads or priority. The
+ * copy is paused, i.e. not started (owner, 2026-12-11; Quickly's copy was live): leads added to it
+ * wait for Start instead of being emailed at once.
+ */
 export async function duplicateCampaign(id: string): Promise<CampaignDto> {
   const newId = await transaction(async (client) => {
     const c = await campaignRow(id, client);
     const { rows } = await client.query<{ id: string }>(
       `insert into mailcrm_campaign
-         (name, sending_days, sending_hours_start, sending_hours_end, timezone, stop_on_reply,
+         (name, paused, sending_days, sending_hours_start, sending_hours_end, timezone, stop_on_reply,
           track_opens, track_clicks, add_unsubscribe_header, add_one_click_unsubscribe,
           send_first_as_text, send_all_as_text, custom_sequence_mode)
-       select left(name || ' (Copy)', 200), sending_days, sending_hours_start, sending_hours_end, timezone, stop_on_reply,
+       select left(name || ' (Copy)', 200), true, sending_days, sending_hours_start, sending_hours_end, timezone, stop_on_reply,
               track_opens, track_clicks, add_unsubscribe_header, add_one_click_unsubscribe,
               send_first_as_text, send_all_as_text, custom_sequence_mode
          from mailcrm_campaign where id = $1
@@ -535,11 +544,8 @@ export async function firstMailbox(campaignId: string) {
     email: string;
     display_name: string;
     signature: string;
-    tracking_domain: string | null;
-    beacon_connected: boolean;
-    beacon_base_url: string | null;
   }>(
-    `select m.id, m.email, m.display_name, m.signature, m.tracking_domain, m.beacon_connected, m.beacon_base_url
+    `select m.id, m.email, m.display_name, m.signature
        from mailcrm_campaign_mailbox cm join mailcrm_mailbox m on m.id = cm.mailbox_id
       where cm.campaign_id = $1 and not m.detached
       order by cm.position, cm.mailbox_id limit 1`,

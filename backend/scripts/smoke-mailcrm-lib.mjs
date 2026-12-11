@@ -2,8 +2,7 @@
 // smoke-mailcrm-ops.mjs, smoke-mailcrm-tracking.mjs): the guard that keeps them off the live
 // database, the HTTP and SQL helpers, pass/fail counting, and the stand-ins on 127.0.0.1 so nothing
 // leaves the machine: a plain SMTP server for Zoho, an S3 bucket for backup copies, a webhook
-// receiver and a Beacon tracking relay.
-import { createHmac } from 'node:crypto';
+// receiver and Mailtester Ninja (email verification).
 import http from 'node:http';
 import net from 'node:net';
 import { readFileSync } from 'node:fs';
@@ -270,6 +269,42 @@ export function standInWebhook(port = Number(process.env.SMOKE_HOOK_PORT ?? 9198
   };
 }
 
+/** The Mailtester key the API under test is started with (MAILCRM_MAILTESTER_API_KEY). */
+export const MAILTESTER_KEY = 'smoke-mailtester-key';
+
+/**
+ * A stand-in for Mailtester Ninja's check (GET /ninja?key=&email=), for email verification. Start the
+ * API with MAILCRM_MAILTESTER_API_KEY=smoke-mailtester-key and MAILCRM_MAILTESTER_URL set to `url`.
+ * Another key gets Mailtester's "Invalid Key". `answers` maps an address to Mailtester's
+ * { code, message }; otherwise an address whose local part starts "bad" or holds "-bad" is
+ * Rejected, any other Accepted. `asked` records every check: { key, email }.
+ */
+export function standInMailtester(port = Number(process.env.SMOKE_MAILTESTER_PORT ?? 9197)) {
+  const answers = new Map();
+  const asked = [];
+  const server = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://stand-in');
+    const key = u.searchParams.get('key');
+    const email = u.searchParams.get('email') ?? '';
+    asked.push({ key, email });
+    const answer =
+      u.pathname !== '/ninja'
+        ? null
+        : key !== MAILTESTER_KEY
+          ? { code: 'ko', message: 'Invalid Key' }
+          : (answers.get(email) ?? (/^bad|-bad/.test(email) ? { code: 'ko', message: 'Rejected' } : { code: 'ok', message: 'Accepted' }));
+    res.writeHead(answer ? 200 : 404, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(answer ? { email, ...answer } : { error: 'not found' }));
+  });
+  return {
+    answers,
+    asked,
+    url: `http://127.0.0.1:${port}/ninja`,
+    listen: () => new Promise((r, j) => server.once('error', j).listen(port, '127.0.0.1', r)),
+    close: () => new Promise((r) => server.close(r)),
+  };
+}
+
 /** The parts of a multipart/form-data body: [{ name, filename, type, data }]. */
 export function parseMultipart(body, contentType) {
   const m = /boundary=(?:"([^"]+)"|([^;]+))/i.exec(contentType ?? '');
@@ -293,95 +328,4 @@ export function parseMultipart(body, contentType) {
     i = next;
   }
   return parts;
-}
-
-/**
- * A stand-in Beacon tracking relay (the protocol in src/modules/mailcrm/beacon.ts): connect with the
- * setup token, register links, disconnect, health with registration counts, the tracking probe, and
- * `fire()` to post a signed event back to MailCRM as the relay would. `state` switches failures on.
- */
-export function standInBeacon(port = Number(process.env.SMOKE_BEACON_PORT ?? 9197), setupToken = 'setup-token') {
-  const state = { probeOk: true, failRegister: false, failDisconnect: false, healthOk: true, hideInbox: null };
-  const calls = [];
-  /** inbox_id → { quickly_base_url, webhook_secret } */
-  const inboxes = new Map();
-  /** inbox_id → Map(`${kind}:${token}` → item) */
-  const items = new Map();
-  const json = (res, status, body) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
-  const server = http.createServer(async (req, res) => {
-    const chunks = [];
-    for await (const c of req) chunks.push(c);
-    const raw = Buffer.concat(chunks).toString('utf8');
-    let body = null;
-    try {
-      body = raw ? JSON.parse(raw) : null;
-    } catch {
-      body = null;
-    }
-    const path = (req.url ?? '').split('?')[0];
-    calls.push({ method: req.method, path, headers: req.headers, body });
-    const authed = req.headers.authorization === `Bearer ${setupToken}`;
-    if (req.method === 'GET' && path === '/api/tracking-probe') return json(res, state.probeOk ? 200 : 503, { ok: state.probeOk });
-    if (path.startsWith('/api/v1/') && !authed) return json(res, 401, { detail: 'bad token' });
-    if (req.method === 'POST' && path === '/api/v1/connect') {
-      inboxes.set(body.inbox_id, { quickly_base_url: body.quickly_base_url, webhook_secret: body.webhook_secret });
-      if (!items.has(body.inbox_id)) items.set(body.inbox_id, new Map());
-      return json(res, 200, { ok: true });
-    }
-    if (req.method === 'POST' && path === '/api/v1/register') {
-      if (state.failRegister) return json(res, 503, { detail: 'relay database is down' });
-      for (const it of body.items ?? []) {
-        if (!items.has(it.inbox_id)) items.set(it.inbox_id, new Map());
-        items.get(it.inbox_id).set(`${it.kind}:${it.token}`, it);
-      }
-      return json(res, 200, { ok: true, registered: (body.items ?? []).length });
-    }
-    if (req.method === 'POST' && path === '/api/v1/disconnect') {
-      if (state.failDisconnect) return json(res, 500, { detail: 'nope' });
-      inboxes.delete(body.inbox_id);
-      items.delete(body.inbox_id);
-      return json(res, 200, { ok: true });
-    }
-    if (req.method === 'GET' && path === '/api/v1/health') {
-      const ids = [...inboxes.keys()].filter((id) => id !== state.hideInbox);
-      return json(res, 200, {
-        ok: state.healthOk,
-        connected: ids.length > 0,
-        inbox_ids: ids,
-        registration_counts: Object.fromEntries([...items].map(([id, m]) => [String(id), m.size])),
-      });
-    }
-    return json(res, 404, { detail: 'not found' });
-  });
-  /** Post an event as the relay would: signed with the inbox's secret unless `secret` overrides it. */
-  async function fire(inboxId, payload, { secret, signature, rawBody } = {}) {
-    const conn = inboxes.get(inboxId);
-    const base = conn?.quickly_base_url ?? `${BASE}/public/mailcrm`;
-    const text = rawBody ?? JSON.stringify({ inbox_id: inboxId, ...payload });
-    const key = secret ?? conn?.webhook_secret ?? 'no-secret';
-    const sig = signature ?? `sha256=${createHmac('sha256', key).update(text).digest('hex')}`;
-    const r = await fetch(`${base}/api/beacon/ingest`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-beacon-signature': sig },
-      body: text,
-    });
-    let j = null;
-    try {
-      j = await r.json();
-    } catch {
-      j = null;
-    }
-    return { status: r.status, json: j };
-  }
-  return {
-    state,
-    calls,
-    inboxes,
-    items,
-    fire,
-    setupUrl: (token = setupToken) => `http://127.0.0.1:${port}/?token=${encodeURIComponent(token)}`,
-    base: `http://127.0.0.1:${port}`,
-    listen: () => new Promise((r) => server.listen(port, '127.0.0.1', r)),
-    close: () => new Promise((r) => server.close(r)),
-  };
 }

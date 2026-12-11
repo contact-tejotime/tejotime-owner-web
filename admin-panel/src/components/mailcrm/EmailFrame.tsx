@@ -7,7 +7,7 @@ const MIN_HEIGHT = 48;
 const MAX_HEIGHT = 5000;
 
 /**
- * One email body in a sandboxed iframe (docs/mailcrm.md §Unibox): no script runs in it
+ * One email body in a sandboxed iframe (docs/mailcrm.md §5B.3): no script runs in it
  * (`allow-scripts` is never given), links open in a new tab, and it grows to fit its content.
  * `allow-same-origin` only lets this page measure the document; without scripts it grants the
  * email nothing.

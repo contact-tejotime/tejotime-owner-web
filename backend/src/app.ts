@@ -27,7 +27,7 @@ import { publicRouter } from './modules/public/public.routes';
 import { webhooksRouter } from './modules/webhooks/webhooks.routes';
 import { adminRouter } from './modules/admin/admin.routes';
 import { mediaRouter } from './modules/media/media.routes';
-import { mailcrmApiRouter, mailcrmPublicRouter, trackingHostGuard } from './modules/mailcrm';
+import { mailcrmApiRouter, mailcrmPublicRouter } from './modules/mailcrm';
 
 export function createApp() {
   const app = express();
@@ -45,15 +45,10 @@ export function createApp() {
       }
     },
   });
-  // A MailCRM Beacon relay signs the bytes it sends and is told 400 for a body that is not JSON, so
-  // its route reads the body itself (modules/mailcrm/tracking.routes.ts).
-  const beaconIngest = `${API_PREFIX}/public/mailcrm/api/beacon/ingest`;
-  app.use((req, res, next) => (req.originalUrl.startsWith(beaconIngest) ? next() : jsonBody(req, res, next)));
+  app.use(jsonBody);
   app.use(requestId);
   app.use(pinoHttp({ logger, customProps: (req) => ({ requestId: (req as any).requestId }) }))
   app.use(limiters.global);
-  // A MailCRM mailbox's tracking hostname (a CNAME to this API) answers its tracking links only.
-  app.use(trackingHostGuard);
 
   // Health (unversioned).
   app.use('/', healthRouter);

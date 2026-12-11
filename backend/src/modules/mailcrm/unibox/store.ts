@@ -6,7 +6,7 @@ import { publishUnibox } from './broker';
 import { bodySnippet, stripHtmlTags } from './parse';
 
 /**
- * The Unibox mirror (docs/mailcrm.md §Unibox): `mailcrm_thread` and `mailcrm_message`, one copy of
+ * The Unibox mirror (docs/mailcrm.md §5B): `mailcrm_thread` and `mailcrm_message`, one copy of
  * every conversation a mailbox has. Inbound mail arrives through the IMAP sync (unibox/sync.ts);
  * what MailCRM sends (campaign steps, Unibox replies) is written here the moment it is sent, as
  * `local-{sha1}` rows, because the sync reads INBOX only and never sees the Sent folder. Port of

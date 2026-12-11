@@ -8,6 +8,7 @@ import { recurringSweep } from '../modules/appointments/series.service';
 import { mirrorSweep } from '../modules/wacrm/media.service';
 import { purgePendingStatuses } from '../modules/wacrm/wacrm-webhook';
 import { AUTO_REPLY_SWEEP_SECONDS, autoReplySweep } from '../modules/wacrm/auto-reply.service';
+import { campaignSweep } from '../modules/wacrm/campaigns.service';
 
 /**
  * In-process scheduled jobs (single instance). Swap for BullMQ + Redis workers
@@ -121,11 +122,18 @@ export function startScheduler(): void {
   cron.schedule(`*/${AUTO_REPLY_SWEEP_SECONDS} * * * * *`, () => {
     autoReplySweep().catch((err) => logger.error({ err }, 'wacrm autoReplySweep failed'));
   });
+  // Every minute: WACRM campaigns (docs/wacrm.md "Campaigns"). A campaign's next batch goes once its
+  // own time has come (0059; batches go in order, and a by-hand batch holds back the ones after it),
+  // as far as WHATSAPP_DAILY_CAP allows; the rest of it goes as Meta's rolling 24 hours free room.
+  // Then: a second 131026 marks a store Undeliverable, and finished batches/campaigns are stamped.
+  cron.schedule('* * * * *', () => {
+    campaignSweep().catch((err) => logger.error({ err }, 'wacrm campaignSweep failed'));
+  });
   // Hourly: drop WACRM delivery statuses no message claimed within an hour.
   cron.schedule('23 * * * *', () => {
     purgePendingStatuses().catch((err) => logger.error({ err }, 'wacrm purgePendingStatuses failed'));
   });
   logger.info(
-    'Scheduler started (eta-notify-sweep, appointment-reminder, stale-cleanup, otp-purge, session-purge, recurring-sweep, wacrm-media-sweep, wacrm-auto-reply, wacrm-status-purge)',
+    'Scheduler started (eta-notify-sweep, appointment-reminder, stale-cleanup, otp-purge, session-purge, recurring-sweep, wacrm-media-sweep, wacrm-auto-reply, wacrm-campaigns, wacrm-status-purge)',
   );
 }

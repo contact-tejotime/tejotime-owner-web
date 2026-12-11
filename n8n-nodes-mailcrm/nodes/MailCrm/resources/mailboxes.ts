@@ -17,7 +17,7 @@ export const mailbox: Resource = {
       value: 'update',
       name: 'Update',
       action: 'Update a mailbox',
-      description: 'Sender name, signature, limits, warm-up or tracking hostname',
+      description: 'Sender name, signature, limits or warm-up',
       method: 'PATCH',
       path: '/mailboxes/{mailboxId}',
       fields: [
@@ -32,17 +32,10 @@ export const mailbox: Resource = {
           num('rampUpStart', 'Warm-Up Start per Day', 5, { typeOptions: { minValue: 1, maxValue: 1000 } }),
           num('rampUpStep', 'Warm-Up Daily Increase', 2, { typeOptions: { minValue: 1, maxValue: 100 } }),
           num('rampUpPeriodDays', 'Warm-Up Period (Days)', 42, { typeOptions: { minValue: 1, maxValue: 3650 } }),
-          str('trackingDomain', 'Tracking Hostname', {
-            description: 'Your own hostname for tracking links (verify it in MailCRM first); empty uses the app address',
-          }),
           bool('paused', 'Paused', false),
         ]),
       ],
-      request: (ctx, i) => {
-        const f = { ...param<IDataObject>(ctx, i, 'mailboxUpdateFields', {}) };
-        if (f.trackingDomain === '') f.trackingDomain = null;
-        return { body: f };
-      },
+      request: (ctx, i) => ({ body: { ...param<IDataObject>(ctx, i, 'mailboxUpdateFields', {}) } }),
     },
     {
       value: 'delete',

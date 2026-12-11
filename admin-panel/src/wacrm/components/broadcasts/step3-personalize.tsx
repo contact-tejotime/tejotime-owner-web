@@ -183,6 +183,12 @@ export function Step3Personalize({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mediaHeaderType, template.header_media_url]);
 
+  // WACRM (client, 2026-12-11): a template with its own image (made in WACRM, or given one with
+  // backend/scripts/wacrm-template-image.ts) shows that image instead of asking for a URL. "Use a
+  // different image" opens the box for this send only; the template keeps its image.
+  const ownImage = mediaHeaderType ? (template.header_media_url ?? null) : null;
+  const usingOwnImage = Boolean(ownImage) && headerMediaUrl.trim() === ownImage;
+
   const headerMediaError = useMemo<'missing' | 'invalid' | null>(() => {
     if (!mediaHeaderType) return null;
     const value = headerMediaUrl.trim();
@@ -321,35 +327,73 @@ export function Step3Personalize({
               {mediaHeaderType}
             </span>
           </div>
-          <label className="mb-1.5 block text-xs font-medium text-muted-foreground">
-            {t('personalize.imageUrl')}
-          </label>
-          <Input
-            type="url"
-            value={headerMediaUrl}
-            onChange={(e) => onHeaderMediaUrlChange(e.target.value)}
-            placeholder={t('personalize.imageUrlPlaceholder')}
-            className="border-border bg-muted text-foreground placeholder:text-muted-foreground"
-          />
-          <p className="mt-1.5 text-xs text-muted-foreground">
-            {t('personalize.headerImageDesc')}
-          </p>
-          {mediaHeaderType === 'image' &&
-            headerMediaError === null &&
-            headerMediaUrl.trim() && (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={headerMediaUrl.trim()}
-                alt={t('personalize.headerPreviewAlt')}
-                className="mt-3 max-h-40 rounded-lg border border-border object-contain"
+          {usingOwnImage && ownImage ? (
+            <>
+              <p className="text-xs text-muted-foreground">
+                {t(mediaHeaderType === 'image' ? 'personalize.ownImageDesc' : 'personalize.ownMediaDesc')}
+              </p>
+              {mediaHeaderType === 'image' && (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={ownImage}
+                  alt={t('personalize.headerPreviewAlt')}
+                  className="mt-3 max-h-40 rounded-lg border border-border object-contain"
+                />
+              )}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="mt-3"
+                onClick={() => onHeaderMediaUrlChange('')}
+              >
+                {t('personalize.useOtherImage')}
+              </Button>
+            </>
+          ) : (
+            <>
+              <label className="mb-1.5 block text-xs font-medium text-muted-foreground">
+                {t('personalize.imageUrl')}
+              </label>
+              <Input
+                type="url"
+                value={headerMediaUrl}
+                onChange={(e) => onHeaderMediaUrlChange(e.target.value)}
+                placeholder={t('personalize.imageUrlPlaceholder')}
+                className="border-border bg-muted text-foreground placeholder:text-muted-foreground"
               />
-            )}
-          {headerMediaError && (
-            <p className="mt-1.5 text-xs text-amber-600">
-              {headerMediaError === 'missing'
-                ? t('personalize.mediaUrlRequired')
-                : t('personalize.mediaUrlInvalid')}
-            </p>
+              <p className="mt-1.5 text-xs text-muted-foreground">
+                {t('personalize.headerImageDesc')}
+              </p>
+              {mediaHeaderType === 'image' &&
+                headerMediaError === null &&
+                headerMediaUrl.trim() && (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={headerMediaUrl.trim()}
+                    alt={t('personalize.headerPreviewAlt')}
+                    className="mt-3 max-h-40 rounded-lg border border-border object-contain"
+                  />
+                )}
+              {headerMediaError && (
+                <p className="mt-1.5 text-xs text-amber-600">
+                  {headerMediaError === 'missing'
+                    ? t('personalize.mediaUrlRequired')
+                    : t('personalize.mediaUrlInvalid')}
+                </p>
+              )}
+              {ownImage && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="mt-3"
+                  onClick={() => onHeaderMediaUrlChange(ownImage)}
+                >
+                  {t('personalize.useOwnImage')}
+                </Button>
+              )}
+            </>
           )}
         </div>
       )}

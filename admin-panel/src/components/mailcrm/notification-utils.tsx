@@ -3,31 +3,18 @@ import { t } from "@/i18n";
 import type { McNotification, NotificationCategory } from "./types";
 
 /**
- * Notification helpers shared by the notification centre and its preferences: the event groups,
- * each event's label and icon, where a notification leads, and the light markdown of a message.
+ * Notification helpers for the notification centre: the kinds it filters by, each event's label and
+ * icon, where a notification leads, and the light markdown of a message.
  */
 
-/** The backend's groups (notifications.service.ts), in the order the preferences list them. */
-export const NOTIFICATION_GROUPS: Record<NotificationCategory, readonly string[]> = {
-  email: ["email.sent", "email.opened", "email.clicked", "email.bounced"],
-  lead: [
-    "lead.replied",
-    "lead.unsubscribed",
-    "lead.status_changed",
-    "lead.interested",
-    "lead.not_interested",
-    "lead.out_of_office",
-    "lead.wrong_person",
-    "lead.auto_reply",
-    "lead.verification_changed",
-  ],
-  system: ["daily_limit", "rate_limit", "token_expired", "inbox.send_failing", "feature.error"],
-};
-
+/** The backend's groups (notifications.service.ts), in the order the filter lists them. */
 export const CATEGORY_ORDER: NotificationCategory[] = ["email", "lead", "system"];
 
-/** The page's tabs, kept in ?tab= (here, not in the client component, so the server page can read it). */
-export const NOTIFICATION_TABS = ["all", "unread", "preferences"] as const;
+/**
+ * The page's tabs, kept in ?tab= (here, not in the client component, so the server page can read it).
+ * Preferences, the e-mail copies, went on 2026-12-11 (owner): an old ?tab=preferences opens All.
+ */
+export const NOTIFICATION_TABS = ["all", "unread"] as const;
 export type NotificationsTab = (typeof NOTIFICATION_TABS)[number];
 
 const EVENT_ICONS: Record<string, string> = {
@@ -62,19 +49,19 @@ export function eventLabel(event: string): string {
 /**
  * Where a notification leads (Quickly's order: the lead, the campaign, the mailbox, then by kind).
  * Fixes: Quickly sent a mailbox notification to a page that does not exist; here it opens that
- * mailbox on the Mailboxes page. A feature error opens that feature's settings section (the title
- * names it: "Feature error — Email Verification"), not the top of Settings. Null when there is
- * nothing better than the list itself.
+ * mailbox in Settings → Mailbox. Null when there is nothing better than the list itself, as for a
+ * feature error: the AI and email-verification settings it would open are off the panel since
+ * 2026-12-11 (owner), and the notification itself says what failed.
  */
 export function notificationHref(
-  n: Pick<McNotification, "event" | "leadId" | "campaignId" | "mailboxId"> & { title?: string },
+  n: Pick<McNotification, "event" | "leadId" | "campaignId" | "mailboxId">,
 ): string | null {
   if (n.leadId) return `/mailcrm/leads/${n.leadId}`;
   if (n.campaignId) return `/mailcrm/campaigns/${n.campaignId}`;
-  if (n.mailboxId) return `/mailcrm/mailboxes?mailbox=${n.mailboxId}`;
+  // The mailbox lives in Settings → Mailbox (it was the Mailboxes page until 2026-12-11).
+  if (n.mailboxId) return `/mailcrm/settings?section=mailbox&mailbox=${n.mailboxId}`;
   if (n.event.startsWith("email.")) return "/mailcrm";
-  if (["daily_limit", "rate_limit", "token_expired", "inbox.send_failing"].includes(n.event)) return "/mailcrm/mailboxes";
-  if (n.event === "feature.error") return `/mailcrm/settings?section=${/email verification/i.test(n.title ?? "") ? "verification" : "ai"}`;
+  if (["daily_limit", "rate_limit", "token_expired", "inbox.send_failing"].includes(n.event)) return "/mailcrm/settings?section=mailbox";
   return null;
 }
 

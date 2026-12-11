@@ -23,11 +23,14 @@ type Dialog = "pause" | "resume" | "delete" | "sendTest" | "diagnose" | null;
  */
 export default function MailboxDetail({
   mailbox: b,
+  canMove,
   onChanged,
   onDeleted,
   onEdit,
 }: {
   mailbox: Mailbox;
+  /** Whether another mailbox that isn't paused could take this one's leads (Pause's second choice). */
+  canMove: boolean;
   onChanged: (mailbox: Mailbox) => void;
   onDeleted: (id: string) => void;
   onEdit: () => void;
@@ -125,13 +128,7 @@ export default function MailboxDetail({
           <dt>{mb().detail.jitter}</dt>
           <dd>{format(mb().detail.jitterValue, { n: Math.round((b.jitterSeconds / 60) * 10) / 10 })}</dd>
           <dt>{mb().detail.tracking}</dt>
-          <dd>
-            {b.beaconConnected
-              ? format(mb().detail.trackingBeacon, { url: b.beaconBaseUrl ?? "" })
-              : b.trackingDomain
-                ? format(mb().detail.trackingDomain, { domain: b.trackingDomain })
-                : mb().detail.trackingDefault}
-          </dd>
+          <dd>{mb().detail.trackingDefault}</dd>
           <dt>{mb().detail.imap}</dt>
           <dd>{b.imapConfigured ? mb().detail.imapOn : <span className="mc-warn-text">{mb().detail.imapOff}</span>}</dd>
           <dt>{mb().detail.lastTest}</dt>
@@ -223,6 +220,7 @@ export default function MailboxDetail({
       {dialog === "pause" && (
         <PauseDialog
           mailbox={b}
+          canMove={canMove}
           onClose={() => setDialog(null)}
           onPaused={(m) => {
             onChanged(m);

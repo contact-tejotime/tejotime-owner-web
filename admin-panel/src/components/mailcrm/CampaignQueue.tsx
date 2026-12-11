@@ -6,7 +6,7 @@ import { Icon } from "@/components/icons";
 import Button from "@/components/ui/Button";
 import { mcFetch, errorMessage } from "./mc-api";
 import { useMcToast } from "./McToast";
-import { dayHeading, groupByDate, stepLabel, timeIn, todayKeys } from "./campaign-utils";
+import { dayHeading, groupByDate, notStarted, stepLabel, timeIn, todayKeys } from "./campaign-utils";
 import type { Campaign, QueueSlot, QueueSummary, SentItem } from "./types";
 
 const PAGE_SIZE = 100;
@@ -103,7 +103,11 @@ export default function CampaignQueue({ campaign, leadFilter, onClearLead }: { c
       </div>
 
       {error && <div className="alert err">{error}</div>}
-      {campaign.paused && <div className="alert warn">{q.paused}</div>}
+      {notStarted(campaign) ? (
+        <div className="alert info">{q.notStarted}</div>
+      ) : (
+        campaign.paused && <div className="alert warn">{q.paused}</div>
+      )}
       {summary && summary.incompleteLeads > 0 && <div className="alert warn">{plural(summary.incompleteLeads, q.incompleteOne, q.incomplete)}</div>}
 
       {summary && !leadFilter && (

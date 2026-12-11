@@ -13,6 +13,7 @@ import {
   Bell,
   Crown,
   GitBranch,
+  Layers,
   LayoutDashboard,
   LogOut,
   MessageSquare,
@@ -95,6 +96,8 @@ const navItems: NavItem[] = [
   { href: "/wacrm/contacts", labelKey: "contacts", icon: Users },
   { href: "/wacrm/pipelines", labelKey: "pipelines", icon: GitBranch },
   { href: "/wacrm/broadcasts", labelKey: "broadcasts", icon: Radio },
+  // Directly below Broadcasts (docs/wacrm.md "Campaigns"): one template, sent a batch at a time.
+  { href: "/wacrm/campaigns", labelKey: "campaigns", icon: Layers },
   // Automations, Flows (beta) and AI Agents come back with WACRM's phases 2 and 3 (docs/wacrm.md).
 ];
 

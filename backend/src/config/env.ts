@@ -174,6 +174,14 @@ const schema = z.object({
   /** The gap between two marketing sends, in ms (~1 message a second). Only the smoke test lowers it. */
   WHATSAPP_MARKETING_SEND_INTERVAL_MS: blankAsUnset(z.coerce.number().int().min(50).max(60_000).default(1000)),
   /**
+   * WACRM Campaigns (docs/wacrm.md "Campaigns"): the most UNIQUE numbers our templates may reach in
+   * a rolling 24 hours (WhatsApp Messaging, broadcasts, campaigns and the inbox together). A
+   * campaign's batch that would pass it is held ("Send only N now" or wait), a batch going at its
+   * own time sends only what fits, and it is the wizard's default batch size. Set it at or below the
+   * sender's Meta messaging limit (WhatsApp Manager → the number → Messaging limit).
+   */
+  WHATSAPP_DAILY_CAP: blankAsUnset(z.coerce.number().int().min(1).max(1_000_000).default(200)),
+  /**
    * WACRM's template manager (docs/wacrm.md): the WhatsApp Business ACCOUNT id (WhatsApp Manager →
    * Account tools, not the phone number id) whose templates it lists, creates, edits and deletes.
    * The token then also needs whatsapp_business_management. Blank ⇒ the manager is read-only.
@@ -211,6 +219,10 @@ const schema = z.object({
    * turning one on must not silently turn the other on. OFF by default; with it on but no key the
    * endpoint answers 503 — there is no key-free fallback for reading an arbitrary web page.
    * Groq only (OpenAI-compatible wire format). Server-side only, never a NEXT_PUBLIC_* variable.
+   *
+   * MailCRM's AI reply classifier uses this key and model too (owner, 2026-12-11; docs/mailcrm.md
+   * §5D.1): it has no provider settings of its own. Its on switch is in MailCRM → Settings →
+   * Features; AUTOFILL_ENABLED does not gate it, and it does not turn the autofill on.
    */
   AUTOFILL_ENABLED: boolish(false),
   AUTOFILL_API_KEY: z.string().default(''),
@@ -266,12 +278,6 @@ const schema = z.object({
   /** The admin panel's address, for the links in notification e-mails. Blank = e-mails without links. */
   MAILCRM_PANEL_URL: blankAsUnset(z.string().url().optional()),
   /**
-   * Offer "DNS setup" (a CNAME to this API's host) as a mailbox tracking option. Set false where the
-   * host cannot serve HTTPS for extra hostnames; mailboxes then use the app address or a Beacon, and
-   * one that already has a domain shows it as a legacy setting it can clear.
-   */
-  MAILCRM_TRACKING_CNAME_UI: boolish(true),
-  /**
    * The proxies allowed to tell MailCRM a client's address (comma-separated IPs or CIDRs). Opens,
    * clicks, known IPs and the public routes' rate limits then read CF-Connecting-IP, True-Client-IP,
    * X-Forwarded-For, X-Real-IP or Forwarded, on connections from these addresses only. Blank: the
@@ -281,6 +287,16 @@ const schema = z.object({
   MAILCRM_TRUSTED_PROXIES: blankAsUnset(z.string().optional()),
   /** Tests only (the smoke test's local stand-in server): SMTP without TLS on a port other than 465/587. Never in a deployment. */
   MAILCRM_SMTP_ALLOW_PLAIN: boolish(false),
+  /**
+   * Email verification's Mailtester Ninja key (docs/mailcrm.md §5D.2). It comes from here, never from
+   * Settings (owner, 2026-12-11), like the AI classifier's AUTOFILL_API_KEY: its settings
+   * (`/settings/email-verification`, API-only since the panel stopped showing verification later that
+   * day) only switch it on, after a passed test, and test it. Blank = it can't be switched on, and
+   * leads are sent unverified.
+   */
+  MAILCRM_MAILTESTER_API_KEY: z.string().default(''),
+  /** Overridable only so the smoke test can point it at a local stand-in: never set it in a deployment. */
+  MAILCRM_MAILTESTER_URL: blankAsUnset(z.string().url().default('https://happy.mailtester.ninja/ninja')),
 
   OTP_LENGTH: z.coerce.number().int().min(4).max(8).default(4),
   OTP_TTL_SECONDS: z.coerce.number().int().positive().default(300),

@@ -7,7 +7,7 @@ import { referenceIds, stripHtmlTags } from './parse';
 import { mirrorSent } from './store';
 
 /**
- * The Unibox (docs/mailcrm.md §Unibox): every mailbox's conversations in one list, the thread view
+ * The Unibox (docs/mailcrm.md §5B.3): every mailbox's conversations in one list, the thread view
  * and replying. Port of Quickly's list_unibox_conversations, get_thread_messages, mark_thread_read
  * and POST /api/unibox/send, for Zoho mailboxes (IMAP-synced, `mailcrm_thread`).
  *

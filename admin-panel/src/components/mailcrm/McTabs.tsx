@@ -12,7 +12,8 @@ import type { HealthPayload } from "./types";
 
 /**
  * MailCRM's section tabs. Each section is its own route under /mailcrm, so a tab is a link and the
- * browser's back button moves between sections. Analytics is the module's home (/mailcrm).
+ * browser's back button moves between sections. Analytics is the module's home (/mailcrm). There is
+ * no Mailboxes tab: the one mailbox is in Settings → Mailbox (owner, 2026-12-11).
  * Notifications shows the unread count; Health shows a dot in the colour of its worst check that
  * is not muted (Quickly's sidebar dot), read every five minutes while the tab is visible. The tabs
  * also register this browser's address as a known IP (see useKnownIpHeartbeat).
@@ -21,8 +22,7 @@ const TABS: { href: string; exact?: boolean; label: () => string; extra?: "unrea
   { href: "/mailcrm", exact: true, label: () => t.mailcrm.tabs.analytics },
   { href: "/mailcrm/campaigns", label: () => t.mailcrm.tabs.campaigns },
   { href: "/mailcrm/leads", label: () => t.mailcrm.tabs.leads },
-  { href: "/mailcrm/mailboxes", label: () => t.mailcrm.tabs.mailboxes },
-  { href: "/mailcrm/unibox", label: () => t.mailcrm.tabs.unibox },
+  { href: "/mailcrm/inbox", label: () => t.mailcrm.tabs.unibox },
   { href: "/mailcrm/schedule", label: () => t.mailcrm.tabs.schedule },
   { href: "/mailcrm/notifications", label: () => t.mailcrm.tabs.notifications, extra: "unread" },
   { href: "/mailcrm/settings", label: () => t.mailcrm.tabs.settings },

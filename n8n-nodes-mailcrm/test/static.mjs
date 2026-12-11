@@ -56,6 +56,7 @@ console.log(`Description: ${RESOURCES.length} resources, ${ops} operations, ${pr
 
 // ---- Parity with Quickly's node (14 resources, 111 operations) ----
 const ZOHO = 'Excluded: MailCRM sends only through Zoho Mail with app passwords from MAILCRM_MAILBOXES, so there is no Gmail or Office 365 OAuth to check, grant or disconnect';
+const AI_ENV = 'Excluded: the AI provider, model and key come from the backend env (AUTOFILL_API_KEY, AUTOFILL_MODEL), so there is no provider or model to pick';
 const QUICKLY = {
   account: { getMe: 'account.getApiKey' },
   campaign: Object.fromEntries(
@@ -93,20 +94,22 @@ const QUICKLY = {
         'getTestMode',
         'setTestMode',
         'getServerInfo',
-        'verifyTrackingDomain',
         'getMcpSetup',
         'getAiSettings',
         'getAiFeature',
         'updateAiFeature',
         'verifyAiFeature',
-        'listAiProviders',
-        'listAiModels',
         'getEmailVerification',
         'updateEmailVerification',
         'testEmailVerification',
-        'testEmailVerificationCustom',
       ].map((o) => [o, `settings.${o}`]),
     ),
+    testEmailVerificationCustom:
+      'Excluded: email verification uses Mailtester Ninja with the key from the backend env (MAILCRM_MAILTESTER_API_KEY); the owner removed the custom verification API on 2026-12-11',
+    listAiProviders: AI_ENV,
+    listAiModels: AI_ENV,
+    verifyTrackingDomain:
+      'Excluded: every tracking link uses the API\'s own address; the owner removed the Beacon relay and the DNS setup (a tracking hostname per mailbox) on 2026-12-11',
     listKnownIPs: 'settings.listKnownIps',
     addKnownIP: 'settings.addKnownIp',
     deleteKnownIP: 'settings.deleteKnownIp',

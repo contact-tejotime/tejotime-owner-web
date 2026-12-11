@@ -4,11 +4,13 @@ import type { AddressInfo } from 'node:net';
 import type { Request } from 'express';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { env } from '../../src/config/env';
+import { saveAiBody, verifyAiBody } from '../../src/modules/mailcrm/ai/ai.schemas';
 import {
+  activeFeatureCredentials,
+  aiFeatureView,
   buildClassifierInput,
   completeWithTemperatureRetry,
   parseClassifierLabel,
-  providerModels,
   REPLY_CLASSIFIER_SYSTEM_PROMPT,
   saveAiFeature,
   verifyAiFeature,
@@ -28,21 +30,21 @@ import { clientIp } from '../../src/modules/mailcrm/known-ips';
 import { checkTargetAtSave, normalizeIp } from '../../src/modules/mailcrm/outbound';
 import { clearSettingsCache } from '../../src/modules/mailcrm/settings.service';
 import {
-  customUrlProblem,
-  getNested,
-  normaliseCustom,
   normaliseMailtester,
   saveVerification,
   setVerificationNetworkForTests,
-  testMailtester,
-  verifyWithCustom,
+  testVerification,
+  verificationActive,
+  verificationView,
+  verifyCampaignLeads,
   verifyWithMailtester,
 } from '../../src/modules/mailcrm/verification';
+import { saveVerificationBody, testVerificationBody } from '../../src/modules/mailcrm/verification.schemas';
 import { postWebhook, SAMPLE_PAYLOADS, sanitizeForWebhook, webhookUrlProblem } from '../../src/modules/mailcrm/webhooks';
 
 /**
  * Phase 6 (docs/mailcrm.md §AI, §Verification, §Webhooks, §Known IPs), against Quickly's rules and
- * the fixes. No external network: providers get a stubbed fetch, webhooks and the custom API a
+ * the fixes. No external network: the AI providers and Mailtester get a stubbed fetch, webhooks a
  * throwaway loopback server. Settings live in an in-memory stand-in for mailcrm_setting.
  */
 
@@ -54,6 +56,8 @@ vi.mock('../../src/db/pool', () => ({
       const key = params[0] as string;
       return settings.has(key) ? { value: settings.get(key) } : null;
     }
+    // Verify all's campaign lookup: every campaign exists here.
+    if (sql === 'select 1 from mailcrm_campaign where id = $1') return { '?column?': 1 };
     return null;
   }),
   exec: vi.fn(async (sql: string, params: unknown[] = []) => {
@@ -291,74 +295,98 @@ describe('AI providers', () => {
 
 // ---- AI: Settings ----
 
-describe('AI settings: test before enabling', () => {
-  const save = (over: Partial<Parameters<typeof saveAiFeature>[1]> = {}) =>
-    saveAiFeature(FEATURE, { enabled: false, provider: 'openai', model: 'gpt-4o-mini', apiKey: KEY, ...over });
-  const NOT_TESTED = 'Run "Test Connection" and verify credentials successfully before enabling this feature.';
+describe('AI settings: provider, model and key from env (owner, 2026-12-11)', () => {
+  const saved = { key: env.AUTOFILL_API_KEY, model: env.AUTOFILL_MODEL };
+  beforeEach(() => {
+    env.AUTOFILL_API_KEY = KEY;
+    env.AUTOFILL_MODEL = 'openai/gpt-oss-120b';
+  });
+  afterAll(() => {
+    env.AUTOFILL_API_KEY = saved.key;
+    env.AUTOFILL_MODEL = saved.model;
+  });
+  const stored = () => settings.get(`ai:${FEATURE}`) as Record<string, unknown> | undefined;
 
-  it('refuses to switch on credentials that never passed a test', async () => {
-    await expect(save({ enabled: true })).rejects.toMatchObject({ httpStatus: 400, message: NOT_TESTED });
+  it('shows Groq and AUTOFILL_MODEL from env, and only whether the key is set, never the key', async () => {
+    const v = await aiFeatureView(FEATURE);
+    expect(v).toMatchObject({
+      provider: 'groq',
+      providerLabel: 'Groq',
+      model: 'openai/gpt-oss-120b',
+      apiKeySet: true,
+      keyVar: 'AUTOFILL_API_KEY',
+      modelVar: 'AUTOFILL_MODEL',
+      enabled: false,
+      connectionTested: false,
+    });
+    expect(JSON.stringify(v)).not.toContain(KEY);
+    expect(JSON.stringify(v)).not.toContain(KEY.slice(-2) + '"');
   });
 
-  it('test first, then save the same credentials: may switch on', async () => {
-    expect(await verifyAiFeature(FEATURE, { provider: 'openai', model: 'gpt-4o-mini', apiKey: KEY })).toEqual({ ok: true, connectionTested: false });
-    const r = await save({ enabled: true });
-    expect(r.feature).toMatchObject({ enabled: true, connectionTested: true, apiKeySet: true, apiKeyMasked: 'sk***34', provider: 'openai' });
-    expect(JSON.stringify(r)).not.toContain(KEY);
-  });
-
-  it('save first, then test with blank fields (the saved key is used): may switch on', async () => {
-    await save();
-    expect(await verifyAiFeature(FEATURE, {})).toEqual({ ok: true, connectionTested: true });
+  it('switching on runs the test with the env settings once, and then classifies with them', async () => {
+    const r = await saveAiFeature(FEATURE, { enabled: true });
+    expect(r.feature).toMatchObject({ enabled: true, connectionTested: true });
+    expect(calls).toHaveLength(1);
+    expect(sent().url).toBe('https://api.groq.com/openai/v1/chat/completions');
     expect(sent().headers.authorization).toBe(`Bearer ${KEY}`);
-    await expect(save({ enabled: true, apiKey: '' })).resolves.toMatchObject({ ok: true, feature: { enabled: true } });
+    expect(sent().body).toEqual({ model: 'openai/gpt-oss-120b', messages: [{ role: 'user', content: "Say 'Hello'" }] });
+    expect(await activeFeatureCredentials('reply_classifier')).toEqual({ provider: 'groq', model: 'openai/gpt-oss-120b', apiKey: KEY, endpoint: '' });
+    // Off and on again: the settings already passed, so the provider isn't asked twice.
+    await saveAiFeature(FEATURE, { enabled: false });
+    expect(await activeFeatureCredentials('reply_classifier')).toBeNull();
+    await saveAiFeature(FEATURE, { enabled: true });
+    expect(calls).toHaveLength(1);
+    expect(JSON.stringify(stored())).not.toContain(KEY);
   });
 
-  it('other credentials need a new test; switching off never does', async () => {
-    await save();
-    await verifyAiFeature(FEATURE, {});
-    await save({ enabled: true });
-    await expect(save({ enabled: true, model: 'gpt-4o' })).rejects.toMatchObject({ message: NOT_TESTED });
-    const off = await save({ enabled: false, model: 'gpt-4o' });
-    expect(off.feature).toMatchObject({ enabled: false, connectionTested: false, model: 'gpt-4o' });
+  it('refuses to switch on without AUTOFILL_API_KEY, without calling anyone; off still works', async () => {
+    env.AUTOFILL_API_KEY = '';
+    await expect(saveAiFeature(FEATURE, { enabled: true })).rejects.toMatchObject({ httpStatus: 400, message: expect.stringContaining('AUTOFILL_API_KEY') });
+    expect(await verifyAiFeature(FEATURE)).toMatchObject({ ok: false, error: expect.stringContaining('AUTOFILL_API_KEY'), connectionTested: false });
+    expect(calls).toHaveLength(0);
+    expect((await aiFeatureView(FEATURE)).apiKeySet).toBe(false);
+    await expect(saveAiFeature(FEATURE, { enabled: false })).resolves.toMatchObject({ feature: { enabled: false } });
   });
 
-  it('says what is missing, and a failed test is not a pass', async () => {
-    expect(await verifyAiFeature(FEATURE, {})).toEqual({ ok: false, error: 'Please provide: provider, model, API key', connectionTested: false });
+  it('refuses to switch on when the test fails, with the provider error and the key hidden', async () => {
+    answer = () => ({ status: 401, body: { error: { message: `Invalid API Key: ${KEY}` } } });
+    const err = await saveAiFeature(FEATURE, { enabled: true }).catch((e) => e);
+    expect(err).toMatchObject({ httpStatus: 400, message: 'The connection test failed: AuthenticationError: Error code: 401 - Invalid API Key: ***' });
+    expect((await aiFeatureView(FEATURE)).enabled).toBe(false);
     answer = () => ({ status: 200, body: { choices: [{ message: { content: '  ' } }] } });
-    expect(await verifyAiFeature(FEATURE, { provider: 'openai', model: 'm', apiKey: KEY })).toEqual({
-      ok: false,
-      error: 'Empty response from model',
-      connectionTested: false,
-    });
-    await expect(saveAiFeature(FEATURE, { enabled: true, provider: 'openai', model: 'm', apiKey: KEY })).rejects.toMatchObject({ message: NOT_TESTED });
+    expect(await verifyAiFeature(FEATURE)).toEqual({ ok: false, error: 'Empty response from model', connectionTested: false });
   });
 
-  it('refuses an unknown provider or feature', async () => {
-    await expect(save({ provider: 'nope' })).rejects.toMatchObject({ httpStatus: 400 });
-    await expect(saveAiFeature('nope', { enabled: false, provider: '', model: '' })).rejects.toMatchObject({ httpStatus: 404 });
+  it('a changed AUTOFILL_MODEL reads as not tested until the next test', async () => {
+    expect(await verifyAiFeature(FEATURE)).toEqual({ ok: true, connectionTested: true });
+    env.AUTOFILL_MODEL = 'llama-3.3-70b-versatile';
+    expect((await aiFeatureView(FEATURE)).connectionTested).toBe(false);
+    await saveAiFeature(FEATURE, { enabled: true });
+    expect(calls).toHaveLength(2);
+    expect(sent(1).body.model).toBe('llama-3.3-70b-versatile');
+    expect((await aiFeatureView(FEATURE)).connectionTested).toBe(true);
   });
 
-  it('never sends a saved key to another provider, and drops it when the provider changes', async () => {
-    await save();
-    expect(await verifyAiFeature(FEATURE, { provider: 'groq', model: 'llama-3.1-8b-instant' })).toEqual({
-      ok: false,
-      error: 'Please provide: API key',
-      connectionTested: false,
-    });
-    expect(calls).toHaveLength(0);
-    const switched = await save({ provider: 'groq', model: 'llama-3.1-8b-instant', apiKey: '' });
-    expect(switched.feature).toMatchObject({ provider: 'groq', apiKeySet: false, connectionTested: false });
-    expect(await verifyAiFeature(FEATURE, {})).toMatchObject({ ok: false, error: 'Please provide: API key' });
-    expect(calls).toHaveLength(0);
+  it('ignores a provider and key saved before the change, and drops them at the next save', async () => {
+    settings.set(`ai:${FEATURE}`, { enabled: true, provider: 'openai', model: 'gpt-4o', apiKey: 'enc1:old-sealed-key', endpoint: '', tested: true });
+    expect(await activeFeatureCredentials('reply_classifier')).toMatchObject({ provider: 'groq', apiKey: KEY });
+    expect(await aiFeatureView(FEATURE)).toMatchObject({ provider: 'groq', connectionTested: false });
+    await saveAiFeature(FEATURE, { enabled: false });
+    expect(stored()).toEqual({ enabled: false, testedFp: '', lastError: '', lastErrorAt: null });
   });
 
-  it("loads models with a saved key only when it is the same provider's", async () => {
-    await save();
-    expect(await providerModels('anthropic', {})).toEqual({ models: [], error: 'Provide an API key to fetch models' });
-    answer = () => ({ status: 200, body: { data: [{ id: 'gpt-4o' }] } });
-    expect(await providerModels('openai', {})).toEqual({ models: [{ id: 'gpt-4o', name: 'gpt-4o' }] });
-    expect(sent().headers.authorization).toBe(`Bearer ${KEY}`);
+  it('takes only the on switch: a provider, model, key or endpoint is a 400', () => {
+    expect(saveAiBody.safeParse({ enabled: true }).success).toBe(true);
+    for (const extra of [{ provider: 'openai' }, { model: 'm' }, { apiKey: 'k' }, { endpoint: 'e' }]) {
+      expect(saveAiBody.safeParse({ enabled: true, ...extra }).success).toBe(false);
+      expect(verifyAiBody.safeParse(extra).success).toBe(false);
+    }
+    expect(verifyAiBody.safeParse({}).success).toBe(true);
+  });
+
+  it('refuses an unknown feature', async () => {
+    await expect(saveAiFeature('nope', { enabled: false })).rejects.toMatchObject({ httpStatus: 404 });
+    await expect(verifyAiFeature('providers')).rejects.toMatchObject({ httpStatus: 404 });
   });
 });
 
@@ -407,110 +435,148 @@ describe('Mailtester Ninja', () => {
       });
       expect(await verifyWithMailtester('a@x.io', 'k')).toMatchObject({ status: 'unknown', message: 'All retries exhausted', failed: true });
       expect(sleeps).toEqual([2000, 2000, 2000]);
+
+      // MAILCRM_MAILTESTER_URL, for the smoke test's stand-in.
+      const url = env.MAILCRM_MAILTESTER_URL;
+      (env as { MAILCRM_MAILTESTER_URL: string }).MAILCRM_MAILTESTER_URL = 'http://127.0.0.1:9/ninja';
+      try {
+        replies = [() => new Response(JSON.stringify({ code: 'ok', message: 'Accepted' }))];
+        await verifyWithMailtester('a@x.io', 'k');
+        expect(urls.at(-1)).toBe('http://127.0.0.1:9/ninja?key=k&email=a%40x.io');
+      } finally {
+        (env as { MAILCRM_MAILTESTER_URL: string }).MAILCRM_MAILTESTER_URL = url;
+      }
     } finally {
       setVerificationNetworkForTests({ fetch: null, sleep: null });
     }
   });
 });
 
-describe('custom verification API', () => {
-  const cfg = { url: '', method: 'GET' as const, fieldPath: 'result.status', validValues: ['Deliverable', 'ok'], invalidValues: ['undeliverable'] };
+describe('verification settings: the key comes from the env (owner, 2026-12-11)', () => {
+  const live = { key: env.MAILCRM_MAILTESTER_API_KEY, url: env.MAILCRM_MAILTESTER_URL };
+  const setKey = (k: string) => {
+    (env as { MAILCRM_MAILTESTER_API_KEY: string }).MAILCRM_MAILTESTER_API_KEY = k;
+  };
+  let urls: string[] = [];
+  let reply: unknown;
 
-  it('reads a dot path (a number indexes a list), case-insensitively against the lists', () => {
-    expect(getNested({ a: { b: [{ c: 1 }] } }, 'a.b.0.c')).toBe(1);
-    expect(getNested({ a: 1 }, 'a.b')).toBeUndefined();
-    expect(normaliseCustom(cfg, 'a@x.io', { result: { status: 'DELIVERABLE' } })).toMatchObject({
-      status: 'valid',
-      message: `field 'result.status' = "DELIVERABLE"`,
-    });
-    expect(normaliseCustom(cfg, 'a@x.io', { result: { status: 'Undeliverable' } }).status).toBe('invalid');
-    expect(normaliseCustom(cfg, 'a@x.io', { result: {} })).toMatchObject({ status: 'unknown', message: "field 'result.status' = null" });
-    expect(normaliseCustom({ ...cfg, fieldPath: 'ok', validValues: ['true'] }, 'a@x.io', { ok: true }).status).toBe('valid');
-  });
-
-  it('wants {email} and https; this machine only in development mode', () => {
-    expect(customUrlProblem('https://api.example.com/v')).toBe('The URL must contain {email}');
-    expect(customUrlProblem('http://api.example.com/v?e={email}')).toBe('The URL must use https');
-    expect(customUrlProblem('https://api.example.com/v?e={email}')).toBeNull();
-    expect(customUrlProblem('http://localhost:9/v?e={email}')).toBe('Addresses on this machine are allowed only in development mode');
-  });
-
-  describe('against a local API (development mode)', () => {
-    let server: http.Server;
-    let base = '';
-    const seen: { method: string; url: string; length: string | undefined }[] = [];
-    let reply: (res: http.ServerResponse) => void = (res) => res.end('{}');
-    const mode = env.MAILCRM_MODE;
-
-    beforeAll(async () => {
-      (env as { MAILCRM_MODE: string }).MAILCRM_MODE = 'development';
-      server = http.createServer((req, res) => {
-        seen.push({ method: req.method!, url: req.url!, length: req.headers['content-length'] });
-        req.resume();
-        reply(res);
-      });
-      await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-      base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    });
-
-    afterAll(() => {
-      (env as { MAILCRM_MODE: string }).MAILCRM_MODE = mode;
-      server.closeAllConnections?.();
-      server.close();
-    });
-
-    it('sends the encoded address, GET or an empty POST, and maps the answer', async () => {
-      reply = (res) => res.end(JSON.stringify({ result: { status: 'deliverable' } }));
-      expect(await verifyWithCustom({ ...cfg, url: `${base}/check?email={email}` }, 'a+b@x.io')).toMatchObject({ status: 'valid', failed: false });
-      expect(seen.at(-1)).toMatchObject({ method: 'GET', url: '/check?email=a%2Bb%40x.io' });
-      await verifyWithCustom({ ...cfg, method: 'POST', url: `${base}/check/{email}` }, 'a@x.io');
-      expect(seen.at(-1)).toMatchObject({ method: 'POST', url: '/check/a%40x.io', length: '0' });
-    });
-
-    it('an error status, a non-JSON answer or a redirect is a failed check, not a verdict', async () => {
-      const url = `${base}/check?email={email}`;
-      reply = (res) => {
-        res.statusCode = 503;
-        res.end('{}');
-      };
-      expect(await verifyWithCustom({ ...cfg, url }, 'a@x.io')).toMatchObject({ status: 'unknown', message: 'HTTP 503', failed: true });
-      reply = (res) => res.end('<html>');
-      expect(await verifyWithCustom({ ...cfg, url }, 'a@x.io')).toMatchObject({ message: 'Response was not valid JSON', failed: true });
-      reply = (res) => {
-        res.statusCode = 302;
-        res.setHeader('location', 'http://10.0.0.1/');
-        res.end();
-      };
-      expect(await verifyWithCustom({ ...cfg, url }, 'a@x.io')).toMatchObject({ message: 'HTTP 302', failed: true });
+  beforeEach(() => {
+    urls = [];
+    reply = { code: 'ok', message: 'Accepted' };
+    setKey('');
+    (env as { MAILCRM_MAILTESTER_URL: string }).MAILCRM_MAILTESTER_URL = 'https://happy.mailtester.ninja/ninja';
+    setVerificationNetworkForTests({
+      fetch: async (url) => {
+        urls.push(url);
+        return new Response(JSON.stringify(reply));
+      },
+      sleep: async () => undefined,
     });
   });
-});
 
-describe('verification settings', () => {
-  it('needs a passed test before switching on, and the test counts only with a verdict', async () => {
-    const base = { provider: 'mailtester' as const, customUrl: '', customMethod: 'GET' as const, customFieldPath: '', customValidValues: [], customInvalidValues: [] };
-    await expect(saveVerification({ ...base, enabled: true, apiKey: 'mk-12345' })).rejects.toMatchObject({
-      message: 'Run "Test Connection" and verify credentials successfully before enabling email verification.',
+  afterEach(() => {
+    setKey(live.key);
+    (env as { MAILCRM_MAILTESTER_URL: string }).MAILCRM_MAILTESTER_URL = live.url;
+    setVerificationNetworkForTests({ fetch: null, sleep: null });
+  });
+
+  it('without MAILCRM_MAILTESTER_API_KEY it names the variable to set, stays off and calls nobody', async () => {
+    expect(await verificationView()).toEqual({
+      enabled: false,
+      provider: 'mailtester',
+      providerLabel: 'Mailtester Ninja',
+      apiKeySet: false,
+      keyVar: 'MAILCRM_MAILTESTER_API_KEY',
+      connectionTested: false,
+      lastError: '',
+      lastErrorAt: null,
     });
-    await saveVerification({ ...base, enabled: false, apiKey: 'mk-12345' });
-    let reply = JSON.stringify({ error: 'nope' });
-    setVerificationNetworkForTests({ fetch: async () => new Response(reply), sleep: async () => undefined });
-    try {
-      expect(await testMailtester()).toMatchObject({ ok: false, status: 'unknown', connectionTested: false });
-      reply = JSON.stringify({ code: 'ok', message: 'Accepted' });
-      expect(await testMailtester()).toMatchObject({ ok: true, status: 'valid', connectionTested: true });
-      const on = await saveVerification({ ...base, enabled: true });
-      expect(on).toMatchObject({ ok: true, enabled: true, connectionTested: true, apiKeySet: true, apiKeyMasked: 'mk***45' });
-      expect(JSON.stringify(on)).not.toContain('mk-12345');
-    } finally {
-      setVerificationNetworkForTests({ fetch: null, sleep: null });
+    await expect(saveVerification({ enabled: true })).rejects.toMatchObject({ httpStatus: 400, message: expect.stringContaining('MAILCRM_MAILTESTER_API_KEY') });
+    await expect(testVerification()).rejects.toMatchObject({ httpStatus: 400, message: expect.stringContaining('MAILCRM_MAILTESTER_API_KEY') });
+    expect(urls).toEqual([]);
+    expect(await verificationActive()).toBe(false);
+  });
+
+  it('switching on runs the test first: no verdict keeps it off; the key is never shown or stored', async () => {
+    setKey('mk-12345');
+    reply = { error: 'nope' };
+    await expect(saveVerification({ enabled: true })).rejects.toMatchObject({ httpStatus: 400, message: 'The connection test failed: Unrecognised answer' });
+    expect(await verificationView()).toMatchObject({ enabled: false, apiKeySet: true, connectionTested: false });
+    reply = { code: 'ok', message: 'Accepted' };
+    const on = await saveVerification({ enabled: true });
+    expect(on).toMatchObject({ ok: true, enabled: true, apiKeySet: true, connectionTested: true });
+    expect(urls.at(-1)).toBe('https://happy.mailtester.ninja/ninja?key=mk-12345&email=test%40gmail.com');
+    expect(JSON.stringify(on)).not.toContain('mk-12345');
+    expect(JSON.stringify([...settings.values()])).not.toContain('mk-12345');
+    expect(await verificationActive()).toBe(true);
+    // Already tested: off and on again asks Mailtester nothing more.
+    const asked = urls.length;
+    await saveVerification({ enabled: false });
+    expect(await verificationActive()).toBe(false);
+    await saveVerification({ enabled: true });
+    expect(urls.length).toBe(asked);
+    // The key taken out of the env: still switched on, but nothing is checked (leads go unverified).
+    setKey('');
+    expect(await verificationView()).toMatchObject({ enabled: true, apiKeySet: false, connectionTested: false });
+    expect(await verificationActive()).toBe(false);
+  });
+
+  it('a changed key reads as not tested until "Test connection" passes; a failed test changes nothing', async () => {
+    setKey('mk-12345');
+    await saveVerification({ enabled: true });
+    setKey('mk-67890');
+    expect(await verificationView()).toMatchObject({ enabled: true, connectionTested: false });
+    reply = { code: 'ko', message: 'Invalid Key' };
+    expect(await testVerification()).toEqual({ ok: false, status: 'unknown', message: 'Invalid Key', connectionTested: false });
+    expect(await verificationView()).toMatchObject({ connectionTested: false });
+    reply = { code: 'ok', message: 'Accepted' };
+    expect(await testVerification()).toEqual({ ok: true, status: 'valid', message: 'Accepted', connectionTested: true });
+    expect(await verificationView()).toMatchObject({ enabled: true, connectionTested: true });
+    expect(urls.every((u) => u.includes('key=mk-67890') || u.includes('key=mk-12345'))).toBe(true);
+  });
+
+  it('a row saved before 2026-12-11: its typed key and custom API are never read, and the next save drops them', async () => {
+    settings.set('email_verification', {
+      enabled: true,
+      provider: 'custom',
+      apiKey: 'enc1:old-key',
+      customUrl: 'enc1:old-url',
+      customFieldPath: 'status',
+      tested: true,
+      testedFp: 'old',
+    });
+    clearSettingsCache();
+    expect(await verificationView()).toMatchObject({ enabled: true, provider: 'mailtester', apiKeySet: false, connectionTested: false });
+    expect(await verificationActive()).toBe(false);
+    await saveVerification({ enabled: false });
+    expect(settings.get('email_verification')).toEqual({ enabled: false, testedFp: 'old', lastError: '', lastErrorAt: null });
+    expect(urls).toEqual([]);
+  });
+
+  it('the bodies: the on switch alone, and an empty test (a key, provider or custom API is a 400)', () => {
+    expect(saveVerificationBody.safeParse({ enabled: true }).success).toBe(true);
+    expect(saveVerificationBody.safeParse({}).success).toBe(false);
+    for (const extra of [{ apiKey: 'mk-1' }, { provider: 'mailtester' }, { customUrl: 'https://x.example/?e={email}' }, { customFieldPath: 'status' }]) {
+      expect(saveVerificationBody.safeParse({ enabled: true, ...extra }).success, JSON.stringify(extra)).toBe(false);
     }
+    expect(testVerificationBody.safeParse({}).success).toBe(true);
+    expect(testVerificationBody.safeParse({ apiKey: 'mk-1' }).success).toBe(false);
   });
 
-  it('refuses a custom URL without {email} or over plain http', async () => {
-    const input = { enabled: false, provider: 'custom' as const, customMethod: 'GET' as const, customFieldPath: 'x', customValidValues: [], customInvalidValues: [] };
-    await expect(saveVerification({ ...input, customUrl: 'https://api.example.com/v' })).rejects.toMatchObject({ httpStatus: 400 });
-    await expect(saveVerification({ ...input, customUrl: 'http://api.example.com/v?e={email}' })).rejects.toMatchObject({ httpStatus: 400 });
+  it('Verify all while off is a 409 that names the route to switch it on: it has no screen since 2026-12-11', async () => {
+    type Refusal = { httpStatus: number; code: string; message: string };
+    const noKey = (await verifyCampaignLeads('c-1', false).catch((e: unknown) => e)) as Refusal;
+    expect(noKey).toMatchObject({ httpStatus: 409, code: 'VERIFICATION_OFF' });
+    expect(noKey.message).toBe(
+      'Email verification is off: MAILCRM_MAILTESTER_API_KEY isn\'t set in the backend env. Set it, restart the backend, and turn verification on: POST /settings/email-verification with {"enabled": true}.',
+    );
+    setKey('mk-12345');
+    const switchedOff = (await verifyCampaignLeads('c-1', true).catch((e: unknown) => e)) as Refusal;
+    expect(switchedOff).toMatchObject({ httpStatus: 409, code: 'VERIFICATION_OFF' });
+    expect(switchedOff.message).toBe('Email verification is off. Turn it on first: POST /settings/email-verification with {"enabled": true}.');
+    // The old wording sent the caller to Settings → Features, which the panel no longer has.
+    for (const m of [noKey.message, switchedOff.message]) expect(m).not.toContain('Settings →');
+    expect(urls).toEqual([]);
   });
 });
 

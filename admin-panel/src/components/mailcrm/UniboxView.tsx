@@ -33,7 +33,7 @@ interface Compose {
 }
 
 /**
- * The Unibox (docs/mailcrm.md §Unibox): every mailbox's conversations in one list, the thread on
+ * The Inbox, Quickly's Unibox (docs/mailcrm.md §5B): every mailbox's conversations in one list, the thread on
  * the right, and replying from the mailbox the conversation is in. Updates arrive over Server-Sent
  * Events; the list is also re-read every minute while the tab is visible, in case the stream
  * dropped. `?thread=<id>` opens a conversation (the lead page links here).
@@ -169,7 +169,7 @@ export default function UniboxView({
     setThread(null);
     setThreadError(null);
     setSelectedId(id);
-    window.history.replaceState(null, "", `/mailcrm/unibox?thread=${encodeURIComponent(id)}`);
+    window.history.replaceState(null, "", `/mailcrm/inbox?thread=${encodeURIComponent(id)}`);
   }
 
   // ---- Live updates ----
