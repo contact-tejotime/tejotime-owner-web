@@ -140,7 +140,7 @@ export function StepBatches({
   }, [contactIds, templateId, skipAlreadyReceived]);
 
   const count = preview?.count ?? 0;
-  const cap = preview?.daily_cap ?? 200;
+  const cap = preview?.daily_cap ?? 250;
   const size = parseBatchSize(settings.batchSize);
   const batches = useMemo(() => (size ? splitBatches(count, size) : []), [count, size]);
   const fitted = useMemo(

@@ -109,8 +109,8 @@ const store = (n: number) => ({
 describe('WACRM campaigns API', { timeout: 60_000 }, () => {
   const originalEnv = { ...process.env };
 
-  async function call(method: 'get' | 'post' | 'patch', path: string, body?: object) {
-    process.env = { ...originalEnv, ...TEST_ENV };
+  async function call(method: 'get' | 'post' | 'patch', path: string, body?: object, env: Record<string, string> = {}) {
+    process.env = { ...originalEnv, ...TEST_ENV, ...env };
     const { adminRouter } = await import('../../src/modules/admin/admin.routes');
     const { errorHandler } = await import('../../src/middleware/error-handler');
     const { requestId } = await import('../../src/middleware/request-id');
@@ -348,6 +348,17 @@ describe('WACRM campaigns API', { timeout: 60_000 }, () => {
     const res = await call('post', '/campaigns/audience', { skipAlreadyReceived: true });
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ count: 0, matched: 0, daily_cap: 2 });
+  });
+
+  // The owner raised the daily limit from 200 to 250 (2026-12-12). A blank variable is unset (and
+  // keeps dotenv from filling it in from a developer's backend/.env), so this reads the default.
+  it('the daily limit is 250 unless WHATSAPP_DAILY_CAP says otherwise', async () => {
+    const unset = await call('get', '/campaigns/daily-cap', undefined, { WHATSAPP_DAILY_CAP: '' });
+    expect(unset.status).toBe(200);
+    expect(unset.body).toEqual({ used: 0, cap: 250, remaining: 250 });
+    vi.resetModules();
+    const set = await call('get', '/campaigns/daily-cap', undefined, { WHATSAPP_DAILY_CAP: '180' });
+    expect(set.body).toEqual({ used: 0, cap: 180, remaining: 180 });
   });
 
   // The panel's Contacts step sent `templateId`, and both of its calls were a 400 ("Could not load
