@@ -628,7 +628,7 @@ status can be followed, and **Remaining** always says how many are still to go.
 | Left out | WhatsApp Messaging's rules (opted out, invalid, duplicate number, not in a WhatsApp country, demo), plus **stores that already got this template**: a switch, **on by default**. "Already got" means sent, delivered, read or replied to the store, by WhatsApp Messaging, a broadcast, an earlier campaign or the inbox. |
 | Interested | The existing `business.whatsapp_interested`, which the webhook already sets for the Interested button. It shows as a chip and a status filter. No tags. |
 | Retries | **Manual only.** The page offers what the rules allow, and nothing is retried on its own. The one exception is the sender's own re-queue of Meta's throttling codes. |
-| Daily limit | `WHATSAPP_DAILY_CAP` (default 200): unique numbers that got any of our templates in a rolling 24 hours. It is also the default batch size. |
+| Daily limit | `WHATSAPP_DAILY_CAP` (default 250): unique numbers that got any of our templates in a rolling 24 hours. It is also the default batch size. |
 | Schedule (2026-12-11) | **A date and time on each batch**, set in the wizard and changeable on the campaign page. By default 10:00 AM in the campaign's time zone: Batch 1 today if 10:00 is still to come there, else tomorrow, and each later batch a day after the one before. A batch with no time goes **by hand** (Send now). This replaced 0058's single "send the next batch every day at HH:MM" switch. |
 | Editing a time | **Only that batch changes.** "Reschedule the rest" sets every later batch not yet started a day apart from it, at its time. |
 | The wizard's batch list | Every batch is listed with its store count, and **Show stores** lists exactly which stores are in it. |
@@ -1044,7 +1044,7 @@ Limits: wacrmRead 600/min, wacrmWrite 120/min, wacrmPoll 120/min.
 |---|---|
 | `WHATSAPP_WABA_ID` | The WhatsApp Business Account id. Blank makes the template manager read-only. |
 | `WHATSAPP_APP_ID` (optional) | The Meta app id. Needed only for image, video and document template headers. |
-| `WHATSAPP_DAILY_CAP` (default 200) | Campaigns (§8a): the most unique numbers sent a template in a rolling 24 hours, our own guard below Meta's messaging limit. Also the wizard's default batch size. Set it to the sender's Meta tier, or lower. |
+| `WHATSAPP_DAILY_CAP` (default 250) | Campaigns (§8a): the most unique numbers sent a template in a rolling 24 hours, our own guard below Meta's messaging limit. Also the wizard's default batch size. Set it to the sender's Meta tier, or lower. |
 
 **Reused:** every existing `WHATSAPP_*` variable (token, phone number ids, app secret, verify
 token, country codes, test number, send interval), `S3_*` and `APP_BASE_URL`. WACRM does **not**

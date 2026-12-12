@@ -180,7 +180,7 @@ const schema = z.object({
    * own time sends only what fits, and it is the wizard's default batch size. Set it at or below the
    * sender's Meta messaging limit (WhatsApp Manager → the number → Messaging limit).
    */
-  WHATSAPP_DAILY_CAP: blankAsUnset(z.coerce.number().int().min(1).max(1_000_000).default(200)),
+  WHATSAPP_DAILY_CAP: blankAsUnset(z.coerce.number().int().min(1).max(1_000_000).default(250)),
   /**
    * WACRM's template manager (docs/wacrm.md): the WhatsApp Business ACCOUNT id (WhatsApp Manager →
    * Account tools, not the phone number id) whose templates it lists, creates, edits and deletes.

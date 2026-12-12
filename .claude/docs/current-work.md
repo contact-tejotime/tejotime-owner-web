@@ -1,6 +1,6 @@
 # Current work
 
-**Last updated:** 2026-12-11 · branch `paypal`.
+**Last updated:** 2026-12-12 · branch `paypal`.
 
 This is the living document. Update it when the state of play changes; the other five docs describe
 the system as designed, this one describes where it actually is.
@@ -8,6 +8,17 @@ the system as designed, this one describes where it actually is.
 ---
 
 ## 1. What is in flight
+
+### WACRM Campaigns' daily limit is 250 (2026-12-12, on `paypal`)
+
+- **What (owner, 2026-12-12):** the daily limit goes from 200 to 250 unique numbers in 24 hours.
+- **Code:** `WHATSAPP_DAILY_CAP`'s default in `backend/src/config/env.ts` is now 250, and so is the
+  wizard's fallback before its preview loads (`step-batches.tsx`). All four `backend/.env.*.example`
+  files say 250. The limit is also a new campaign's default batch size, so new campaigns start at 250.
+- **Deploy:** the env var wins over the default. If the server's environment (Coolify) sets
+  `WHATSAPP_DAILY_CAP=200`, change it to 250 or delete it, then redeploy the backend. Keep it at or
+  below the sender's messaging limit in WhatsApp Manager.
+- **Existing campaigns** keep the batch size they were made with.
 
 ### Unit tests without stray 404s; the restore message says who can (2026-12-11, on `paypal`)
 
@@ -365,7 +376,7 @@ the system as designed, this one describes where it actually is.
   retries. The env var is `WHATSAPP_DAILY_CAP` (the spec said `WA_DAILY_CAP`).
 - **Deploy:**
   - Migration **0058** sorts after MailCRM's 0053–0057, which production does not have.
-  - Add `WHATSAPP_DAILY_CAP` (default 200) at or below the sender's Meta tier.
+  - Add `WHATSAPP_DAILY_CAP` (default 250) at or below the sender's Meta tier.
   - Backend and admin panel go together: the panel reads the new `/admin/wacrm/campaigns` routes and
     History's `campaignId`.
 - **WhatsApp Messaging changed a little:**
