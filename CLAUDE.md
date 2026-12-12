@@ -225,7 +225,7 @@ observability/     health.ts (/healthz liveness, /readyz db-readiness), customer
     - **Sending:** each send is a `whatsapp_batch` with `source='wacrm_campaign'` + `campaign_id`, on the
       same sender and webhook. A recipient reads its status from its current `whatsapp_message`
       (`message_id`).
-    - **The daily limit:** `WHATSAPP_DAILY_CAP` (default 200) counts unique numbers sent a template in
+    - **The daily limit:** `WHATSAPP_DAILY_CAP` (default 250) counts unique numbers sent a template in
       the last 24 h. Over it, a manual send gets 409 `DAILY_LIMIT` and the page offers "Send only N
       now"; a batch whose time has come sends what fits and tops up each minute (`campaignSweep`).
     - **Retries are manual**, by the pure `retryVerdict` (`lib/wacrm-campaign.ts`): 131026 once after
@@ -972,7 +972,7 @@ does **not** depend on `WHATSAPP_ENABLED`: it sends whenever the token and a pho
 while that flag switches only the customer messages; see
 [docs/whatsapp-marketing.md](docs/whatsapp-marketing.md). WACRM adds `WHATSAPP_WABA_ID` (its Meta
 template manager; blank = read-only), the optional `WHATSAPP_APP_ID` (image, video and document
-template headers) and `WHATSAPP_DAILY_CAP` (default 200: Campaigns' daily limit of unique numbers in
+template headers) and `WHATSAPP_DAILY_CAP` (default 250 since 2026-12-12: Campaigns' daily limit of unique numbers in
 24 h, and their default batch size), and it ignores that flag too; see [docs/wacrm.md](docs/wacrm.md) §13),
 `EMAIL_ENABLED`, `CHATBOT_ENABLED` (+ `CHATBOT_PROVIDER` `none|gemini|groq|openai`,
 `CHATBOT_API_KEY`, `CHATBOT_MODEL` — server-side only; no key needed for the FAQ-only mode),
@@ -1111,7 +1111,7 @@ Checklist for any owner-facing change:
 
 ### 12.1 What exists today
 
-- `backend/tests/unit/` — **89 vitest files, 1384 tests** (2026-12-11), run with `npm test` in `backend/`
+- `backend/tests/unit/` — **89 vitest files, 1385 tests** (2026-12-12), run with `npm test` in `backend/`
   (`vitest run`). `vitest.config.mts` sets stand-ins for every variable `config/env.ts` requires, so the
   suite runs with no `backend/.env`, as in CI. A test file that skipped its own stubs once died there on
   "Invalid environment configuration". To check, run with `DOTENV_CONFIG_PATH=/nonexistent/.env`. The
