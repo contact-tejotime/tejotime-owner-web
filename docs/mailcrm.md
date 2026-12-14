@@ -1404,6 +1404,12 @@ API keys add their own limits (§5E.1).
   - **Leads:**
     - Adding: one lead, or a pasted list (a header row is detected). Every add is reviewed first:
       valid count, providers, invalid addresses and repeats.
+    - The review's providers come from MX lookups: the busiest domains first, 20 at a time, for at
+      most 15 seconds (`providerCounts`, fix 2026-12-14). Leads on domains not reached count as
+      "Not checked yet", and the import still queues their lookup (`detect_providers`). They used to
+      be one lookup per domain, one after another: a 32,824-lead CSV (9,506 domains, about 37
+      minutes) never got a review, and the panel showed "Could not reach the backend API … (fetch
+      failed)".
     - CSV import: sent through directly under 1 MB, in the background above (polled), 25 MB at most.
       A file can be dropped anywhere on the tab.
     - Finding: search, status pills with counts, and interest, opened, clicked and replied filters.
