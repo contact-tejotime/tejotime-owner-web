@@ -1,6 +1,7 @@
 import type { PoolClient } from 'pg';
 import { exec, many, one, transaction } from '../../db/pool';
 import { AppError, Errors } from '../../domain/errors';
+import { requestBatchRelease, resizeBatches, rezoneBatches } from './batches.service';
 import { ELIGIBLE_SQL } from './campaign-lead-status';
 import type { CreateCampaignInput, UpdateCampaignInput } from './campaigns.schemas';
 import { reconcilePersonalized } from './personalized';
@@ -31,6 +32,8 @@ export interface CampaignRow {
   send_first_as_text: boolean;
   send_all_as_text: boolean;
   custom_sequence_mode: 'wait_for_all' | 'asap';
+  /** Leads per batch (0060). */
+  batch_size: number;
   created_at: Date;
   updated_at: Date;
 }
@@ -74,6 +77,7 @@ export interface CampaignDto {
   sendFirstAsText: boolean;
   sendAllAsText: boolean;
   customSequenceMode: 'wait_for_all' | 'asap';
+  batchSize: number;
   createdAt: string;
   updatedAt: string;
   stats: CampaignStats;
@@ -201,6 +205,7 @@ function toDto(c: CampaignRow, mailboxIds: string[], stats?: CampaignStats): Cam
     sendFirstAsText: c.send_first_as_text,
     sendAllAsText: c.send_all_as_text,
     customSequenceMode: c.custom_sequence_mode,
+    batchSize: c.batch_size,
     createdAt: c.created_at.toISOString(),
     updatedAt: c.updated_at.toISOString(),
     stats: stats ?? { ...EMPTY_STATS },
@@ -342,8 +347,8 @@ export async function createCampaign(input: CreateCampaignInput): Promise<Campai
       `insert into mailcrm_campaign
          (name, paused, priority, sending_days, sending_hours_start, sending_hours_end, timezone, stop_on_reply,
           track_opens, track_clicks, add_unsubscribe_header, add_one_click_unsubscribe,
-          send_first_as_text, send_all_as_text, custom_sequence_mode)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+          send_first_as_text, send_all_as_text, custom_sequence_mode, batch_size)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
        returning id`,
       [
         input.name,
@@ -361,6 +366,7 @@ export async function createCampaign(input: CreateCampaignInput): Promise<Campai
         input.sendFirstAsText,
         input.sendAllAsText,
         input.customSequenceMode,
+        input.batchSize,
       ],
     );
     await setMailboxes(client, rows[0].id, input.mailboxIds);
@@ -385,10 +391,15 @@ const SIMPLE_COLUMNS: Array<[keyof UpdateCampaignInput, string]> = [
  * Edit a campaign. A rebuild is asked for when the mailboxes, days or hours change (if it has
  * leads), when it is paused or resumed, when its priority is set, when its personalized-step mode
  * changes (which also re-checks who needs custom copy) and when its time zone changes.
+ *
+ * Batches (0060): a new batch size cuts the leads of batches not yet sent again; a new time zone
+ * keeps those batches at the same local times; and Start / Resume asks for a release pass at once,
+ * so a batch whose time came while the campaign was paused goes now, not at the next minute.
  */
 export async function updateCampaign(id: string, patch: UpdateCampaignInput): Promise<CampaignDto> {
   const reasons: string[] = [];
   let modeChanged = false;
+  let resumed = false;
   await transaction(async (client) => {
     const current = await campaignRow(id, client);
     const start = patch.sendingHoursStart ?? current.sending_hours_start;
@@ -424,6 +435,7 @@ export async function updateCampaign(id: string, patch: UpdateCampaignInput): Pr
     if (patch.paused !== undefined) {
       set('paused', patch.paused);
       if (patch.paused !== current.paused) reasons.push(patch.paused ? 'campaign_paused' : 'campaign_resumed');
+      resumed = current.paused && !patch.paused;
     }
     if (patch.priority !== undefined) {
       set('priority', patch.priority);
@@ -440,13 +452,18 @@ export async function updateCampaign(id: string, patch: UpdateCampaignInput): Pr
       set('timezone', patch.timezone);
       if (patch.timezone !== current.timezone) reasons.push('campaign_timezone');
     }
+    if (patch.batchSize !== undefined) set('batch_size', patch.batchSize);
     if (sets.length) {
       params.push(id);
       await client.query(`update mailcrm_campaign set ${sets.join(', ')}, updated_at = now() where id = $${params.length}`, params);
     }
     if (modeChanged) await reconcilePersonalized(client, id);
+    if (patch.timezone !== undefined && patch.timezone !== current.timezone) await rezoneBatches(client, id, current.timezone, patch.timezone);
+    // After the update, so the batches are cut at the new size.
+    if (patch.batchSize !== undefined && patch.batchSize !== current.batch_size) await resizeBatches(client, id, patch.batchSize);
   });
   if (reasons.length) await requestGlobalRecalc(reasons.join(','));
+  if (resumed) await requestBatchRelease();
   return getCampaign(id);
 }
 
@@ -462,10 +479,10 @@ export async function duplicateCampaign(id: string): Promise<CampaignDto> {
       `insert into mailcrm_campaign
          (name, paused, sending_days, sending_hours_start, sending_hours_end, timezone, stop_on_reply,
           track_opens, track_clicks, add_unsubscribe_header, add_one_click_unsubscribe,
-          send_first_as_text, send_all_as_text, custom_sequence_mode)
+          send_first_as_text, send_all_as_text, custom_sequence_mode, batch_size)
        select left(name || ' (Copy)', 200), true, sending_days, sending_hours_start, sending_hours_end, timezone, stop_on_reply,
               track_opens, track_clicks, add_unsubscribe_header, add_one_click_unsubscribe,
-              send_first_as_text, send_all_as_text, custom_sequence_mode
+              send_first_as_text, send_all_as_text, custom_sequence_mode, batch_size
          from mailcrm_campaign where id = $1
        returning id`,
       [c.id],

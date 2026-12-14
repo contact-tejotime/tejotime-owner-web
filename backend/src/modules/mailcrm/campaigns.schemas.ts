@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DEFAULT_BATCH_SIZE, MAX_BATCH_SIZE } from './batch-schedule';
 import { isValidTimeZone } from './time';
 
 /** Request shapes for campaigns, steps, variants, previews and test sends (docs/mailcrm.md §API). */
@@ -56,6 +57,12 @@ const campaignFields = {
   sendAllAsText: z.boolean(),
   timezone,
   customSequenceMode: z.enum(['wait_for_all', 'asap']),
+  /** Leads per batch (0060, owner 2026-12-14). */
+  batchSize: z
+    .number()
+    .int()
+    .min(1, 'A batch holds at least 1 lead')
+    .max(MAX_BATCH_SIZE, `A batch holds at most ${MAX_BATCH_SIZE.toLocaleString('en-US')} leads`),
 };
 
 const windowOk = (v: { sendingHoursStart?: string; sendingHoursEnd?: string }) =>
@@ -81,6 +88,7 @@ export const createCampaignSchema = z
     sendAllAsText: z.boolean().default(false),
     timezone: timezone.default(null),
     customSequenceMode: campaignFields.customSequenceMode.default('wait_for_all'),
+    batchSize: campaignFields.batchSize.default(DEFAULT_BATCH_SIZE),
   })
   .strict()
   .refine(windowOk, windowMessage);
@@ -194,3 +202,23 @@ export type PreviewInput = z.infer<typeof previewSchema>;
 
 export const sendTestSchema = z.object({ ...previewFields, toEmail: email }).strict();
 export type SendTestInput = z.infer<typeof sendTestSchema>;
+
+export const batchParam = z.object({ id: z.string().uuid(), batchId: z.string().uuid() });
+
+/**
+ * A batch's time: a local date and time in the campaign's zone, or both null for Manual (it waits
+ * for "Send now"). `rest`: put every later batch not yet sent on the next sending days after it.
+ */
+export const batchTimeSchema = z
+  .object({
+    date: z
+      .string()
+      .trim()
+      .regex(/^\d{4}-\d{2}-\d{2}$/, 'Use a date like 2026-12-15')
+      .nullable(),
+    time: clock.nullable(),
+    rest: z.boolean().default(false),
+  })
+  .strict()
+  .refine((v) => (v.date === null) === (v.time === null), { message: 'Give a date and a time, or neither for Manual', path: ['time'] });
+export type BatchTimeInput = z.infer<typeof batchTimeSchema>;

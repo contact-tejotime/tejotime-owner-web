@@ -60,6 +60,19 @@ export const ELIGIBLE_SQL = `(
   ))
 )`;
 
+/**
+ * The enrollment `cl`'s batch has been released, by its time or by "Send now" (0060, owner
+ * 2026-12-14; docs/mailcrm.md §5A.7). A lead in a batch not yet released gets no queue slot, so the
+ * planner's lead query reads this beside ELIGIBLE_SQL, and so does every "who is due but not
+ * planned" count, which would otherwise report the waiting batches as missing sends. No batch (rows
+ * from before 0060) is released.
+ */
+export const RELEASED_SQL = `(
+  cl.batch_id is null or exists (
+    select 1 from mailcrm_campaign_batch rb where rb.id = cl.batch_id and rb.released_at is not null
+  )
+)`;
+
 export function normalizeEnrollmentStatus(raw: string | null | undefined, fallback: EnrollmentStatus = 'active'): EnrollmentStatus {
   const s = (raw ?? '').trim().toLowerCase();
   return (ENROLLMENT_STATUSES as readonly string[]).includes(s) ? (s as EnrollmentStatus) : fallback;

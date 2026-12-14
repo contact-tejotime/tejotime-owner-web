@@ -2,10 +2,12 @@ import type { Response } from 'express';
 import type { PoolClient } from 'pg';
 import { many, one, transaction } from '../../db/pool';
 import { AppError, Errors } from '../../domain/errors';
+import { assignToBatches, tidyBatches } from './batches.service';
 import {
   ELIGIBLE_SQL,
   ENROLLMENT_STATUSES,
   LEAD_INTERESTS,
+  RELEASED_SQL,
   TERMINAL_STATUSES,
   normalizeEnrollmentStatus,
   normalizeInterest,
@@ -41,6 +43,8 @@ export interface CampaignLeadFilters {
   replied?: 'yes' | 'no';
   /** A verification status, or `unverified` for none. */
   verification?: string;
+  /** One batch of this campaign (0060). */
+  batchId?: string;
 }
 
 /** SQL conditions on `cl` (enrollment) and `l` (lead) for these filters; appends to `params`. */
@@ -76,6 +80,7 @@ export function filterSql(f: CampaignLeadFilters, params: unknown[]): string[] {
   if (f.verification && f.verification !== 'all') {
     where.push(f.verification === 'unverified' ? 'l.verification_status is null' : `l.verification_status = ${p(f.verification)}`);
   }
+  if (f.batchId) where.push(`cl.batch_id = ${p(f.batchId)}::uuid`);
   return where;
 }
 
@@ -101,6 +106,8 @@ export interface CampaignLeadDto {
   interest: string | null;
   customData: Record<string, unknown>;
   enrolledAt: string;
+  /** The lead's batch (0060); null for a lead enrolled before batches. */
+  batchNo: number | null;
   /** `none` (no steps), `complete`, or `step` with `stageStep` = the next step to send (1-based). */
   stage: 'none' | 'complete' | 'step';
   stageStep: number | null;
@@ -127,6 +134,7 @@ interface LeadRowSql {
   interest_status: string | null;
   custom_data: Record<string, unknown>;
   enrolled_at: Date;
+  batch_no: number | null;
   sending_paused: boolean;
   paused_by_mailbox_id: string | null;
   verification_status: string | null;
@@ -142,7 +150,8 @@ interface LeadRowSql {
 
 const ROW_SELECT = `
   select cl.id as campaign_lead_id, cl.lead_id, l.email, l.name, cl.enrollment_status, cl.interest_status,
-         l.custom_data, cl.enrolled_at, cl.sending_paused, cl.paused_by_mailbox_id, l.verification_status, l.mx_provider,
+         l.custom_data, cl.enrolled_at, (select b.batch_no from mailcrm_campaign_batch b where b.id = cl.batch_id) as batch_no,
+         cl.sending_paused, cl.paused_by_mailbox_id, l.verification_status, l.mx_provider,
          agg.last_pos, agg.sent_positions, agg.opened, agg.clicked,
          exists (select 1 from mailcrm_lead_reply r where r.campaign_id = cl.campaign_id and r.lead_id = cl.lead_id) as replied,
          (select m.email from mailcrm_email_log e join mailcrm_mailbox m on m.id = e.mailbox_id
@@ -214,6 +223,7 @@ async function decorate(campaignId: string, rows: LeadRowSql[], withInteractions
       interest: r.interest_status,
       customData: r.custom_data ?? {},
       enrolledAt: r.enrolled_at.toISOString(),
+      batchNo: r.batch_no,
       stage,
       stageStep: stage === 'step' ? next + 1 : null,
       opened: !!r.opened,
@@ -390,10 +400,12 @@ async function enrollBatch(
     // A campaign with personalized steps holds a new lead until its copy is written (not in ASAP mode).
     return opts.personalized && s === 'active' && campaign.custom_sequence_mode !== 'asap' ? 'needs_custom_email' : s;
   };
+  // In the rows' order, so `seq` (0060) keeps a file's order and batches are cut from it.
   const inserted = (
     await client.query<{ id: string; lead_id: string }>(
       `insert into mailcrm_campaign_lead (campaign_id, lead_id, enrollment_status, interest_status)
-       select $1, l, s, i from unnest($2::uuid[], $3::text[], $4::text[]) as t(l, s, i)
+       select $1, l, s, i from unnest($2::uuid[], $3::text[], $4::text[]) with ordinality as t(l, s, i, ord)
+        order by ord
        on conflict (campaign_id, lead_id) do nothing
        returning id, lead_id`,
       [
@@ -405,6 +417,8 @@ async function enrollBatch(
     )
   ).rows;
   const clFor = new Map(inserted.map((r) => [r.lead_id, r.id]));
+  // Every new enrollment goes into a batch, which decides when it is first planned (0060).
+  await assignToBatches(client, campaign.id, inserted.map((r) => r.id));
 
   // A verification value given with the row (a CSV column, or the API) is applied to new enrollments only.
   const verify = toEnroll.filter((e) => e.verification !== undefined && clFor.has(leadId.get(e.email)!));
@@ -457,7 +471,7 @@ async function afterEnroll(campaignId: string, added: EnrollOutcome['added'], ve
     const eligible = await many<{ id: string }>(
       `select cl.id from mailcrm_campaign_lead cl
          join mailcrm_lead l on l.id = cl.lead_id join mailcrm_campaign c on c.id = cl.campaign_id
-        where cl.id = any($1::uuid[]) and ${ELIGIBLE_SQL}`,
+        where cl.id = any($1::uuid[]) and ${ELIGIBLE_SQL} and ${RELEASED_SQL}`,
       [added.map((a) => a.campaignLeadId)],
     );
     if (eligible.length) {
@@ -904,6 +918,7 @@ export async function removeLead(campaignId: string, leadId: string): Promise<{ 
   const removed = await transaction(async (db) => {
     await holdQueueLock(db); // the enrollment's slots may be the ones a running rebuild is writing
     const r = await db.query('delete from mailcrm_campaign_lead where campaign_id = $1 and lead_id = $2', [campaignId, leadId]);
+    if (r.rowCount) await tidyBatches(db, campaignId);
     return r.rowCount ?? 0;
   });
   if (!removed) throw Errors.notFound('This lead is not in this campaign');
@@ -937,6 +952,7 @@ export async function bulkRemove(campaignId: string, sel: LeadSelection): Promis
   const removed = await transaction(async (db) => {
     await holdQueueLock(db);
     const r = await db.query(`delete from mailcrm_campaign_lead cl using mailcrm_lead l where l.id = cl.lead_id and ${where.join(' and ')}`, params);
+    if (r.rowCount) await tidyBatches(db, campaignId);
     return r.rowCount ?? 0;
   });
   if (removed) await requestGlobalRecalc('leads_removed');

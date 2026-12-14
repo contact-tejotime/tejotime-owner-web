@@ -407,6 +407,8 @@ describe('MailCRM routes', { timeout: 60_000 }, () => {
       'verify_leads',
       'webhook_delivery',
       'notification_dispatch',
+      // 0060: the minute sweep, Start / Resume and a time set in the past queue it.
+      'release_due_batches',
     ]) {
       expect(hasJobHandler(kind), kind).toBe(true);
     }

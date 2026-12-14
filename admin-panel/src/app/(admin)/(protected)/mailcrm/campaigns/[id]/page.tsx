@@ -15,7 +15,7 @@ export default async function CampaignPage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ tab?: string; lead?: string }>;
+  searchParams: Promise<{ tab?: string; lead?: string; batch?: string }>;
 }) {
   const { id } = await params;
   const sp = await searchParams;
@@ -41,6 +41,7 @@ export default async function CampaignPage({
       mailboxes={mailboxes.data}
       tab={tab}
       leadFilter={sp.lead?.slice(0, 255) || null}
+      batchFilter={sp.batch && UUID.test(sp.batch) ? sp.batch : null}
       timeOffsetDays={offset.ok ? offset.data.timeOffsetDays : 0}
     />
   );

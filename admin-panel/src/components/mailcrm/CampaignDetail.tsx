@@ -13,13 +13,15 @@ import CampaignForm from "./CampaignForm";
 import SequenceEditor from "./SequenceEditor";
 import CampaignLeads from "./CampaignLeads";
 import CampaignQueue from "./CampaignQueue";
+import CampaignBatches from "./CampaignBatches";
 import CampaignAnalytics from "./CampaignAnalytics";
 import { campaignState, STATE_BADGE, stateLabel, campaignToInput, daysSummary, notStarted, CAMPAIGN_TABS, type CampaignTab } from "./campaign-utils";
 import type { Campaign, Mailbox, Step } from "./types";
 
 /**
  * One campaign. The tab is in the URL (?tab=), so a reload or a shared link opens the same tab;
- * the Leads tab can send the owner to the Queue tab for one lead (?tab=queue&lead=…).
+ * the Leads tab can send the owner to the Queue tab for one lead (?tab=queue&lead=…), and the
+ * Batches tab to the Leads tab for one batch (?tab=leads&batch=…).
  */
 export default function CampaignDetail({
   initial,
@@ -27,6 +29,7 @@ export default function CampaignDetail({
   mailboxes,
   tab: initialTab,
   leadFilter: initialLead,
+  batchFilter: initialBatch,
   timeOffsetDays,
 }: {
   initial: Campaign;
@@ -34,6 +37,8 @@ export default function CampaignDetail({
   mailboxes: Mailbox[];
   tab: CampaignTab;
   leadFilter: string | null;
+  /** The Leads tab's batch filter (a batch id). */
+  batchFilter: string | null;
   /** Settings → Dev: moves "today" for the date presets. */
   timeOffsetDays: number;
 }) {
@@ -47,6 +52,7 @@ export default function CampaignDetail({
   const [busy, setBusy] = useState(false);
   const [tab, setTab] = useState(initialTab);
   const [leadFilter, setLeadFilter] = useState(initialLead);
+  const [batchFilter, setBatchFilter] = useState(initialBatch);
 
   const refresh = useCallback(async () => {
     try {
@@ -67,10 +73,11 @@ export default function CampaignDetail({
 
   // The tab is kept in the URL without asking the server for the page again: Next.js follows
   // history.replaceState, so a reload or a copied link still opens this tab.
-  const go = (next: CampaignTab, lead?: string) => {
+  const go = (next: CampaignTab, filter?: { lead?: string; batch?: string }) => {
     setTab(next);
-    setLeadFilter(lead ?? null);
-    const qs = new URLSearchParams({ tab: next, ...(lead ? { lead } : {}) });
+    setLeadFilter(filter?.lead ?? null);
+    setBatchFilter(filter?.batch ?? null);
+    const qs = new URLSearchParams({ tab: next, ...(filter?.lead ? { lead: filter.lead } : {}), ...(filter?.batch ? { batch: filter.batch } : {}) });
     window.history.replaceState(null, "", `${pathname}?${qs}`);
   };
 
@@ -178,9 +185,26 @@ export default function CampaignDetail({
         />
       )}
       {tab === "leads" && (
-        <CampaignLeads campaign={campaign} steps={steps} onChanged={() => void refresh()} onShowQueue={(email) => go("queue", email)} />
+        <CampaignLeads
+          key={batchFilter ?? ""}
+          campaign={campaign}
+          steps={steps}
+          batchFilter={batchFilter}
+          onChanged={() => void refresh()}
+          onShowQueue={(email) => go("queue", { lead: email })}
+        />
       )}
-      {tab === "queue" && <CampaignQueue campaign={campaign} leadFilter={leadFilter} onClearLead={() => go("queue")} />}
+      {tab === "batches" && (
+        <CampaignBatches
+          campaign={campaign}
+          onShowLeads={(batch) => go("leads", { batch })}
+          onShowSettings={() => go("settings")}
+          onChanged={() => void refresh()}
+        />
+      )}
+      {tab === "queue" && (
+        <CampaignQueue campaign={campaign} leadFilter={leadFilter} onClearLead={() => go("queue")} onShowBatches={() => go("batches")} />
+      )}
       {tab === "settings" && (
         <>
           <CampaignForm

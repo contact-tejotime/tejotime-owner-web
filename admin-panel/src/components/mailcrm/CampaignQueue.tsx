@@ -7,7 +7,7 @@ import Button from "@/components/ui/Button";
 import { mcFetch, errorMessage } from "./mc-api";
 import { useMcToast } from "./McToast";
 import { dayHeading, groupByDate, notStarted, stepLabel, timeIn, todayKeys } from "./campaign-utils";
-import type { Campaign, QueueSlot, QueueSummary, SentItem } from "./types";
+import type { Campaign, CampaignBatches, QueueSlot, QueueSummary, SentItem } from "./types";
 
 const PAGE_SIZE = 100;
 
@@ -22,9 +22,20 @@ interface QueuePage {
 /**
  * A campaign's Queue tab: every email still to go, by day, at the time it is planned for in the
  * campaign's time zone; and what was already sent. "Recalculate" rebuilds this campaign's plan
- * in the background (a few seconds), then the lists reload.
+ * in the background (a few seconds), then the lists reload. Leads in batches not yet sent are not
+ * in the queue at all (0060): a line says how many and links to the Batches tab.
  */
-export default function CampaignQueue({ campaign, leadFilter, onClearLead }: { campaign: Campaign; leadFilter: string | null; onClearLead: () => void }) {
+export default function CampaignQueue({
+  campaign,
+  leadFilter,
+  onClearLead,
+  onShowBatches,
+}: {
+  campaign: Campaign;
+  leadFilter: string | null;
+  onClearLead: () => void;
+  onShowBatches: () => void;
+}) {
   const q = t.mailcrm.queue;
   const toast = useMcToast();
   const zone = campaign.timezone || "UTC";
@@ -38,6 +49,7 @@ export default function CampaignQueue({ campaign, leadFilter, onClearLead }: { c
   const [error, setError] = useState<string | null>(null);
   const [recalculating, setRecalculating] = useState(false);
   const [showSent, setShowSent] = useState(false);
+  const [inBatches, setInBatches] = useState(0);
 
   // State is set only in the promise's callbacks: this runs from an effect.
   const load = useCallback(() => {
@@ -46,9 +58,11 @@ export default function CampaignQueue({ campaign, leadFilter, onClearLead }: { c
       mcFetch<QueueSummary>(`campaigns/${campaign.id}/queue/summary`),
       mcFetch<QueuePage>(`campaigns/${campaign.id}/queue`, { query: { page, pageSize: PAGE_SIZE, leadEmail: leadFilter ?? undefined } }),
       mcFetch<SentItem[]>("schedule/sent", { query: { campaignId: campaign.id, daysBack: 0, limit: 200, q: leadFilter ?? undefined, includeEvents: true } }),
+      mcFetch<CampaignBatches>(`campaigns/${campaign.id}/batches`),
     ])
-      .then(([s, u, sentList]) => {
+      .then(([s, u, sentList, b]) => {
         setSummary(s);
+        setInBatches(b.waitingLeads);
         setUpcoming(u);
         setSent(sentList);
         setError(null);
@@ -107,6 +121,14 @@ export default function CampaignQueue({ campaign, leadFilter, onClearLead }: { c
         <div className="alert info">{q.notStarted}</div>
       ) : (
         campaign.paused && <div className="alert warn">{q.paused}</div>
+      )}
+      {!notStarted(campaign) && inBatches > 0 && (
+        <div className="alert info">
+          {plural(inBatches, q.waitingBatchesOne, q.waitingBatches)}{" "}
+          <button type="button" className="btn-link" onClick={onShowBatches}>
+            {q.showBatches}
+          </button>
+        </div>
       )}
       {summary && summary.incompleteLeads > 0 && <div className="alert warn">{plural(summary.incompleteLeads, q.incompleteOne, q.incomplete)}</div>}
 

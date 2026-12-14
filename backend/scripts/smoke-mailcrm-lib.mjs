@@ -76,6 +76,25 @@ export async function call(method, path, { token, body, raw } = {}) {
 
 export const mc = (method, path, opts) => call(method, `/admin/mailcrm${path}`, opts);
 
+/**
+ * "Send now" on every batch of a running campaign that hasn't gone yet (0060, docs/mailcrm.md §5A.7).
+ * Since batches, a lead added to a campaign waits for its batch's time (by default the window start
+ * of the next sending day), so a smoke that wants its leads planned now sends their batches. Returns
+ * how many leads went to the planner; 0 when the campaign is paused or not started.
+ */
+export async function releaseBatches(token, campaignId) {
+  const list = await mc('GET', `/campaigns/${campaignId}/batches`, { token });
+  if (list.status !== 200) throw new Error(`list batches: ${list.status} ${JSON.stringify(list.json)}`);
+  if (list.json.campaignState !== 'running') return 0;
+  let queued = 0;
+  for (const b of list.json.batches.filter((x) => !x.releasedAt)) {
+    const sent = await mc('POST', `/campaigns/${campaignId}/batches/${b.id}/send`, { token });
+    if (sent.status !== 200) throw new Error(`send batch ${b.number}: ${sent.status} ${JSON.stringify(sent.json)}`);
+    queued += sent.json.queued;
+  }
+  return queued;
+}
+
 export async function ownerLogin() {
   const login = await call('POST', '/admin/auth/login', { body: { mobile: ADMIN_MOBILE, password: ADMIN_PASSWORD } });
   return { status: login.status, token: login.json.token };

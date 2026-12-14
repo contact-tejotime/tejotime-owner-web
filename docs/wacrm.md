@@ -32,7 +32,7 @@ app are not involved, so the three-surface rule (CLAUDE.md §11.1) does not appl
 | Dashboard | Until the first conversation, it shows a **"Get set up" checklist with two steps**: WhatsApp sending is set up, and a template is approved. The CRM's "Connect WhatsApp" became that read-only check, "Add contacts" is gone (contacts are the stores), and "Add another owner" was removed on 2026-12-02. |
 | Pipeline currency | **Each pipeline has its own currency** (client, 2026-12-03, §9a), chosen when it is made and changeable in Manage Pipelines. Every deal in it is in that currency, so the deal form no longer asks. Settings' default currency is only what a new pipeline starts on. |
 | Opted-out stores | **The Inbox may message them.** Broadcasts and campaigns still skip them, using WhatsApp Messaging's exclusion rules. |
-| Campaigns | **A separate item under Broadcasts** (client, 2026-12-11, §8a): one template to many stores in batches of N, one batch at a time, each at its own date and time (10:00 AM, a day apart, by default) or by hand with Send now, within the daily limit `WHATSAPP_DAILY_CAP`. Stores only; search + tick list; the Interested flag reused; retries manual. Broadcasts unchanged. |
+| Campaigns | **A separate item under Broadcasts** (client, 2026-12-11, §8a): one template to many stores in batches of N, one batch at a time, each at its own date and time (10:00 AM, a day apart, by default) or Manual (no time) with Send now, within the daily limit `WHATSAPP_DAILY_CAP`. Stores only; search + tick list; the Interested flag reused; retries manual. Broadcasts unchanged. |
 | Access | Owner admins only. The API refuses everyone else (`requireOwner`), the proxy answers 403, and the sidebar hides the link. |
 | Database | Only the changes that are needed: reuse what exists and add the rest, prefixed `wacrm_`. |
 
@@ -119,7 +119,7 @@ exactly one of the two is set.
 - **An index on `whatsapp_message (sent_at)`**, for the daily limit's 24-hour count.
 
 0059 gives each campaign batch its own time (§8a, client 2026-12-11):
-- **`wacrm_campaign_batch.scheduled_at`** (null = by hand), and the partial index
+- **`wacrm_campaign_batch.scheduled_at`** (null = Manual), and the partial index
   `idx_wacrm_campaign_batch_due` on it (set, and the batch not done) for the sweep.
 - **The backfill:** a campaign made with 0058's auto-send on gets a time for each batch not yet
   started: its next auto-send day, then a day apart, at its send time in its zone. A batch already
@@ -613,7 +613,7 @@ the messages, in **rupees, with 18% GST on top**. Display only: nothing is bille
 A **campaign** sends one approved template to many stores **a batch at a time**, so a big send
 never goes over the sender's daily limit in one go. 1,100 stores at 200 a batch are Batches 1–6
 (200 × 5 + 100). Each batch goes at **its own date and time** (by default 10:00 AM, a day apart), or
-**by hand** with Send now. Every store's
+**Manual**: it waits for Send now. Every store's
 status can be followed, and **Remaining** always says how many are still to go.
 
 **Campaigns** is its own sidebar item, **right under Broadcasts**. Broadcasts work exactly as before.
@@ -629,7 +629,7 @@ status can be followed, and **Remaining** always says how many are still to go.
 | Interested | The existing `business.whatsapp_interested`, which the webhook already sets for the Interested button. It shows as a chip and a status filter. No tags. |
 | Retries | **Manual only.** The page offers what the rules allow, and nothing is retried on its own. The one exception is the sender's own re-queue of Meta's throttling codes. |
 | Daily limit | `WHATSAPP_DAILY_CAP` (default 250): unique numbers that got any of our templates in a rolling 24 hours. It is also the default batch size. |
-| Schedule (2026-12-11) | **A date and time on each batch**, set in the wizard and changeable on the campaign page. By default 10:00 AM in the campaign's time zone: Batch 1 today if 10:00 is still to come there, else tomorrow, and each later batch a day after the one before. A batch with no time goes **by hand** (Send now). This replaced 0058's single "send the next batch every day at HH:MM" switch. |
+| Schedule (2026-12-11) | **A date and time on each batch**, set in the wizard and changeable on the campaign page. By default 10:00 AM in the campaign's time zone: Batch 1 today if 10:00 is still to come there, else tomorrow, and each later batch a day after the one before. A batch with no time is **Manual** (Send now). This replaced 0058's single "send the next batch every day at HH:MM" switch. |
 | Editing a time | **Only that batch changes.** "Reschedule the rest" sets every later batch not yet started a day apart from it, at its time. |
 | The wizard's batch list | Every batch is listed with its store count, and **Show stores** lists exactly which stores are in it. |
 
@@ -702,7 +702,8 @@ campaign. Stop it with the campaign's Pause or Cancel.
    `sent`, with `message_id` set and `attempts + 1`, and the sender is poked.
 
 **The schedule** (0059):
-- **Each batch has its own time** (`wacrm_campaign_batch.scheduled_at`), or none: **by hand**. A time
+- **Each batch has its own time** (`wacrm_campaign_batch.scheduled_at`), or none: **Manual** (called "By hand" until 2026-12-14, when the owner renamed it with MailCRM's
+  batches; only the wording changed). A time
   is written as a local date and `HH:MM` in the campaign's time zone (IANA, default `Asia/Kolkata`)
   and stored as an instant. The date is a calendar date, so 10:00 stays 10:00 across daylight saving:
   New York's batches either side of the change are 23 or 25 hours apart.
@@ -710,7 +711,7 @@ campaign. Stop it with the campaign's Pause or Cancel.
   `src/wacrm/lib/campaign-schedule.ts`): 10:00; Batch 1 today if 10:00 is still to come in the zone,
   else tomorrow (`firstBatchDate`); then a day apart.
 - **Every batch on its own** (client, 2026-12-14). A batch goes at its time even if an earlier batch
-  still has stores waiting, and a by-hand batch holds nothing back. Until then the sweep sent only the
+  still has stores waiting, and a Manual batch holds nothing back. Until then the sweep sent only the
   campaign's next batch, so a later batch whose time came waited behind it, and the page said so under
   the row ("Waits for Batch 2, which you send by hand"). That note is gone; the only note left is that
   a batch's time has passed.
@@ -724,7 +725,7 @@ campaign. Stop it with the campaign's Pause or Cancel.
   (`TOP_UP_MIN`), until the batch is all sent. A batch started early with Send now (or "Send only N")
   is topped up the same way once its own time has come.
 - **Editing** (`PATCH /campaigns/:id/schedule`, under the campaign's lock): a batch not yet started
-  can get a new date and time, or none (by hand). Only that batch changes; the page's **Save and
+  can get a new date and time, or none (Manual). Only that batch changes; the page's **Save and
   reschedule the rest** sends every later batch not yet started too, a day apart from it at its time
   (`rescheduleFrom`). A started batch is 409 `BATCH_STARTED`, a batch of another campaign 404, and a
   cancelled or completed campaign 409 `CAMPAIGN_CLOSED`. There is no order check: a batch set earlier
@@ -732,17 +733,17 @@ campaign. Stop it with the campaign's Pause or Cancel.
 - **A new time zone** keeps every unstarted batch's wall-clock time: 09:00 in Kolkata becomes 09:00 in
   New York.
 - **A retry batch** ("Create retry batch") goes the day after the last batch, at its time; if that has
-  passed, the first day that time is still to come (`retryBatchSlot`). After a by-hand last batch it is
-  by hand too.
+  passed, the first day that time is still to come (`retryBatchSlot`). After a Manual last batch it is
+  Manual too.
 - **No schedule, no sends:** a create without `schedule` (an API call; the wizard always sends one)
-  leaves every batch by hand. If the batch count changed since the wizard (a store opted out
+  leaves every batch Manual. If the batch count changed since the wizard (a store opted out
   meanwhile), the list is fitted to it (`extendSchedule`: extra batches follow on a day apart).
 - **Book-keeping:** the same sweep marks a second 131026 Undeliverable, stamps the quality alert on a
   131048, and stamps batches and campaigns done once nothing is waiting or in flight.
 
 **Statuses:**
 - **A campaign** is Draft (nothing sent), Active, Paused, Completed or Cancelled.
-- **A batch's** status is worked out when read (`batchStatus`), never stored: Pending (by hand),
+- **A batch's** status is worked out when read (`batchStatus`), never stored: Pending (Manual),
   Scheduled (it has a time), Sending, Done or Paused.
 - **A store** shows its message's status while sent: Queued, Sent, Delivered, Read, Replied or Failed.
   Otherwise it shows its own: Pending, Skipped, Undeliverable or Cancelled.
@@ -779,7 +780,7 @@ campaign. Stop it with the campaign's Pause or Cancel.
 - **Add to next batch:** into the next batch that hasn't started (409 `NO_NEXT_BATCH` if every batch
   has started).
 - **Create retry batch:** a new batch at the end, sent at its own time: the day after the last batch,
-  at its time, or by hand after a by-hand one.
+  at its time, or Manual after a Manual one.
 
 With the last two, a store still in its 24 hours carries `not_before`, and the send holds it back
 until then.
@@ -803,7 +804,7 @@ until then.
      - the batch size, which defaults to the daily limit, with a live split such as "1,100 stores → 6
        batches: 200, 200, 200, 200, 200, 100";
      - **the batch list:** a row per batch (Batch N · its stores · date · time), 10:00 a day apart by
-       default. A row can go **by hand** (✕) or get a time again (**Set a time**), and has
+       default. A row can be made **Manual** (✕, "Make manual") or get a time again (**Set a time**), and has
        **Reschedule the rest**. **Show stores** opens the row's stores (name, number, city; the first
        100, then Show all), from the audience in batch order (`withOrder`), so the wizard shows exactly
        who is in which batch. The first 50 batches show until **Show all N batches**. The time zone is
@@ -817,9 +818,9 @@ until then.
   - Cards for Total · Sent · Delivered · Read · Replied · Failed · Opted out · Remaining, with a
     progress bar.
   - The quality and "not moving" banners, and the **Schedule** card: when the next batch goes (the
-    earliest time of a batch with stores left, or "by hand"), and the time zone, which can be changed.
+    earliest time of a batch with stores left, or "Manual (Send now)"), and the time zone, which can be changed.
   - The batch list, with Send now on every batch with a store ready, and a **Goes** column: each batch's date and
-    time, or By hand. A batch not yet started has a pencil (date, time, "Send this batch by hand",
+    time, or Manual. A batch not yet started has a pencil (date, time, "Manual: send this batch with Send now",
     **Save** or **Save and reschedule the rest**), and the wizard's notes. **View stores** filters the
     stores table to the batch.
   - **Resume** asks first when the next batch's time has passed: it goes on the next sweep.
@@ -1063,7 +1064,7 @@ stay unchanged. This is a deliberate exception to TejoTime's camelCase DTOs, and
 | Pipelines | `GET\|POST /pipelines` (`currency`, ISO 4217, else the default), `PATCH\|DELETE /pipelines/:id` (a name and/or a `currency`; answers `deals_relabelled`, §9a), `GET\|POST\|PUT /pipelines/:id/stages`, `DELETE /stages/:id` (409 `STAGE_HAS_DEALS`), `GET /deals?pipelineId&contactId`, `POST /deals`, `PATCH\|DELETE /deals/:id` (a deal is in its pipeline's currency; a `currency` sent is ignored) | wacrmRead / wacrmWrite |
 | Broadcasts | `GET /broadcasts`, `POST /broadcasts/audience` (`withStores`: the store list; `template_id`: the cost estimate, §8), `POST /broadcasts`, `GET /broadcasts/:id`, `GET /broadcasts/:id/recipients?status`, `POST /broadcasts/:id/send\|cancel\|retry-failed`, `DELETE /broadcasts/:id` | Sending, sending a draft and retrying share WhatsApp Messaging's `whatsappBatchCreate` (30/h). The rest use wacrmRead / wacrmWrite. |
 | Templates | `GET /templates`; `POST /templates/sync`, `POST /templates`, `PATCH\|DELETE /templates/:id` | wacrmRead; wacrmTemplateWrite (30/h) |
-| Campaigns (§8a) | `GET /campaigns`, `GET /campaigns/daily-cap`, `POST /campaigns/audience` (the store list, what is left out and why, the cost; `withOrder`: the included stores' ids in batch order), `POST /campaigns` (201; idempotent on `requestId`; `timezone`, and `schedule`: a `{date, time}` or null per batch, by batch number), `GET\|PATCH /campaigns/:id` (PATCH: the name only), `PATCH /campaigns/:id/schedule {timezone?, batches: [{id, date, time}]}` (date and time both set or both null = by hand; 409 `BATCH_STARTED`, `CAMPAIGN_CLOSED`), `GET /campaigns/:id/prefill` (Duplicate), `GET /campaigns/:id/recipients?batchId&status`, `GET /campaigns/:id/batches/:batchId/quota`, `POST /campaigns/:id/batches/:batchId/send {limit?}` (any batch; 409 `NOTHING_TO_SEND`, `DAILY_LIMIT`), `POST /campaigns/:id/pause\|resume\|cancel`, `POST /campaigns/:id/retry {recipientIds\|all, mode: now\|next_batch\|new_batch}`, `POST /campaigns/:id/recipients/:rid/mark-invalid`, `PUT /campaigns/:id/recipients/:rid/whatsapp-number` | Create, send and retry share `whatsappBatchCreate` (30/h). The rest use wacrmRead / wacrmWrite. |
+| Campaigns (§8a) | `GET /campaigns`, `GET /campaigns/daily-cap`, `POST /campaigns/audience` (the store list, what is left out and why, the cost; `withOrder`: the included stores' ids in batch order), `POST /campaigns` (201; idempotent on `requestId`; `timezone`, and `schedule`: a `{date, time}` or null per batch, by batch number), `GET\|PATCH /campaigns/:id` (PATCH: the name only), `PATCH /campaigns/:id/schedule {timezone?, batches: [{id, date, time}]}` (date and time both set or both null = Manual; 409 `BATCH_STARTED`, `CAMPAIGN_CLOSED`), `GET /campaigns/:id/prefill` (Duplicate), `GET /campaigns/:id/recipients?batchId&status`, `GET /campaigns/:id/batches/:batchId/quota`, `POST /campaigns/:id/batches/:batchId/send {limit?}` (any batch; 409 `NOTHING_TO_SEND`, `DAILY_LIMIT`), `POST /campaigns/:id/pause\|resume\|cancel`, `POST /campaigns/:id/retry {recipientIds\|all, mode: now\|next_batch\|new_batch}`, `POST /campaigns/:id/recipients/:rid/mark-invalid`, `PUT /campaigns/:id/recipients/:rid/whatsapp-number` | Create, send and retry share `whatsappBatchCreate` (30/h). The rest use wacrmRead / wacrmWrite. |
 
 Limits: wacrmRead 600/min, wacrmWrite 120/min, wacrmPoll 120/min.
 

@@ -9,6 +9,35 @@ the system as designed, this one describes where it actually is.
 
 ## 1. What is in flight
 
+### MailCRM: campaigns send in batches, each with its own time or Manual (2026-12-14, on `paypal`)
+
+- **What (owner, 2026-12-14):** batches for MailCRM like WACRM Campaigns, each batch with its own date
+  and time, or **Manual** (Send now); and WACRM's "By hand" renamed **Manual**. The trigger is the
+  32,824-lead list on one Zoho mailbox: Start planned every lead at once.
+- **Owner choices:** every campaign uses batches (no switch); 500 leads a batch by default, editable per
+  campaign; default times are the campaign's window start, one batch per sending day.
+- **Built** (docs/mailcrm.md §5A.7):
+  - migration 0060;
+  - `batch-schedule.ts` (pure rules) and `batches.service.ts` (list, edit time, Send now, resize,
+    re-zone, tidy, and the `release_due_batches` sweep);
+  - `RELEASED_SQL` in `schedulableIn`, the audit, `scheduleStatus` and `afterEnroll`;
+  - routes `GET /campaigns/:id/batches`, `PATCH …/batches/:batchId`, `POST …/batches/:batchId/send`;
+  - in the panel: the Batches tab (`CampaignBatches.tsx`), batch size on the form, a Batch column and
+    filter on Leads, and a note on Queue;
+  - the WACRM wording in `src/wacrm/messages/en.json`.
+- **Behaviour change to tell the owner:** a lead added to a running campaign now waits for its batch's
+  time (by default the next sending day's window start) instead of being queued at once. Send now
+  queues it. Campaigns that already had leads became one batch already released, so they send as before.
+- **Tests (run 2026-12-14, throwaway Docker Postgres + API on 8081):**
+  - backend `npm test` 93 files / 1421 tests, including `mailcrm-batches.test.ts` (14);
+  - smokes: batches 36/36, campaigns 208/208, send 96/96, tracking 29/29, ops 75/75 (now checks the
+    batches survive a backup and restore), base 39/39;
+  - 0060 on pre-existing data and re-run: correct;
+  - admin panel `tsc`, lint (0 errors) and build; `test:wacrm-campaigns` 432/432; `check:wacrm` clean.
+  - The send, tracking and campaigns smokes now release batches where they relied on immediate queueing.
+  - **Not yet tried in a browser.**
+- **Deploy:** run migration 0060 before the new backend image, then the admin panel. No env change.
+
 ### MailCRM: the review of a big CSV import answers (2026-12-14, on `paypal`)
 
 - **What (owner, 2026-12-14):** importing a 32,824-lead CSV (6 MB) showed "Could not reach the
