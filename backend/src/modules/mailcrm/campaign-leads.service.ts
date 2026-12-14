@@ -499,17 +499,58 @@ export interface AddResult {
   queuedForScheduling: number;
 }
 
-async function providerCounts(emails: string[]): Promise<Record<string, number>> {
-  const byDomain = new Map<string, string>();
-  const counts = new Map<string, number>();
+/**
+ * The review's provider counts, within a time budget (fix, 2026-12-14). They were one MX lookup per
+ * domain, one after another: a 32,824-lead CSV has 9,506 domains, about 37 minutes at ~230 ms a
+ * lookup, so the review of a big file never answered. The panel's proxy gives up after 2 minutes, and
+ * production's showed "Could not reach the backend API … (fetch failed)". Now the busiest domains go
+ * first, 20 at a time, for at most 15 seconds. Leads on domains not reached by then count as
+ * NOT_CHECKED_PROVIDER: the import still queues their lookup (`detect_providers`), so each lead's
+ * provider is filled in afterwards, as before.
+ */
+export const NOT_CHECKED_PROVIDER = 'Not checked yet';
+const REVIEW_LOOKUP_BUDGET_MS = 15_000;
+const REVIEW_LOOKUP_CONCURRENCY = 20;
+
+export async function providerCounts(
+  emails: string[],
+  opts: { budgetMs?: number; concurrency?: number } = {},
+): Promise<Record<string, number>> {
+  const budgetMs = opts.budgetMs ?? REVIEW_LOOKUP_BUDGET_MS;
+  const concurrency = opts.concurrency ?? REVIEW_LOOKUP_CONCURRENCY;
+  // One address per domain, and how many leads each domain holds.
+  const perDomain = new Map<string, { email: string; n: number }>();
   for (const email of emails) {
     const domain = emailDomain(email);
-    let provider = byDomain.get(domain);
-    if (!provider) {
-      provider = (await detectProvider(email)) ?? UNKNOWN_PROVIDER;
-      byDomain.set(domain, provider);
+    const d = perDomain.get(domain);
+    if (d) d.n += 1;
+    else perDomain.set(domain, { email, n: 1 });
+  }
+  const order = [...perDomain.entries()].sort((a, b) => b[1].n - a[1].n);
+  const found = new Map<string, string>();
+  let next = 0;
+  let open = true;
+  const worker = async () => {
+    while (open && next < order.length) {
+      const [domain, { email }] = order[next++]!;
+      // detectProvider never throws: a failed lookup is null.
+      const provider = (await detectProvider(email)) ?? UNKNOWN_PROVIDER;
+      if (open) found.set(domain, provider);
     }
-    counts.set(provider, (counts.get(provider) ?? 0) + 1);
+  };
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, budgetMs);
+  });
+  // Lookups still in flight at the deadline finish on their own (each is capped by the resolver's
+  // timeout) and only warm the cache; the review no longer waits for them.
+  await Promise.race([Promise.all(Array.from({ length: Math.min(concurrency, order.length) }, worker)), deadline]);
+  open = false;
+  clearTimeout(timer);
+  const counts = new Map<string, number>();
+  for (const [domain, { n }] of order) {
+    const provider = found.get(domain) ?? NOT_CHECKED_PROVIDER;
+    counts.set(provider, (counts.get(provider) ?? 0) + n);
   }
   return Object.fromEntries([...counts.entries()].sort((a, b) => b[1] - a[1]));
 }
