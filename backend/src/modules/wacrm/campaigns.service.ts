@@ -2,7 +2,7 @@ import { env } from '../../config/env';
 import { logger } from '../../config/logger';
 import { exec, many, one, transaction } from '../../db/pool';
 import { AppError, Errors } from '../../domain/errors';
-import { marketingSendingReady } from '../../integrations/whatsapp';
+import { getWhatsAppMediaInfo, marketingSendingReady } from '../../integrations/whatsapp';
 import { plainErrorReason } from '../../lib/whatsapp-errors';
 import { costCategory, costOfCounts, costOfPhones, marketCaseSql, marketFor, type MessageCost } from '../../lib/whatsapp-cost';
 import { isMediaHeaderKind } from '../../lib/wacrm-templates';
@@ -14,12 +14,14 @@ import {
   dailyQuota,
   emptyExclusionCounts,
   extendSchedule,
+  headerMediaIdOf,
   instantToLocal,
   isTimeZone,
   localToInstant,
   pickWithinQuota,
   retryBatchSlot,
   retryVerdict,
+  reusableHeader,
   splitBatches,
   type BatchSlot,
   type CampaignExclusion,
@@ -34,6 +36,8 @@ import {
   assertSendingReady,
   audienceRows,
   checkVariables,
+  headerSource,
+  ownMediaKey,
   prepareHeader,
   renderMessages,
   templateById,
@@ -903,7 +907,7 @@ async function sendRecipients(
     throw dailyLimitError(q);
   }
 
-  const header = picks.length ? await prepareHeader(template, c.header_media_url) : { key: null };
+  const header = picks.length ? await campaignHeader(c, template) : { key: null };
   const rendered = picks.length
     ? await renderMessages(template, c.variables ?? {}, keys, picks.map((p) => p.judged), header.mediaId)
     : [];
@@ -991,6 +995,43 @@ async function sendRecipients(
   });
   if (sent.sent) pokeMarketingWorker();
   return { ...sent, held: ready.length - picks.length };
+}
+
+/**
+ * The campaign's media header for this send. Batches go out over days, and a retry can come later
+ * still, so the file the campaign's last send uploaded is sent again by its media id while
+ * reusableHeader allows and Meta still has it. Only otherwise is it uploaded again (prepareHeader).
+ * On 2026-12-14 Meta refused every upload from our number with HTTP 500 #131000, and every Send now
+ * failed, while Batch 1's upload of 12-11 was still there to be used.
+ */
+async function campaignHeader(c: CampaignRow, template: TemplateRow): Promise<{ key: string | null; mediaId?: string }> {
+  const kind = template.header_type;
+  if (!isMediaHeaderKind(kind)) return { key: null };
+  const source = headerSource(template, c.header_media_url);
+  const last = source
+    ? await one<{ created_at: Date; header_media_key: string | null; components: unknown }>(
+        `select b.created_at, b.header_media_key, m.components
+           from whatsapp_batch b
+           cross join lateral (select components from whatsapp_message where batch_id = b.id limit 1) m
+          where b.campaign_id = $1 and b.source = 'wacrm_campaign'
+          order by b.created_at desc
+          limit 1`,
+        [c.id],
+      )
+    : null;
+  const mediaId = reusableHeader(
+    last && { sentAt: last.created_at, key: last.header_media_key, mediaId: headerMediaIdOf(last.components, kind) },
+    ownMediaKey(source),
+    new Date(),
+  );
+  if (mediaId) {
+    // Only Meta saying the file is gone means a fresh upload. A check that can't get an answer
+    // reuses the id anyway: it is inside its 30 days, and an upload would most likely fail too.
+    const still = await getWhatsAppMediaInfo(mediaId);
+    if (still.ok || still.reason !== 'not_found') return { key: last?.header_media_key ?? null, mediaId };
+    logger.info({ campaignId: c.id }, 'Meta no longer has the campaign header; uploading it again');
+  }
+  return prepareHeader(template, c.header_media_url);
 }
 
 function assertSendable(c: CampaignRow): void {

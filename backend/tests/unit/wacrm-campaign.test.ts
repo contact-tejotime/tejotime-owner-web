@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  HEADER_REUSE_DAYS,
   MAX_CAMPAIGN_ATTEMPTS,
   addDays,
   batchStatus,
@@ -9,6 +10,7 @@ import {
   estimatedDays,
   extendSchedule,
   firstBatchDate,
+  headerMediaIdOf,
   instantToLocal,
   isCalendarDate,
   isTimeZone,
@@ -17,6 +19,7 @@ import {
   rescheduleFrom,
   retryBatchSlot,
   retryVerdict,
+  reusableHeader,
   sendTimeMinutes,
   splitBatches,
   type RetryInput,
@@ -393,5 +396,53 @@ describe('batchStatus', () => {
     expect(batchStatus({ ...counts, pending: 0, cancelled: 200 }, 'cancelled', false)).toBe('cancelled');
     expect(batchStatus({ ...counts, pending: 0, cancelled: 50 }, 'cancelled', false)).toBe('done');
     expect(batchStatus({ ...counts, pending: 10 }, 'cancelled', true)).toBe('cancelled');
+  });
+});
+
+describe('the header file a send re-uses (2026-12-14)', () => {
+  const image = (id: unknown) => [
+    { type: 'header', parameters: [{ type: 'image', image: { id } }] },
+    { type: 'body', parameters: [{ type: 'text', text: 'Sharp Cut' }] },
+  ];
+
+  it("reads the media id out of a sent message's header, for that kind of header only", () => {
+    expect(headerMediaIdOf(image('1688963866197236'), 'image')).toBe('1688963866197236');
+    expect(headerMediaIdOf([{ type: 'header', parameters: [{ type: 'video', video: { id: 'V1' } }] }], 'video')).toBe('V1');
+    expect(headerMediaIdOf(image('1688963866197236'), 'video')).toBeNull();
+    // A header sent as a link (the inbox) or with no header at all has no id to reuse.
+    expect(headerMediaIdOf([{ type: 'header', parameters: [{ type: 'image', image: { link: 'https://x/y.jpg' } }] }], 'image')).toBeNull();
+    expect(headerMediaIdOf([{ type: 'body', parameters: [] }], 'image')).toBeNull();
+    expect(headerMediaIdOf(image(''), 'image')).toBeNull();
+    expect(headerMediaIdOf(image(42), 'image')).toBeNull();
+    expect(headerMediaIdOf(null, 'image')).toBeNull();
+    expect(headerMediaIdOf('[]', 'image')).toBeNull();
+  });
+
+  const now = new Date('2026-12-14T10:00:00Z');
+  const daysAgo = (d: number) => new Date(now.getTime() - d * 24 * 60 * 60 * 1000);
+  const KEY = 'wacrm/template/2026/12/6579f582-65fb-474c-939c-794bb29a77f2.jpg';
+
+  it("re-uses the last send's upload of the same file while it is under 25 days old", () => {
+    expect(HEADER_REUSE_DAYS).toBe(25);
+    const last = { sentAt: daysAgo(3), key: KEY, mediaId: 'M1' };
+    expect(reusableHeader(last, KEY, now)).toBe('M1');
+    expect(reusableHeader({ ...last, sentAt: daysAgo(24.9) }, KEY, now)).toBe('M1');
+    expect(reusableHeader({ ...last, sentAt: daysAgo(25) }, KEY, now)).toBeNull();
+    expect(reusableHeader({ ...last, sentAt: daysAgo(31) }, KEY, now)).toBeNull();
+  });
+
+  it('uploads again for another file, or when nothing was uploaded before', () => {
+    const last = { sentAt: daysAgo(1), key: KEY, mediaId: 'M1' };
+    // The template's sample was replaced since the last send.
+    expect(reusableHeader(last, 'wacrm/template/2026/12/new.jpg', now)).toBeNull();
+    expect(reusableHeader({ ...last, key: null }, KEY, now)).toBeNull();
+    expect(reusableHeader({ ...last, mediaId: null }, KEY, now)).toBeNull();
+    expect(reusableHeader(null, KEY, now)).toBeNull();
+  });
+
+  it("re-uses any of the campaign's uploads of a public link, which each upload copied under a new key", () => {
+    const last = { sentAt: daysAgo(2), key: 'wacrm/outbound/2026/12/copy-2.jpg', mediaId: 'M2' };
+    expect(reusableHeader(last, null, now)).toBe('M2');
+    expect(reusableHeader({ ...last, sentAt: daysAgo(26) }, null, now)).toBeNull();
   });
 });

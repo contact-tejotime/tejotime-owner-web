@@ -1259,7 +1259,7 @@ Checklist for any owner-facing change:
   `smoke-recurring.mjs` (running API + seeded throwaway DB; spends 8 public writes), and for Phase 2
   `smoke-recurring-edit.mjs` (same setup; ~10 public writes — fresh API) plus the Phase 2 half of
   `smoke-recurring-sweep.ts`. See [docs/recurring-appointments.md](docs/recurring-appointments.md) §16.
-  WACRM has three scripts and a hand tool ([docs/wacrm.md](docs/wacrm.md) §14):
+  WACRM has four scripts and a hand tool ([docs/wacrm.md](docs/wacrm.md) §14):
   - `backend/scripts/smoke-wacrm.mjs` proves Phase 1 over HTTP.
     - **Needs:** a running API, and a **migrated** (not seeded) throwaway DB that it also reads and
       writes (`SMOKE_DATABASE_URL`). It runs its own Meta stand-in, and S3 points nowhere.
@@ -1302,6 +1302,19 @@ Checklist for any owner-facing change:
       - not on Broadcasts or the Failed list, and on History with its campaign.
     - **Cost:** about three minutes. It closes the chats it opens, which would otherwise crowd
       `smoke-wacrm.mjs`'s six-row reply queue on a shared database.
+  - `backend/scripts/smoke-wacrm-campaign-header.mjs` proves a campaign's header file (2026-12-14,
+    [docs/wacrm.md](docs/wacrm.md) §8a step 4).
+    - **Needs:** the same setup as `smoke-wacrm-campaigns.mjs`, but with S3 pointed at the script's own
+      bucket stand-in (`S3_ENDPOINT=http://127.0.0.1:8792`, `S3_FORCE_PATH_STYLE=true`,
+      `S3_BUCKET=smoke`), so the real upload path runs. It is the only smoke script that reads the
+      bucket.
+    - **Proves:** the first send uploads the picture; with Meta refusing every upload (500 #131000, as
+      on 2026-12-14) Send now still works on the id already uploaded, checked with Meta first; after
+      25 days, or once Meta no longer has the file or the template's picture is replaced, it uploads
+      again; a refused upload is a 502 `META_REFUSED` saying it is on WhatsApp's side, with the trace
+      id, and the store stays waiting.
+    - **Cost:** seconds; 9 of the hour's 30 batch sends, so run it on a fresh API or before
+      `smoke-wacrm-campaigns.mjs`.
   - `backend/scripts/wacrm-webhook-replay.mjs` posts signed sample deliveries (text, reply, photo,
     reaction, stop, status, template event) to a local API, for trying the screens by hand. It
     refuses a remote API without `--allow-remote`.
