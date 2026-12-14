@@ -26,7 +26,9 @@ import { normaliseMessageId, referenceIds } from './parse';
  *  - Mail from the mailbox itself is skipped (MailCRM mirrors its own sends when it sends them).
  *  - One sync per mailbox at a time, four mailboxes at once.
  *  - A failure fires `token_expired` (`imap_auth_failed` or `imap_sync_failed`) only when the
- *    mailbox's state changes, not every 5 minutes while it stays broken (fix).
+ *    mailbox's state changes, not every 5 minutes while it stays broken (fix). A failure to reach
+ *    the server fires only once nothing has synced for 30 minutes or three runs (fix, see
+ *    shouldNotifySyncFailure).
  *  - "Show older" reads the days before the oldest synced message (7 by default, up to 60).
  *  - Every N minutes (Settings → Unibox, 1–60, default 5), picked up without a restart (fix).
  */
@@ -61,6 +63,9 @@ interface StateRow {
   oldest_internal_date: Date | null;
   initial_sync_done: boolean;
   last_error: string | null;
+  last_error_at: Date | null;
+  /** The last run that worked: only a successful sync sets it. */
+  last_sync_at: Date | null;
 }
 
 const inflight = new Set<string>();
@@ -106,7 +111,7 @@ export async function parseRaw(source: Buffer, messageKey: string, uid: number |
 
 async function readState(mailboxId: string): Promise<StateRow | null> {
   return one<StateRow>(
-    `select uidvalidity::text, last_uid::text, oldest_internal_date, initial_sync_done, last_error
+    `select uidvalidity::text, last_uid::text, oldest_internal_date, initial_sync_done, last_error, last_error_at, last_sync_at
        from mailcrm_sync_state where mailbox_id = $1 and folder = $2`,
     [mailboxId, FOLDER],
   );
@@ -121,17 +126,62 @@ async function fetchSources(client: ImapFlow, uids: number[]): Promise<{ uid: nu
   return out.sort((a, b) => a.uid - b.uid);
 }
 
-function looksLikeAuth(err: unknown): boolean {
+export function looksLikeAuth(err: unknown): boolean {
   const e = err as { authenticationFailed?: boolean; message?: string; responseText?: string };
   if (e?.authenticationFailed) return true;
   const text = `${e?.message ?? ''} ${e?.responseText ?? ''}`.toLowerCase();
-  return ['auth', 'login', 'credential', '535', 'invalid user'].some((h) => text.includes(h));
+  // 535 (SMTP's "authentication failed") only as a code of its own: as a bare substring it matched
+  // the digits of an address in a connection error ("connect ECONNREFUSED 127.0.0.1:53512").
+  return /\b535\b/.test(text) || ['auth', 'login', 'credential', 'invalid user'].some((h) => text.includes(h));
+}
+
+export type SyncFailureKind = 'imap_auth_failed' | 'imap_sync_failed';
+
+/**
+ * How long the server may be out of reach before the owner is told (fix, 2026-12-14). Zoho's IMAP
+ * server, or the way to it, drops out for a few minutes now and then. On 2026-12-13 production and
+ * preprod both timed out connecting ("Failed to establish connection in required time"), on and off
+ * for about an hour, with good runs in between. Each good run cleared the error, so every failed one
+ * after it looked like a new outage and posted "Mailbox sync failed": three notices on production
+ * for a blip that lost nothing, because the next good run reads every UID above the cursor.
+ * So a failure to reach the server is reported once nothing has synced for 30 minutes or three runs,
+ * whichever is longer (an hourly sync would otherwise report its first miss).
+ */
+const UNREACHABLE_GRACE_MS = 30 * 60_000;
+const UNREACHABLE_GRACE_RUNS = 3;
+
+export function unreachableGraceMs(syncIntervalMinutes: number): number {
+  return Math.max(UNREACHABLE_GRACE_MS, UNREACHABLE_GRACE_RUNS * syncIntervalMinutes * 60_000);
+}
+
+/**
+ * Whether this failed run tells the owner. A refused login, or a mailbox that has never synced (a
+ * wrong host or port), is told at once, on a change of state as before: neither fixes itself. A
+ * server out of reach is told once per outage, on the first failed run at least `graceMs` after the
+ * last good one.
+ */
+export function shouldNotifySyncFailure(a: {
+  kind: SyncFailureKind;
+  prevError: string | null;
+  prevErrorAt: Date | null;
+  lastSyncAt: Date | null;
+  now: Date;
+  graceMs: number;
+}): boolean {
+  const sameKind = !!a.prevError?.startsWith(a.kind);
+  if (a.kind === 'imap_auth_failed' || !a.lastSyncAt) return !sameKind;
+  const since = a.lastSyncAt.getTime();
+  if (a.now.getTime() - since < a.graceMs) return false;
+  // Told already: the run before this one failed the same way and was past the line too.
+  const toldAlready = sameKind && !!a.prevErrorAt && a.prevErrorAt.getTime() - since >= a.graceMs;
+  return !toldAlready;
 }
 
 async function recordFailure(m: MailboxRow, prev: StateRow | null, err: unknown): Promise<void> {
   const auth = looksLikeAuth(err);
-  const kind = auth ? 'imap_auth_failed' : 'imap_sync_failed';
+  const kind: SyncFailureKind = auth ? 'imap_auth_failed' : 'imap_sync_failed';
   const message = ((err as Error)?.message ?? 'IMAP sync failed').slice(0, 300);
+  const now = new Date();
   await exec(
     `insert into mailcrm_sync_state (mailbox_id, folder, last_error, last_error_at, initial_list_sync_in_progress, updated_at)
      values ($1, $2, $3, now(), false, now())
@@ -140,15 +190,26 @@ async function recordFailure(m: MailboxRow, prev: StateRow | null, err: unknown)
     [m.id, FOLDER, `${kind}: ${message}`],
   );
   logger.warn({ mailboxId: m.id, kind, err: message }, 'MailCRM IMAP sync failed');
-  // Fix: tell the owner when it breaks (or breaks differently), not on every run while it stays broken.
-  if (!prev?.last_error?.startsWith(kind)) {
+  const { syncIntervalMinutes } = await uniboxSettings().catch(() => UNIBOX_DEFAULTS);
+  const lastSyncAt = prev?.last_sync_at ? new Date(prev.last_sync_at) : null;
+  const notify = shouldNotifySyncFailure({
+    kind,
+    prevError: prev?.last_error ?? null,
+    prevErrorAt: prev?.last_error_at ? new Date(prev.last_error_at) : null,
+    lastSyncAt,
+    now,
+    graceMs: unreachableGraceMs(syncIntervalMinutes),
+  });
+  if (notify) {
     await emitMailcrmEvent('token_expired', {
       inbox_id: m.id,
       inbox_email: m.email,
       provider: 'smtp',
       error_type: kind,
       error: message,
-      at: new Date().toISOString(),
+      // How long replies have gone unread, for the notice; null = it has never synced.
+      down_minutes: lastSyncAt ? Math.round((now.getTime() - lastSyncAt.getTime()) / 60_000) : null,
+      at: now.toISOString(),
     });
   }
 }

@@ -154,10 +154,18 @@ export function buildNotification(event: string, data: Data): BuiltNotification 
     case 'token_expired': {
       const kind = str(data.error_type).toLowerCase();
       if (kind === 'imap_sync_failed') {
+        // Sent only once nothing has synced for a while (unibox/sync.ts shouldNotifySyncFailure), or
+        // when a mailbox has never synced: `down_minutes` is null then.
+        const minutes = Number(data.down_minutes);
+        const error = str(data.error);
         title = `Mailbox sync failed — ${inbox}`;
         message =
-          `**${inbox}** could not be synced over IMAP. Check the IMAP host/port; reply sync keeps retrying and ` +
-          `recovers automatically once the mailbox is reachable.`;
+          (minutes > 0
+            ? `**${inbox}** has not synced over IMAP for ${minutes} minutes, so new replies and bounces are not being read. `
+            : `**${inbox}** could not be synced over IMAP. `) +
+          (error ? `Last error: *${error}*. ` : '') +
+          `Reply sync keeps retrying and catches up by itself once Zoho's IMAP server answers; if it never does, ` +
+          `check MAILCRM_IMAP_HOST and MAILCRM_IMAP_PORT.`;
       } else if (kind.startsWith('imap')) {
         title = `IMAP authentication failed — ${inbox}`;
         message =

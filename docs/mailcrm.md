@@ -465,7 +465,21 @@ Zoho over IMAP (Quickly's SMTP-inbox sync):
   "Sync now" starts a run at once. One run per mailbox at a time, four mailboxes at once.
 - **Show older** reads the days before the oldest synced message: 7 by default, up to 60.
 - **Failures** fire `token_expired` (`imap_auth_failed` or `imap_sync_failed`) only when the
-  mailbox's state changes, not every run while it stays broken (fix). The error shows in the Inbox.
+  mailbox's state changes, not every run while it stays broken (fix). The error shows in the Inbox
+  from the first failed run.
+  - **A server out of reach** (`imap_sync_failed`, e.g. "Failed to establish connection in required
+    time") is told **once nothing has synced for 30 minutes or three runs, whichever is longer**, once
+    per outage (fix, 2026-12-14, `shouldNotifySyncFailure`). On 2026-12-13 Zoho's IMAP server timed out
+    on and off for about an hour on production and preprod alike. Each good run in between cleared the
+    error, so each failed one after it posted a new "Mailbox sync failed": three on production, for a
+    blip that lost nothing, since the next good run reads every UID above the cursor.
+  - **A refused login** (`imap_auth_failed`), and a mailbox that has **never synced** (a wrong host or
+    port), are told at once: neither fixes itself.
+  - The notice says how long nothing has synced and the last error (`down_minutes`, `error`). Its tag
+    in the panel reads "Mailbox connection failed" (it read "Mailbox login failed", which was wrong for
+    a timeout).
+  - `535` counts as a refused login only as a code of its own: as a bare substring it matched the
+    digits of an address in a connection error.
 - **Parsing:** `mailparser`, keeping only a real text part (no text made from the HTML, which leaked
   hidden preview text into snippets). The snippet (180 characters) drops quotes, signatures and
   preview text.
@@ -2494,7 +2508,7 @@ mailboxes added or credentials edited in the panel.
 - [x] Client IP only from trusted proxies (`MAILCRM_TRUSTED_PROXIES`, headers in Quickly's order, lists read from the right: fix; `mailcrm-client-ip.test.ts`) · [–] Beacon: removed 2026-12-11 (§5E.3)
 
 **Inbox sync** (Phase 4; unit test `mailcrm-unibox.test.ts`, smoke in §11)
-- [x] IMAP: skipped without `MAILCRM_IMAP_HOST`, INBOX read-only, UIDVALIDITY reset, at most 200 a run (oldest first: fix, Quickly lost the rest), the mailbox's own mail skipped, key `{uidvalidity}:{uid}`, threading through the In-Reply-To/References of known messages, `imap_auth_failed` / `imap_sync_failed` only on a change of state (fix)
+- [x] IMAP: skipped without `MAILCRM_IMAP_HOST`, INBOX read-only, UIDVALIDITY reset, at most 200 a run (oldest first: fix, Quickly lost the rest), the mailbox's own mail skipped, key `{uidvalidity}:{uid}`, threading through the In-Reply-To/References of known messages, `imap_auth_failed` / `imap_sync_failed` only on a change of state (fix), a server out of reach only after 30 minutes / three runs without a good sync (fix, 2026-12-14)
 - [x] Limits: first sync 7 days, thread view 200, four mailboxes at once, one sync per mailbox, paused mailboxes keep syncing; Show older 7 days (up to 60)
 - [x] Snippet 180 characters without quotes, signatures or preview text; the notification count is the number of unread lead threads
 - [x] Reply handling: the lead by From, else the one lead and campaign of the thread; the thread flagged as a lead thread and unread; the campaigns from the match, else the thread's log, else every enrollment; per campaign once: the reply row, active → contacted, slots dropped, live update, `lead.replied` with `campaign_id` (fix), the reply hooks (AI in Phase 6); a sent message to a lead flags the thread

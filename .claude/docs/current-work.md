@@ -1,6 +1,6 @@
 # Current work
 
-**Last updated:** 2026-12-12 · branch `paypal`.
+**Last updated:** 2026-12-14 · branch `paypal`.
 
 This is the living document. Update it when the state of play changes; the other five docs describe
 the system as designed, this one describes where it actually is.
@@ -42,6 +42,26 @@ the system as designed, this one describes where it actually is.
 - **Not changed:** a broadcast's Retry still uploads its header again (`broadcasts.service.ts`
   `retryFailed`), so it fails the same way while Meta is refusing uploads.
 - **Deploy:** backend only. No migration, no env change.
+
+### MailCRM: no "Mailbox sync failed" for a short Zoho blip (2026-12-14, on `paypal`)
+
+- **What (owner, 2026-12-14):** production's Notifications showed three "Mailbox sync failed —
+  support@tejotime.com" (tag "Mailbox login failed") about 11–12 hours before 09:29 IST.
+- **Cause:** not the password or the settings. Preprod logged the same thing in the same window
+  (2026-12-13 15:20 and 15:40 UTC): "Failed to establish connection in required time", imapflow's
+  15-second connect timeout to `imappro.zoho.in`. Zoho, or the way to it, was out on and off for about an
+  hour, with good runs in between, and every run since has worked. Each good run cleared the error, so
+  each later failure counted as a new outage and posted a new notice.
+- **Fix** (`unibox/sync.ts`, `notifications.service.ts`; docs/mailcrm.md §5B.1):
+  - A server out of reach is told once nothing has synced for 30 minutes or three runs, once per outage.
+    A refused login, or a mailbox that never synced, is still told at once.
+  - The notice gives the minutes and the last error. Its tag is now "Mailbox connection failed".
+  - `535` no longer matches the digits of an address.
+- **Tests:** `tests/unit/mailcrm-sync-failure.test.ts` runs the real sync against a local server that
+  drops the connection, with the database stubbed. It failed on the old code (a notice 5 minutes after a
+  good run). No smoke script: the smoke scripts run with IMAP off, and there was no throwaway database
+  to hand.
+- **Deploy:** backend and admin panel. No migration, no env change.
 
 ### WACRM Campaigns' daily limit is 250 (2026-12-12, on `paypal`)
 

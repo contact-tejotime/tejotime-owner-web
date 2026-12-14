@@ -1111,7 +1111,7 @@ Checklist for any owner-facing change:
 
 ### 12.1 What exists today
 
-- `backend/tests/unit/` — **89 vitest files, 1385 tests** (2026-12-12), run with `npm test` in `backend/`
+- `backend/tests/unit/` — **90 vitest files, 1394 tests** (2026-12-14), run with `npm test` in `backend/`
   (`vitest run`). `vitest.config.mts` sets stand-ins for every variable `config/env.ts` requires, so the
   suite runs with no `backend/.env`, as in CI. A test file that skipped its own stubs once died there on
   "Invalid environment configuration". To check, run with `DOTENV_CONFIG_PATH=/nonexistent/.env`. The
