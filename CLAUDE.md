@@ -216,13 +216,13 @@ observability/     health.ts (/healthz liveness, /readyz db-readiness), customer
   - **Campaigns** (0058, client 2026-12-11, [docs/wacrm.md](docs/wacrm.md) §8a) are a separate sidebar
     item under Broadcasts, which they leave unchanged. A campaign sends one approved template to many
     STORES in batches of N, one batch at a time.
-    - **Each batch has its own date and time** (0059, client 2026-12-11), or none ("by hand": Send now).
+    - **Each batch has its own date and time** (0059, client 2026-12-11), or none ("Manual": Send now; "By hand" until 2026-12-14).
       By default it is 10:00 in the campaign's zone: Batch 1 today if 10:00 is still to come, else
       tomorrow, then a day apart (`defaultSchedule`). The times are set in the wizard, which also lists
       each batch's stores, and edited on the campaign page (`PATCH /campaigns/:id/schedule`; only that
       batch, or "Reschedule the rest"). 0058's daily auto-send switch is gone.
     - **Batches don't wait for each other** (client 2026-12-14): Send now works on any batch with a store
-      ready, and a batch goes at its time even if an earlier one still has stores waiting or is by hand.
+      ready, and a batch goes at its time even if an earlier one still has stores waiting or is Manual.
       `NOT_NEXT_BATCH` is gone. The daily limit still holds across them: 201 sent today, so Batch 3 gets
       "only 49 of 200 fit today".
     - **Sending:** each send is a `whatsapp_batch` with `source='wacrm_campaign'` + `campaign_id`, on the
@@ -331,6 +331,22 @@ observability/     health.ts (/healthz liveness, /readyz db-readiness), customer
     Both still get the pixel or the redirect, but nothing is recorded or notified.
   - **A campaign sends only after Start** (owner, 2026-12-11): the panel creates it "Not started"
     (paused); leads added before Start wait with no queue slot.
+  - **Every campaign sends in batches** (0060, owner 2026-12-14, docs/mailcrm.md §5A.7), like WACRM
+    Campaigns, with no switch:
+    - Leads are cut, in the order added, into batches of the campaign's `batch_size` (default 500,
+      1–10,000). New leads fill the last batch not yet sent, then make new ones.
+    - Each batch has a date and time: by default the window start, one batch per **sending day**.
+      Or it has none, **Manual**, and waits for **Send now**. The Batches tab edits a time, with "Save
+      and reschedule the rest".
+    - At its time (the 60 s `release_due_batches` sweep) or on Send now, a batch is **released**; only
+      then does the planner give its leads slots, at the mailbox's pace. `RELEASED_SQL` in
+      `schedulableIn` is the one gate.
+    - Nothing is released while the campaign is not started or paused. Start/Resume release every
+      batch whose time passed. Send now then is 409 `CAMPAIGN_NOT_RUNNING`.
+    - **Behaviour change:** a lead added to a running campaign waits for its batch; it is no longer
+      queued at once (`queuedForScheduling` is always 0). Campaigns with leads before 0060 got one
+      Batch 1, already released.
+    - WACRM's "By hand" was renamed **Manual** the same day (wording only).
   - **The Unibox is called Inbox** (owner, 2026-12-11): the tab, `/mailcrm/inbox` (the old
     `/mailcrm/unibox` redirects in `next.config.ts`), every string, the API-key area label and the n8n
     names. Code, API paths, the `unibox` scope, n8n values and live events keep `unibox` (docs/mailcrm.md §1).
@@ -451,7 +467,16 @@ not preprod.**
 It sorts after MailCRM's 0053–0057, so migrating a database that lacks those (production) applies
 them too.
 
-0059 gives each campaign batch a time: `wacrm_campaign_batch.scheduled_at` (null = by hand) and a
+0060 is MailCRM's campaign batches ([docs/mailcrm.md](docs/mailcrm.md) §5A.7, owner 2026-12-14):
+- `mailcrm_campaign.batch_size` (default 500, 1–10,000) and the table `mailcrm_campaign_batch`
+  (`batch_no` unique per campaign, `scheduled_at` null = Manual, `released_at`, `released_by`
+  time | manual | existing).
+- `mailcrm_campaign_lead.batch_id` and `seq`. `seq` is the order leads were added, from an owned
+  sequence (`nextval`, not an identity), so a MailCRM restore resets it like every serial column.
+- Backfill: each campaign with leads gets a Batch 1 already released (`existing`), so it sends as
+  before.
+
+0059 gives each campaign batch a time: `wacrm_campaign_batch.scheduled_at` (null = Manual) and a
 partial index for the sweep. It backfills 0058 auto-send campaigns a day apart at their send time, and
 keeps 0058's auto-send columns, unused and commented as retired, so the image before it still runs
 during a deploy.
@@ -1114,7 +1139,7 @@ Checklist for any owner-facing change:
 
 ### 12.1 What exists today
 
-- `backend/tests/unit/` — **92 vitest files, 1407 tests** (2026-12-14), run with `npm test` in `backend/`
+- `backend/tests/unit/` — **93 vitest files, 1421 tests** (2026-12-14), run with `npm test` in `backend/`
   (`vitest run`). `vitest.config.mts` sets stand-ins for every variable `config/env.ts` requires, so the
   suite runs with no `backend/.env`, as in CI. A test file that skipped its own stubs once died there on
   "Invalid environment configuration". To check, run with `DOTENV_CONFIG_PATH=/nonexistent/.env`. The
@@ -1301,7 +1326,7 @@ Checklist for any owner-facing change:
       - any batch may go: Batch 2 while Batch 1 still has stores waiting, then Batch 3 gets only what is
         left of the daily limit, and "Send only N";
       - a time for each batch on the real clock: Batch 1 goes by itself and Batch 3, due too, with it,
-        while the by-hand Batch 2 waits; the audience's batch order is each batch's stores; editing a time, `BATCH_STARTED`,
+        while the Manual Batch 2 waits; the audience's batch order is each batch's stores; editing a time, `BATCH_STARTED`,
         a zone change keeping 09:00, the retry batch's time;
       - not on Broadcasts or the Failed list, and on History with its campaign.
     - **Cost:** about three minutes. It closes the chats it opens, which would otherwise crowd

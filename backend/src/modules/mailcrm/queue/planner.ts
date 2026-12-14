@@ -1,7 +1,7 @@
 import type { PoolClient } from 'pg';
 import { logger } from '../../../config/logger';
 import { transaction } from '../../../db/pool';
-import { ELIGIBLE_SQL } from '../campaign-lead-status';
+import { ELIGIBLE_SQL, RELEASED_SQL } from '../campaign-lead-status';
 import { effectiveDailyLimit } from '../ramp';
 import { getSetting, setSetting, SETTING } from '../settings.service';
 import { addDays, isValidTimeZone, mailcrmNow, wallClock, wallSecondsToUtc } from '../time';
@@ -347,6 +347,11 @@ function partialsFirst(rows: Enrollment[], facts: Map<string, LeadFacts>): Enrol
 /** The queue lock (queue/lock.ts): one rebuild at a time, and deletes wait for it. */
 const lock = (db: Db): Promise<void> => holdQueueLock(db);
 
+/**
+ * The one query every planner path chooses leads with. Only leads whose batch has been released
+ * (RELEASED_SQL, 0060): a batch's leads wait for its time or "Send now". Earlier batches first, and
+ * within one the order the leads were added in, so when capacity is short an earlier batch goes first.
+ */
 async function schedulableIn(db: Db, campaignIds: string[], only?: string[]): Promise<(Enrollment & { has_sent: boolean })[]> {
   if (!campaignIds.length) return [];
   return (
@@ -356,9 +361,10 @@ async function schedulableIn(db: Db, campaignIds: string[], only?: string[]): Pr
          from mailcrm_campaign_lead cl
          join mailcrm_lead l on l.id = cl.lead_id
          join mailcrm_campaign c on c.id = cl.campaign_id
-        where cl.campaign_id = any($1::uuid[]) and ${ELIGIBLE_SQL}
+         left join mailcrm_campaign_batch b on b.id = cl.batch_id
+        where cl.campaign_id = any($1::uuid[]) and ${ELIGIBLE_SQL} and ${RELEASED_SQL}
           ${only ? 'and cl.id = any($2::uuid[])' : ''}
-        order by cl.enrolled_at, cl.id`,
+        order by b.batch_no nulls first, cl.seq`,
       only ? [campaignIds, only] : [campaignIds],
     )
   ).rows;

@@ -32,6 +32,7 @@ import {
   openSmokeDb,
   ownerLogin,
   parseMail,
+  releaseBatches,
   sleep,
   standInMailtester,
   standInSmtp,
@@ -110,7 +111,20 @@ async function newCampaign(label, extra = {}) {
 }
 
 const newStep = async (cid, body) => must(await api('POST', `/campaigns/${cid}/steps`, { body }), 201, 'create step');
-const add = (cid, leads, qs = '') => api('POST', `/campaigns/${cid}/leads${qs}`, { body: leads });
+/**
+ * Add leads, then "Send now" their batches. Since batches (0060) a lead added to a campaign waits for
+ * its batch's time, so the add itself plans nobody (`queuedForScheduling` is 0); `queued` is how many
+ * the release handed to the planner, which is what `queuedForScheduling` used to say. A paused
+ * campaign's batches can't be sent, so its `queued` is 0. `addOnly` adds and sends nothing.
+ */
+const addOnly = (cid, leads, qs = '') => api('POST', `/campaigns/${cid}/leads${qs}`, { body: leads });
+async function add(cid, leads, qs = '') {
+  const r = await addOnly(cid, leads, qs);
+  if (r.status === 200 && !qs.includes('confirmOnly')) r.json.queued = await releaseBatches(owner, cid);
+  return r;
+}
+/** Every batch of a campaign, as GET /campaigns/:id/batches answers. */
+const batchesOf = async (cid) => must(await api('GET', `/campaigns/${cid}/batches`), 200, 'list batches');
 const rows = async (cid, qs = '') => must(await api('GET', `/campaigns/${cid}/leads${qs}`), 200, 'list campaign leads');
 const byEmail = (list) => Object.fromEntries(list.map((r) => [r.email, r]));
 /** The short names of a list of rows, sorted: "alpha,beta". */
@@ -278,7 +292,10 @@ async function addingLeads() {
   );
   ok(res['not-an-email']?.status === 'error' && res['not-an-email'].detail === 'Invalid email' && res['']?.detail === 'Empty email', 'a malformed and an empty address are reported row by row');
   ok(['ann', 'bob', 'cat'].every((k) => res[addr(k)]?.status === 'added' && !!res[addr(k)].leadId), 'the others are added, each with its lead id');
-  ok(r.json.queuedForScheduling === 2 && r.json.verificationQueued === false, `the two sendable leads go to the planner, not the bounced one (${r.json.queuedForScheduling})`);
+  ok(
+    r.json.queuedForScheduling === 0 && r.json.queued === 2 && r.json.verificationQueued === false,
+    `adding plans nobody; sending their batch hands the two sendable leads to the planner, not the bounced one (${r.json.queuedForScheduling}, ${r.json.queued})`,
+  );
   const ann = await leadOf(addr('ann'));
   ok(ann?.email === addr('ann') && ann.name === 'Ann' && same(ann.custom_data, { company: 'Acme' }), 'the address is stored trimmed and in lower case, the name trimmed');
   const bobE = await enrollmentOf(A1.id, addr('bob'));
@@ -318,7 +335,7 @@ async function addingLeads() {
   ok(mark2.status === 200 && mark2.json.created === false, '…once');
   must(await api('DELETE', `/campaigns/${A1.id}/leads/${ann.id}`), 200, 'remove ann');
   const back = await add(A1.id, [{ email: addr('ann') }], '?skipDuplicates=false');
-  ok(back.json.added === 1 && back.json.queuedForScheduling === 0, 'a lead who replied to this stop-on-reply campaign can be enrolled again, but is not planned');
+  ok(back.json.added === 1 && back.json.queued === 0, 'a lead who replied to this stop-on-reply campaign can be enrolled again, but is not planned');
   await waitIdle();
   ok((await slotsOf(A1.id, addr('ann'))) === 0 && (await slotsOf(A1.id, addr('bob'))) > 0, '…and gets no slots, while a lead who did not reply does');
 
@@ -331,12 +348,12 @@ async function addingLeads() {
 
   const v = await add(A1.id, [{ email: addr('ver1') }], '?verifyEmails=true');
   ok(
-    v.json.added === 1 && v.json.verificationQueued === false && v.json.queuedForScheduling === 1 && (await leadOf(addr('ver1'))).verification_status === null,
+    v.json.added === 1 && v.json.verificationQueued === false && v.json.queued === 1 && (await leadOf(addr('ver1'))).verification_status === null,
     'verify after adding does nothing while verification is off: the lead is planned unverified',
   );
   const pend = await add(A1.id, [{ email: addr('pend1'), verificationStatus: 'pending' }]);
   ok(
-    pend.json.added === 1 && pend.json.queuedForScheduling === 1 && (await leadOf(addr('pend1'))).verification_status === null,
+    pend.json.added === 1 && pend.json.queued === 1 && (await leadOf(addr('pend1'))).verification_status === null,
     'a lead that arrives as pending goes back to unverified when nothing would check it',
   );
 }
@@ -387,8 +404,15 @@ async function verifyAfterAdding() {
   const tested = await api('POST', '/settings/email-verification/test', { body: {} });
   ok(tested.status === 200 && tested.json.ok === true && tested.json.status === 'valid', `"Test connection" checks the env's key (${tested.status} ${JSON.stringify(tested.json)})`);
 
-  const r = await add(A1.id, [{ email: addr('good1') }, { email: addr('bad1') }], '?verifyEmails=true');
-  ok(r.json.added === 2 && r.json.verificationQueued === true && r.json.queuedForScheduling === 0, 'with it on, new leads are checked first instead of going straight to the planner');
+  const r = await addOnly(A1.id, [{ email: addr('good1') }, { email: addr('bad1') }], '?verifyEmails=true');
+  ok(
+    r.json.added === 2 && r.json.verificationQueued === true && r.json.queuedForScheduling === 0,
+    'with it on, new leads are checked first instead of going straight to the planner',
+  );
+  // Their batch sent at once: a lead still being checked is not handed over (the check hands over the
+  // valid one when it is done). The stand-in answers fast, so the valid one may already be checked.
+  const sentNow = await releaseBatches(owner, A1.id);
+  ok(sentNow <= 1, `sending their batch hands over at most the lead already checked valid, never the invalid one (${sentNow})`);
   const checked = await waitFor(
     async () =>
       (await leadOf(addr('good1'))).verification_status === 'valid' && (await leadOf(addr('bad1'))).verification_status === 'invalid' ? true : null,
@@ -458,7 +482,8 @@ async function csvImports() {
   ok(same(c1?.custom_data, { company: 'Acme %', domain: 'acme.example', 'Job Title': 'CTO' }), `every other column is a custom field, named as in the header (${JSON.stringify(c1?.custom_data)})`);
   const c2 = await leadOf(addr('c2'));
   ok(c2?.verification_status === null && same(c2.custom_data, { company: 'Beta_Co', domain: 'beta.example' }), 'a pending lead goes back to unverified (verification is off); an empty cell is no field');
-  ok(r.json.queuedForScheduling === 2 && r.json.verificationQueued === false, 'both new leads go to the planner');
+  const queuedC = await releaseBatches(owner, C.id);
+  ok(r.json.queuedForScheduling === 0 && queuedC === 2 && r.json.verificationQueued === false, `both new leads go to the planner once their batch is sent (${queuedC})`);
 
   const tab = await api('POST', `/campaigns/${C.id}/leads/import`, { csv: `email\tname\tcompany\r\n${addr('t1')}\tTab One\tTabCo\r\n` });
   const t1 = await leadOf(addr('t1'));
@@ -595,7 +620,7 @@ async function personalizedCopy() {
   const p2 = await newStep(P.id, { sequenceType: 'personalized', waitDays: 1 });
   const keys = ['pl1', 'pl2', 'pl3', 'pl4'];
   const r = await add(P.id, keys.map((k) => ({ email: addr(k) })));
-  ok(r.json.added === 4 && r.json.queuedForScheduling === 0, 'leads added to a campaign with personalized steps are not planned yet');
+  ok(r.json.added === 4 && r.json.queued === 0, 'leads added to a campaign with personalized steps are not planned yet, even with their batch sent');
   const st = async (k) => (await enrollmentOf(P.id, addr(k)))?.enrollment_status;
   ok((await st('pl1')) === 'needs_custom_email', 'they wait for their custom emails');
   const id = Object.fromEntries(await Promise.all(keys.map(async (k) => [k, (await leadOf(addr(k))).id])));
@@ -785,14 +810,15 @@ async function stats() {
 
 /**
  * Owner, 2026-12-11: the panel creates a campaign paused ("Not started"), and Start is
- * `paused: false`. Nothing is queued before Start; Start queues the waiting leads; a lead added
- * after Start is queued at once.
+ * `paused: false`. Since batches (0060, owner 2026-12-14), a lead waits for its batch: nothing is
+ * queued before Start, not even a batch whose time has come; Start sends every batch already due; a
+ * lead added after Start waits for its batch's time or "Send now".
  */
 async function notStarted() {
   console.log('\nNot started, then Start');
   const N = await newCampaign('NotStarted', { paused: true });
   await newStep(N.id, { subject: 'N1 {{name}}', body: '<p>N1</p>', isHtml: true });
-  must(await add(N.id, [{ email: addr('ns1'), name: 'Before' }]), 200, 'add a lead before Start');
+  must(await addOnly(N.id, [{ email: addr('ns1'), name: 'Before' }]), 200, 'add a lead before Start');
   await waitIdle();
   ok((await slotsOf(N.id, addr('ns1'))) === 0, 'a lead added before Start gets no queue slot');
   const before = must(await api('GET', `/campaigns/${N.id}`), 200, 'read the campaign');
@@ -804,12 +830,32 @@ async function notStarted() {
   const opts = must(await api('GET', `/campaigns/options?search=${encodeURIComponent(`NotStarted ${run}`)}`), 200, 'the campaign picker');
   ok(pick(opts)?.paused === true && pick(opts)?.notStarted === true, 'the picker says it has not started');
 
+  const nb = await batchesOf(N.id);
+  ok(nb.campaignState === 'not_started' && nb.batches.length === 1 && nb.batches[0].status === 'paused', `its lead is in Batch 1, waiting for Start (${nb.campaignState}, ${nb.batches[0]?.status})`);
+  const early = await api('POST', `/campaigns/${N.id}/batches/${nb.batches[0].id}/send`);
+  ok(early.status === 409 && errCode(early) === 'CAMPAIGN_NOT_RUNNING', `Send now before Start is refused (${early.status} ${errCode(early)})`);
+  // Batch 1's time comes while the campaign has not started: it waits.
+  const past = new Date(Date.now() - 5 * 60_000);
+  const due = { date: past.toISOString().slice(0, 10), time: past.toISOString().slice(11, 16) };
+  must(await api('PATCH', `/campaigns/${N.id}/batches/${nb.batches[0].id}`, { body: due }), 200, 'give Batch 1 a time just gone');
+  await sleep(1500);
+  await waitIdle();
+  ok((await slotsOf(N.id, addr('ns1'))) === 0 && !(await batchesOf(N.id)).batches[0].releasedAt, 'a batch whose time has come waits while the campaign has not started');
+
   await expectRebuild('Start (paused: false)', () => api('PATCH', `/campaigns/${N.id}`, { body: { paused: false } }), 'campaign_resumed');
+  const released = await waitFor(async () => ((await batchesOf(N.id)).batches[0].releasedBy === 'time' ? true : null), 30_000, 500);
   await waitIdle();
-  ok((await slotsOf(N.id, addr('ns1'))) === 1, 'Start queues the lead that was waiting');
-  must(await add(N.id, [{ email: addr('ns2'), name: 'After' }]), 200, 'add a lead after Start');
+  ok(!!released && (await slotsOf(N.id, addr('ns1'))) === 1, 'Start sends the batch whose time came, and queues its lead');
+  must(await addOnly(N.id, [{ email: addr('ns2'), name: 'After' }]), 200, 'add a lead after Start');
   await waitIdle();
-  ok((await slotsOf(N.id, addr('ns2'))) === 1, 'a lead added after Start is queued straight away');
+  const nb2 = await batchesOf(N.id);
+  ok(
+    (await slotsOf(N.id, addr('ns2'))) === 0 && nb2.batches.length === 2 && nb2.batches[1].status === 'scheduled' && nb2.batches[1].scheduledAt > new Date().toISOString(),
+    `a lead added after Start waits in a new batch with a time to come (${nb2.batches[1]?.status} ${nb2.batches[1]?.date} ${nb2.batches[1]?.time})`,
+  );
+  const sent = must(await api('POST', `/campaigns/${N.id}/batches/${nb2.batches[1].id}/send`), 200, 'Send now on Batch 2');
+  await waitIdle();
+  ok(sent.queued === 1 && (await slotsOf(N.id, addr('ns2'))) === 1, '…and Send now queues it');
 
   // Paused after it has sent: Paused, not "Not started".
   await logSend(N.id, addr('ns1'), 0);
@@ -818,6 +864,7 @@ async function notStarted() {
   const paused = must(await api('GET', `/campaigns/options?search=${encodeURIComponent(`NotStarted ${run}`)}`), 200, 'the picker again');
   ok(pick(paused)?.paused === true && pick(paused)?.notStarted === false, 'paused after an email went out, it is Paused, not "Not started"');
   ok((await slotsOf(N.id, addr('ns2'))) === 0, '…and its queue is cleared');
+  ok((await batchesOf(N.id)).campaignState === 'paused', '…and its batches say Paused');
 }
 
 async function duplicate() {
@@ -1071,11 +1118,12 @@ async function rebuildTriggers() {
   await waitIdle();
   const marker = await dbNow();
   const imp = await api('POST', `/campaigns/${RC.id}/leads/import`, { csv: `email\n${addr('rc6')}\n${addr('rc7')}\n` });
+  await releaseBatches(owner, RC.id); // they wait for their batch (0060): Send now places them
   const [reserve] = await q(`select payload from mailcrm_job where kind = 'recalculate_reserve' and created_at >= $1 and payload->>'campaignId' = $2`, [marker, RC.id]);
   const others = await rebuildsSince(marker);
   ok(
     imp.json.added === 2 && reserve?.payload?.campaignLeadIds?.length === 2 && !others.some((x) => x.startsWith('recalculate_global')),
-    `leads from a file are placed by themselves, without a full rebuild [${others.join(', ')}]`,
+    `leads from a file are placed by themselves when their batch is sent, without a full rebuild [${others.join(', ')}]`,
   );
 
   const other = savedStrategy === 'priority' ? 'round_robin' : 'priority';

@@ -5,7 +5,8 @@
   same day.
 - Phase 2 (campaigns and leads) and Phase 3 (the sending engine, with the queue audit and
   `validate-queue`) were built 2026-12-10, backend and panel pages: Campaigns (list, new, and each
-  campaign's Analytics, Sequences, Leads, Queue and Settings tabs), Schedule and Settings.
+  campaign's Analytics, Sequences, Leads, Queue and Settings tabs), Schedule and Settings. Batches
+  (each with its own date and time, or Manual) and their tab came on 2026-12-14 (§5A.7).
 - Phase 4 (replies) was built 2026-12-10: IMAP sync of the Zoho mailboxes, reply and bounce
   detection, the Inbox with live updates, the Leads page with recovery, and the lead page.
 - Phase 5 (insight) was built 2026-12-11: Analytics (the whole account and each campaign),
@@ -52,7 +53,8 @@ the admin sidebar directly under WACRM.
 | AI, verification, notification emails | **Off the panel (2026-12-11, later the same day), screens only as above.** Gone: Settings' whole **Features** tab (the AI reply classifier, the notification-email card, email verification), the Notifications page's **Preferences** tab, Health's AI and email-verification checks, and verification on the leads screens (Verify all, "Verify emails after adding", the Verified filter, each lead's result badge). The routes, scopes, n8n operations, jobs and data stay, and all three stay off unless switched on through the API; preprod has all three off and no lead checked. The panel never asks for an address check now, and a feature error's notification opens nothing. The API-key form's Settings area still names AI and email verification, as it names Webhooks and Known IPs: it says what a key can reach, and a key still reaches them (§5C.2, §5C.3, §5D.1, §5D.2, §8). |
 | "Email sent" notifications | **None (2026-12-11):** a sent email makes no notification, in the app or by email, because 50 sends made 50 of them. Webhooks still get `email.sent` (§5C.2). |
 | Leads | **CSV import and manual entry only.** |
-| Start | **A campaign sends only after Start (2026-12-11).** The panel creates a campaign paused, shown as "Not started": leads added then wait, with no queue slot and no email, until Start (`paused: false`) queues them. Once started, an added lead is queued at once. A duplicate is created not started too. The API's own default for a new campaign stays unpaused, as in Quickly, for API-key, MCP and n8n clients (§8). |
+| Start | **A campaign sends only after Start (2026-12-11).** The panel creates a campaign paused, shown as "Not started": leads added then wait, with no queue slot and no email, until Start (`paused: false`) queues them. Since 2026-12-14 Start queues each batch at its time (the row below), not every lead at once. A duplicate is created not started too. The API's own default for a new campaign stays unpaused, as in Quickly, for API-key, MCP and n8n clients (§8). |
+| Batches | **Every campaign sends in batches (2026-12-14), like WACRM Campaigns.** Leads are cut into batches of the campaign's batch size (**500** by default, 1–10,000, editable per campaign) in the order they were added. Each batch has a **date and time**, by default the campaign's window start, one batch per **sending day**; or none, **Manual**: it waits for **Send now**. A batch's time is when its leads may get their first email; they then go at the mailbox's pace. There is no switch: a campaign that had leads before became one batch that has already gone. WACRM's "By hand" was renamed **Manual** the same day (§5A.7). |
 | Tracking links | **The app address only (2026-12-11).** Every email's open pixel, tracked links and unsubscribe link use the API's own public address. Quickly's Beacon relay and DNS setup (a tracking hostname per mailbox) were removed: the emails come from tejotime.com and the API is already public on HTTPS under it (§5E.3). |
 | Mail scanners | **Not counted (2026-12-11).** Two mail services open and click with nobody behind them. Google's scanner loads the pixel as an email reaches Gmail, and Zoho follows the links in every reply that lands in the mailbox (the reply quotes our email). Quickly counted both, so each made an "Email opened" or "Link clicked" that nobody caused. They still get the pixel or the page; the open or click just isn't recorded (§5A.3). |
 | Inbox | **The name (2026-12-11).** The screen Quickly calls the Unibox is the **Inbox**: the tab, its address (`/mailcrm/inbox`; the old `/mailcrm/unibox` redirects, `?thread=` kept), every string, the API-key area's label and the n8n node's resource and operation names. The code, the API paths (`/admin/mailcrm/unibox/*`, `/mailcrm-api/unibox/*`), the API-key scope `unibox`, the n8n values and the live events (`unibox.*`) keep `unibox`, so keys, workflows and MCP clients made before still work. |
@@ -279,7 +281,7 @@ them. A port of Quickly's `queue_logic.py`:
 - **Rebuilds:**
   - Global and per-campaign rebuilds run as durable jobs.
   - Every write that changes the plan requests one, the same triggers as Quickly (§13.2).
-  - Adding leads places just those leads.
+  - Adding leads places just those leads, once their batch has gone (§5A.7).
   - Rebuilds are serialized by the advisory lock `mailcrm:queue_recalculate`.
   - `POST /schedule/recalculate-all?sync=true` runs one inline.
 - **Differences from Quickly:** slots key on the step's **position**, not an index into a filtered
@@ -448,6 +450,71 @@ A port of Quickly's `queue_audit.py` and `docs/QUEUE_FAILSAFE.md`.
   - each mailbox's capacity against its planned sends.
 
   It reads the queue in a few bulk queries (Quickly read it lead by lead).
+
+### 5A.7 Batches (`batches.service.ts`, `batch-schedule.ts`, 0060; owner 2026-12-14)
+
+A campaign's leads are cut into **batches**, and each batch has its own date and time, as in WACRM
+Campaigns (docs/wacrm.md §8a). The owner asked for it for a 32,824-lead list on one Zoho mailbox:
+Start used to plan every lead at once.
+- **What a batch is.** A slice of the campaign's leads, at most `batch_size` (default 500, 1–10,000,
+  set on New campaign and on the Settings tab). Leads join batches in the order they were added
+  (`mailcrm_campaign_lead.seq`, a CSV in its row order): new leads first fill the campaign's last
+  batch not yet sent, then make new ones. Every way in does this (adding, CSV import inline or as a
+  job, the API keys, MCP and n8n), because all of them go through `enrollBatch`.
+- **Its time** (`scheduled_at`, in the campaign's zone; UTC when it has none):
+  - Batch 1: today at the window start if today is a sending day and that time is still to come,
+    else the next sending day at the window start.
+  - A later batch: the next sending day after the batch before it, at that batch's time. After a
+    batch that has already gone, the next sending day after the day it went. After a Manual batch, Manual too.
+  - **Manual** (`scheduled_at` null): no time; the batch waits for **Send now**. The panel offers a
+    suggested time to start from.
+  - Times are edited one batch at a time (`PATCH …/batches/:batchId`), or with **Save and reschedule
+    the rest**: every later batch not yet sent, Manual ones too, goes on the next sending days after
+    it, one a day, at its time.
+- **What its time means.** At its time a batch is **released** (`released_at`, `released_by`): its
+  leads become schedulable and the planner gives them slots as usual, at the mailbox's pace (daily
+  limit, gaps, window). A 500-lead batch on a 50-a-day mailbox takes about 10 sending days.
+  Follow-ups keep their wait days. Until then its leads have no slot, so the sender needs no new
+  check: `RELEASED_SQL` (`campaign-lead-status.ts`) sits in `schedulableIn` (`queue/planner.ts`), the
+  one query every planner path reads, and beside `ELIGIBLE_SQL` in the audit's
+  `missing_next_step` and `idle_capacity_with_demand`, `scheduleStatus.nextSendAt` and `afterEnroll`,
+  so leads waiting for their batch are never reported missing.
+- **Batches don't wait for each other** (as WACRM since 2026-12-14). When the mailbox has no room for
+  every released lead, the planner places them in batch order (`b.batch_no nulls first, cl.seq`), so
+  an earlier batch goes first.
+- **Releasing:**
+  - **By its time:** a timer every 60 s (only while MailCRM runs) checks, with the partial index
+    `idx_mailcrm_campaign_batch_due`, for a due batch of a running campaign and enqueues the job
+    `release_due_batches` (dedupe key of the same name). The job claims the due batches with one
+    conditional `UPDATE … released_by = 'time'` under the campaign's batch lock, then asks the
+    planner to place their leads (`requestReserveLeads`). It reads `mailcrmNow()`, so the dev time
+    offset applies.
+  - **Send now** (`POST …/batches/:batchId/send`): releases a Manual batch, or a timed one early
+    (`released_by = 'manual'`), and returns `queued`, how many of its leads went to the planner. 409
+    `BATCH_RELEASED` for a batch already gone; 409 `CAMPAIGN_NOT_RUNNING` while the campaign is not
+    started ("Start it first") or paused ("Resume it first").
+  - **Not started or paused:** nothing is released. Start and Resume (`paused: false`) ask for a
+    release at once, so every batch whose time passed meanwhile goes then. A time set in the past
+    while the campaign runs goes at once too.
+- **Changing the batch size** cuts again only the leads of batches not yet sent, in their order. Those
+  batches keep their numbers and times in order; extra batches get times by the rule above; batches
+  left empty are deleted and the rest renumbered. Slots never point at a batch, so renumbering is
+  safe. **A time-zone change** keeps every timed batch not yet sent at the same local date and time
+  in the new zone. **Removing leads** deletes batches left empty and renumbers.
+- **Status** (worked out when read, `mailcrmBatchStatus`): Scheduled (a time, not gone), Manual (no
+  time, not gone), Sending (gone, some leads still to get their first email), Done, and Paused (the
+  campaign is paused).
+- **Locks:** `hashtext('mailcrm_batches:' || campaign_id)` per campaign, so two imports can't
+  overfill a batch. Where the queue lock is held too, it is taken first.
+- **The one behaviour change:** a lead added to a **running** campaign joins its open batch or a new
+  one with a time ahead; it is no longer queued at once. Send now does that. `AddResult.queuedForScheduling`
+  is therefore always 0; the API keeps the field for API-key, MCP and n8n clients.
+- **Existing campaigns** (0060's backfill): each campaign that had leads got Batch 1, already gone
+  (`released_by = 'existing'`), holding all of them, so it sends exactly as before. Leads added later
+  make Batch 2 on.
+- **Backups:** `mailcrm_campaign_batch` is a table like the others, ordered by its foreign keys, and
+  `seq` is a sequence-backed column (`nextval`, not an identity) so a restore resets it with `setval`
+  like every other serial column (§5E.5).
 
 ## 5B. Replies and the Inbox (Phase 4)
 
@@ -1103,7 +1170,7 @@ it.
 
 ## 6. Data and secrets
 
-### 6.1 Tables (0053, 0055, 0056, 0057)
+### 6.1 Tables (0053, 0055, 0056, 0057, 0060)
 
 | Area | Tables |
 |---|---|
@@ -1116,10 +1183,12 @@ it.
 | Integrations | `mailcrm_webhook`, `mailcrm_notification`, `mailcrm_notification_config`, `mailcrm_api_key` |
 | CSV import (0055) | `mailcrm_import_file`: a background import's file, kept in the database while its job runs (the API hosts wipe their disk on deploy), deleted when it finishes, swept after 48 hours |
 | Inbox indexes (0056) | GIN indexes on `mailcrm_message.to_addresses` and `cc_addresses`, for a lead page's mail |
+| Batches (0060, 2026-12-14) | `mailcrm_campaign_batch` (`batch_no`, unique per campaign; `scheduled_at`, null = Manual; `released_at`, `released_by` time \| manual \| existing); `mailcrm_campaign.batch_size` (default 500, 1–10,000); `mailcrm_campaign_lead.batch_id` (on delete set null) and `seq` (the order leads were added, from the sequence `mailcrm_campaign_lead_seq_seq`). Backfill: each campaign with leads gets a Batch 1 already gone (§5A.7) |
 | Beacon (0057) | `mailcrm_mailbox.beacon_inbox_id` (unique, from the sequence `mailcrm_beacon_inbox_seq`): the number a Beacon relay knows the mailbox by, since relays number their mailboxes; and an index on when a pending tracking domain expires. The other Beacon columns, the pending-domain table and `mailcrm_api_key` were already in 0053. **Unused since 2026-12-11**, with the other Beacon and tracking-domain columns (§5E.3) |
 
 0053 created every phase's tables at once. The later migrations only add what building a phase
-showed was missing: the staged import files, two indexes, and the Beacon mailbox number. Every
+showed was missing: the staged import files, two indexes, the Beacon mailbox number and (0060) the
+batches. Every
 write sets `updated_at` itself; there are no triggers. 0053 was edited in place for the Zoho
 change (provider, OAuth and stored-credential tables and columns removed), which was safe because
 it had not been applied to any shared database.
@@ -1182,14 +1251,17 @@ Test, Diagnose and test send give 409 `MAILBOX_NOT_IN_ENV` for a detached mailbo
 | `GET /campaigns` · `POST /campaigns` | List (optional `page`, `pageSize`, `search`, `sort` priority \| name \| created); create |
 | `GET /campaigns/options` · `GET /campaigns/has-leads` | Names for pickers; whether any campaign has leads (the strategy-change warning) |
 | `POST /campaigns/reorder` | Priority order (`{ campaignIds }`) |
-| `GET` / `PATCH` / `DELETE /campaigns/:id` · `POST /campaigns/:id/duplicate` | Read with stats; edit (`paused: false` is the panel's Start); delete; copy as "<name> (Copy)", not started (paused) |
+| `GET` / `PATCH` / `DELETE /campaigns/:id` · `POST /campaigns/:id/duplicate` | Read with stats; edit (`paused: false` is the panel's Start; `batchSize` cuts the batches not yet sent again, a time-zone change keeps their local times); delete; copy as "<name> (Copy)", not started (paused), with the same batch size |
 | `GET` / `POST /campaigns/:id/steps` · `PATCH` / `DELETE …/steps/:stepId` | Steps (standard or personalized, wait days, HTML, preview text, fallback copy) |
 | `POST …/steps/:stepId/use-fallback` | Use the fallback copy for every lead still unwritten |
 | `GET` / `POST …/steps/:stepId/variants` · `PATCH` / `DELETE …/variants/:variantId` | A/B variants (400 on a personalized step) |
 | `POST /campaigns/:id/reconcile-personalized` · `PATCH /campaigns/:id/leads/:leadId/custom-email/:stepId` | Personalized steps: recompute who needs writing; write one lead's copy |
 | `POST /campaigns/:id/preview` · `POST /campaigns/:id/send-test` | Preview as a lead (with unsaved overrides); a "[TEST]" send from the first mailbox, no log |
-| `GET /campaigns/:id/leads` · `GET …/leads/page` · `GET …/leads/counts` | The campaign's leads (filters: q, status, interest, opened, clicked, replied, verification) |
-| `POST /campaigns/:id/leads` | Add leads (`skipDuplicates`, `verifyEmails`, `confirmOnly` for the review) |
+| `GET /campaigns/:id/leads` · `GET …/leads/page` · `GET …/leads/counts` | The campaign's leads (filters: q, status, interest, opened, clicked, replied, verification, `batchId`); each row has `batchNo` |
+| `POST /campaigns/:id/leads` | Add leads (`skipDuplicates`, `verifyEmails`, `confirmOnly` for the review). They join batches (§5A.7); `queuedForScheduling` is always 0 |
+| `GET /campaigns/:id/batches` | The Batches tab: `batchSize`, `timezone`, `campaignState` (not_started \| paused \| running), `next`, `waitingLeads`, and each batch's number, leads, first emails sent, leads waiting, time (`scheduledAt`, local `date` and `time`), `releasedAt`, `releasedBy`, status and, for a Manual batch, a `suggested` time |
+| `PATCH /campaigns/:id/batches/:batchId` | `{ date, time, rest? }` (both null = Manual; `rest`: reschedule the later batches not yet sent). 400 for half a time or an impossible date; 404 for another campaign's batch; 409 `BATCH_RELEASED` |
+| `POST /campaigns/:id/batches/:batchId/send` | Send now → the batch list and `queued`. 409 `BATCH_RELEASED`, 409 `CAMPAIGN_NOT_RUNNING` |
 | `POST …/leads/import` · `POST …/leads/import/async` · `GET …/leads/import/:jobId` | CSV import (raw `text/csv` body, 25 MB), inline or as a resumable job |
 | `GET …/leads/export` · `GET …/leads/verification-status` · `POST …/leads/detect-providers` | CSV export; verification counts; MX provider detection |
 | `PATCH` / `DELETE /campaigns/:id/leads/:leadId` · `POST …/leads/bulk-remove` | Status, interest, pause; remove from the campaign (the lead is kept) |
@@ -1362,7 +1434,8 @@ API keys add their own limits (§5E.1).
     Pause/Resume, Duplicate and Delete, each confirmed.
 - **New campaign** (`/mailcrm/campaigns/new`):
   - Fields: name, the mailboxes to send from (with their daily cap), sending days, window and time
-    zone (searchable, the browser's zone by default), and the options.
+    zone (searchable, the browser's zone by default), leads per batch (500 by default, also on the
+    Settings tab), and the options.
   - **One sending address (owner, 2026-12-11):** with a single mailbox, "Send from" is that address
     as plain text with its daily cap, not a checkbox, here and on the campaign's Settings tab. Every
     campaign is pinned to it: a new one is created with it, and an older one without it gets it at
@@ -1382,8 +1455,10 @@ API keys add their own limits (§5E.1).
     - the Queue tab says the campaign hasn't started;
     - the Settings tab has no "Pause this campaign" box, whose untick would start it unconfirmed.
   - **Start** asks first, then sends `paused: false`, the same change as Resume. The rebuild it asks
-    for (`campaign_resumed`) queues every waiting lead. From then on the header has Pause/Resume.
-  - Once started, an added lead is queued straight away, as before.
+    for (`campaign_resumed`) and the batch release it asks for queue every lead whose batch's time
+    has come. From then on the header has Pause/Resume.
+  - Once started, an added lead waits for its batch (§5A.7); before 2026-12-14 it was queued
+    straight away.
   - The API is unchanged: `POST /campaigns` without `paused` still creates a running campaign
     (Quickly's default), so an integration that creates and fills a campaign keeps working.
 - **Campaign page** (`/mailcrm/campaigns/[id]`), with the tab kept in `?tab=`:
@@ -1418,15 +1493,36 @@ API keys add their own limits (§5E.1).
     - Per lead: the provider pill, every custom field (click to edit; Enter or leaving saves,
       Escape cancels), the sending switch, the interest select and remove. Clicking an email
       opens that lead's queue.
+    - The table scrolls inside a box held to the window's height (`.mc-table-scroll`, 2026-12-14),
+      with the heading row pinned and the sideways scrollbar always drawn. With a page of 100 rows
+      it used to sit under the last row, and macOS hid it, so columns past the page's width (a
+      campaign's City and Company, then Added, Sending, Interest) looked cut off. The Leads page's
+      table does the same.
+    - A **Batch** column and a Batch filter (shown once there are two batches, or when opened from
+      the Batches tab with `?tab=leads&batch=<id>`). The add toast says the leads are queued when
+      their batch goes.
     - Export of the filtered list.
     - Verification (§5D.2): not shown since 2026-12-11 (owner), and adding or importing never asks
       for a check. Before, while it was on, the tab had "Verify all emails" (asking before checking
       every lead again when none was new), a notice and a toast per result while they came in (read
       every 5 s), the Verified filter pills with their counts, a badge on each lead, and "Verify
       emails after adding" on the add card and in the review.
+  - **Batches** (2026-12-14, `CampaignBatches.tsx`, between Leads and Queue):
+    - The batch size and zone (Change size opens Settings), and "Next: Batch N, <date, time>" or
+      "Next: Batch N, Manual (Send now)".
+    - A note while the campaign is not started or paused.
+    - One row per batch: number, leads, when it goes (or how it went: by its time, with Send now, or
+      already in the campaign before batches), status, first emails sent of its leads, and the
+      actions: **Send now** (asks first; disabled until the campaign runs), the pencil (batches not
+      yet sent) and View leads.
+    - The pencil's dialog: date and time in the campaign's zone, "Manual: this batch waits for Send
+      now", Save, and Save and reschedule the rest (when later batches are still to go).
+    - It reloads every 30 s while visible, so a batch going at its time shows without a click.
+    - With no leads: "Leads you add are cut into batches of N".
   - **Queue:**
     - Recalculate, and a filter for one lead.
-    - Warnings when the campaign is paused or leads are missing a step.
+    - Warnings when the campaign is paused or leads are missing a step, and a line with how many
+      leads wait in batches not yet sent, linking to Batches.
     - The range, with the load per day and per mailbox.
     - Upcoming sends grouped by day (Today and Tomorrow tagged), in the campaign's zone, 100 a page.
     - The sent list.
@@ -1636,6 +1732,13 @@ The admin panel needs nothing new (`BACKEND_API_BASE_URL` as before).
     - SMTP error mapping, MIME, job backoff and time zones;
     - against a fake SMTP server: Diagnose passing every stage, auth and MAIL FROM failures, a real
       send, and its bounce and auth failures.
+  - `tests/unit/mailcrm-batches.test.ts` (2026-12-14, 14 tests, §5A.7): the pure rules (Batch 1 today
+    or the next sending day, Mon–Sat skipping Sunday, the next batch after a timed, Manual or gone
+    one, New York across 2027-03-14, reschedule the rest, `planBatches` filling the open batch then
+    500s and 32,824 leads making 66 batches, the statuses, `parseSlot`) and the routes with the
+    database stubbed (strict bodies, half a time 400, another campaign's batch 404, `BATCH_RELEASED`,
+    `CAMPAIGN_NOT_RUNNING` with its not started and paused messages, Send now's `manual` release and
+    reserve job, reschedule the rest on Friday, Monday, Tuesday in IST, Manual saved as null).
   - `tests/unit/mailcrm-content.test.ts` (Phase 2): rendering and `{{random}}`, format choice,
     preheader and HTML clean-up, the quote, tracking rewrites, CSV reading, MX providers, and who
     can be sent to. The parity gate added the address limits (255 characters, no NUL byte), the
@@ -1794,7 +1897,7 @@ The admin panel needs nothing new (`BACKEND_API_BASE_URL` as before).
   - warm-up and pause;
   - a detached mailbox (409 on test, then delete), and delete refused while a mailbox is in env.
 
-  Last run on 2026-12-11, after the Beacon and DNS removal: 39/39.
+  Last run on 2026-12-11, after the Beacon and DNS removal: 39/39. With batches (2026-12-14): 39/39.
 - **Sending smoke test** (`scripts/smoke-mailcrm-send.mjs`, Phase 3): same setup, plus
   `MAILCRM_MODE=development` and `MAILCRM_PUBLIC_BASE_URL=http://localhost:8081`. It takes about
   12 minutes, because the sender works in real time. What it proves:
@@ -1819,6 +1922,10 @@ The admin panel needs nothing new (`BACKEND_API_BASE_URL` as before).
   Last run on 2026-12-11 (throwaway database, its own API on another port), after the Beacon and DNS
   removal: 95/95. Run it alone: a panel sign-in during the run (its known-IP heartbeat adds `::1`)
   makes the smoke's own opens and clicks count as the owner's, and five checks fail (seen that day).
+  Nor beside or straight after the campaigns smoke: its test send from `wrongpw@fake.test` puts that
+  mailbox into the 15-minute login cooldown (any refused login does, `transport.ts`), so the refused
+  login is never tried and SENDING times out (19 passed, 2 failed, seen 2026-12-14). With batches, on
+  a freshly started API (2026-12-14): 96/96.
 - **AI settings smoke** (`scripts/smoke-mailcrm-ai.mjs`, 2026-12-11): same setup as the smoke test
   above, with `AUTOFILL_API_KEY=` on the command line so nothing reaches Groq (the script refuses
   an API that reports a key). It proves:
@@ -2056,7 +2163,7 @@ The admin panel needs nothing new (`BACKEND_API_BASE_URL` as before).
     - an open from Zoho's network still counts.
 
   The scanners and the stand-in people come in through `X-Forwarded-For` (the API trusts one proxy).
-  Last run on 2026-12-11: 29/29. Before the fix,
+  Last run on 2026-12-11: 29/29 (with batches, 2026-12-14: 29/29). Before the fix,
   on the old code, the scanner part failed 5 of its 9 checks (24 passed, 5 failed): the scanner's
   load was an open, the three scanner requests were clicks, and they queued 4 notification jobs.
 - **Operations smoke** (`scripts/smoke-mailcrm-ops.mjs`, Phase 7). A stand-in S3 bucket and a
@@ -2081,7 +2188,9 @@ The admin panel needs nothing new (`BACKEND_API_BASE_URL` as before).
   Last run on 2026-12-11 (after the queue-lock change): 69/69. After the restore message, on a
   throwaway Docker Postgres and an API on port 8081 (the same day): 72/72. The same script against
   the code just before (commit `f6e1b73`, same database and settings): 68 passed, 4 failed, the four
-  restore checks.
+  restore checks. Since 2026-12-14 its campaign has a batch size of 1, and the restore checks that its
+  two batches come back as they were (numbers, times, each lead in its batch in its old order) and that
+  the lead-order sequence goes on after the restored rows: 75/75.
 - **Campaigns smoke** (`scripts/smoke-mailcrm-campaigns.mjs`, the parity gate). Every §13.2
   campaign and lead rule, over real HTTP. A stand-in Mailtester Ninja and the stand-in SMTP server
   answer, and every campaign sends only on the day after tomorrow, so nothing is due during the
@@ -2113,7 +2222,9 @@ The admin panel needs nothing new (`BACKEND_API_BASE_URL` as before).
   - not started, then Start (2026-12-11): a lead added before Start gets no slot, the picker says
     "not started", Start asks for the `campaign_resumed` rebuild and queues the waiting lead, a lead
     added after Start is queued at once, and a campaign paused after it has sent is Paused, not
-    "Not started". 195/195 on 2026-12-11;
+    "Not started". 195/195 on 2026-12-11. Since 2026-12-14 (batches): Send now before Start is 409,
+    a batch whose time passed before Start goes at Start, and a lead added after Start waits in its
+    batch until Send now;
   - preview and test send;
   - every edit that asks for a queue rebuild, and the ones that don't;
   - nine deletes at once beside the rebuilds they ask for, all succeeding with no rebuild failing.
@@ -2131,7 +2242,31 @@ The admin panel needs nothing new (`BACKEND_API_BASE_URL` as before).
   - a CSV row the parser couldn't read was always reported as row 2.
 
   Last run on 2026-12-11, after the verification change: 201/201 (throwaway database, its own API).
-  With the `VERIFICATION_OFF` check, the same day: 202/202.
+  With the `VERIFICATION_OFF` check, the same day: 202/202. With batches (2026-12-14): 208/208.
+- **Batches smoke** (`scripts/smoke-mailcrm-batches.mjs`, 2026-12-14, §5A.7): the campaigns smoke's
+  setup (its API's stand-in SMTP and Mailtester environment). It takes about three minutes, because
+  the release sweep runs on the real clock. It proves:
+  - the batch size's limits and its default of 500;
+  - 5 leads at size 2 make Batches 1–3 (2, 2, 1) at the window start on sending days, with each lead's
+    `batchNo` and the batch filter;
+  - nothing is planned before Start, and Start releases no batch before its time;
+  - a Manual batch has a suggested time; two batches timed a minute ahead are released by the sweep,
+    the Manual one between them is not;
+  - Send now on the Manual batch queues its leads; again, or a time change on a batch gone, is 409;
+    another campaign's batch is 404; half a time is 400;
+  - later leads fill the open batch, then make new ones; reschedule the rest; a new size (3) cuts
+    only the batches not yet sent again; a time-zone change keeps local times;
+  - a paused campaign's due batch waits through a sweep and goes on Resume;
+  - a released lead's first email really goes through the stand-in SMTP and is logged.
+
+  Last run on 2026-12-14 (throwaway Docker Postgres, its own API on port 8081): 36/36. 0060 itself was
+  also tried on a database holding campaigns and leads from before it: each campaign with leads got a
+  released Batch 1 holding them, one without leads got none, `seq` followed `enrolled_at`, and running
+  the file again changed nothing.
+
+  The other smokes now release batches where they used to rely on an added lead being queued at
+  once (`releaseBatches` in `smoke-mailcrm-lib.mjs`: Send now on every batch of a running
+  campaign). The campaigns smoke's "not started" section was rewritten for batches.
 - **Browser check, Phase 7** (2026-12-11, the same setup, plus a stand-in Beacon relay; its
   mailbox-tracking part checked screens removed later that day, §5E.3):
   - **the tour:** opening on the first visit, keys, focus kept in the card, not again after a
@@ -2275,6 +2410,7 @@ The admin panel needs nothing new (`BACKEND_API_BASE_URL` as before).
 | 4. Inbound | IMAP sync of the Zoho mailboxes; reply and bounce detection; Inbox with live updates; lead timeline; Leads page and recovery | **Built 2026-12-10**, backend and panel (smoke- and browser-checked on a throwaway database; IMAP not yet tried against Zoho) |
 | 5. Insight | Analytics (the account and each campaign), the 9 health checks (Quickly's 11 without the Google and Microsoft OAuth ones; 5 on the panel since 2026-12-11, §5C.3), notifications and their preferences (and emails from a chosen mailbox; the preferences' screen removed 2026-12-11), sidebar badges, the retention sweep | **Built 2026-12-11**, backend and panel (smoke- and browser-checked on a throwaway database) |
 | 6. Extras | AI classification (provider registry), email verification (built-in and custom; custom removed 2026-12-11, §5D.2), webhooks, known IPs (their screens removed 2026-12-11, and the AI and verification screens later that day, §1); Settings in Quickly's five tabs (four since 2026-12-11) | **Built 2026-12-11**, backend and panel (smoke-, engine- and browser-checked on a throwaway database; no real AI provider or Mailtester call yet) |
+| Batches (beyond Quickly) | Campaign batches, each with its own date and time or Manual, Send now, the Batches tab, batch size, WACRM's "By hand" renamed Manual (§5A.7) | **Built 2026-12-14**, backend and panel (unit- and smoke-checked on a throwaway database; the panel type-checked, linted and built, not yet tried in a browser) |
 | 7. Operations | Tracking domains and Beacon (removed 2026-12-11, §5E.3), backups, API keys, MCP, n8n, test mode and time offset (the Backups, MCP and Dev screens removed 2026-12-11), onboarding, deliverability tips, Help menu | **Built 2026-12-11**, backend, panel and n8n node (smoke-, browser- and n8n-checked on a throwaway database, with stand-ins for the Beacon relay and the S3 bucket) |
 
 ## 13. Parity checklist
@@ -2473,6 +2609,7 @@ mailboxes added or credentials edited in the panel.
 - [x] Backoff `30·2^min(n−1, 8)` s; `last_error` "Class: msg" (4000 chars)
 - [x] Rebuilds serialized by the `mailcrm:queue_recalculate` advisory lock (Phase 3)
 - [x] Attempt limits: webhook 5, notification 3, audit 2, retention 1
+- [x] Campaign batches (beyond Quickly, 2026-12-14), each released at its time by the `release_due_batches` job or by Send now; unreleased leads never reach `schedulableIn` (§5A.7)
 
 **Transports** (Phase 1)
 - [–] Gmail API and Microsoft Graph sending

@@ -24,6 +24,7 @@ export const filterFields = {
   clicked: yesNo,
   replied: yesNo,
   verification: z.enum(['all', 'unverified', ...VERIFICATION_STATUSES]).optional(),
+  batchId: z.string().uuid().optional(),
 };
 
 export const filtersQuery = z.object(filterFields);

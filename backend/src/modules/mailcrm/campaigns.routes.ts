@@ -4,6 +4,7 @@ import { validate } from '../../middleware/validate';
 import { limiters } from '../../middleware/rate-limit';
 import { AppError } from '../../domain/errors';
 import { mailcrmRouter } from './mailcrm.routes';
+import * as batches from './batches.service';
 import * as campaigns from './campaigns.service';
 import * as steps from './steps.service';
 import * as leads from './campaign-leads.service';
@@ -13,6 +14,8 @@ import { CSV_TOO_LARGE, CsvImportError, IMPORT_MAX_BYTES, checkCsvHeader } from 
 import { rawBody } from './raw-body';
 import { campaignVerificationRunning } from './verification';
 import {
+  batchParam,
+  batchTimeSchema,
   campaignParam,
   createCampaignSchema,
   createStepSchema,
@@ -411,5 +414,34 @@ mailcrmRouter.delete(
   validate({ params: leadParam }),
   asyncHandler(async (req: Request, res: Response) => {
     res.json(await leads.removeLead(req.params.id, req.params.leadId));
+  }),
+);
+
+// ---- Batches (0060, owner 2026-12-14; docs/mailcrm.md §5A.7) ----
+
+mailcrmRouter.get(
+  '/campaigns/:id/batches',
+  limiters.mailcrmRead,
+  validate({ params: campaignParam }),
+  asyncHandler(async (req: Request, res: Response) => {
+    res.json(await batches.listBatches(req.params.id));
+  }),
+);
+
+mailcrmRouter.patch(
+  '/campaigns/:id/batches/:batchId',
+  limiters.mailcrmWrite,
+  validate({ params: batchParam, body: batchTimeSchema }),
+  asyncHandler(async (req: Request, res: Response) => {
+    res.json(await batches.editBatchTime(req.params.id, req.params.batchId, req.body));
+  }),
+);
+
+mailcrmRouter.post(
+  '/campaigns/:id/batches/:batchId/send',
+  limiters.mailcrmWrite,
+  validate({ params: batchParam }),
+  asyncHandler(async (req: Request, res: Response) => {
+    res.json(await batches.sendBatchNow(req.params.id, req.params.batchId));
   }),
 );

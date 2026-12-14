@@ -2,7 +2,7 @@ import { t, format, plural } from "@/i18n";
 import type { Campaign, CampaignInput } from "./types";
 
 /** A campaign's tabs, in order (the page reads ?tab=). */
-export const CAMPAIGN_TABS = ["analytics", "sequences", "leads", "queue", "settings"] as const;
+export const CAMPAIGN_TABS = ["analytics", "sequences", "leads", "batches", "queue", "settings"] as const;
 export type CampaignTab = (typeof CAMPAIGN_TABS)[number];
 
 /** 0 = Monday … 6 = Sunday, the backend's numbering. */
@@ -44,8 +44,13 @@ export function newCampaignDraft(): CampaignInput {
     sendFirstAsText: false,
     sendAllAsText: false,
     customSequenceMode: "wait_for_all",
+    batchSize: DEFAULT_BATCH_SIZE,
   };
 }
+
+/** The backend's default and limit (backend batch-schedule.ts). */
+export const DEFAULT_BATCH_SIZE = 500;
+export const MAX_BATCH_SIZE = 10_000;
 
 export function campaignToInput(c: Campaign): CampaignInput {
   return {
@@ -65,6 +70,7 @@ export function campaignToInput(c: Campaign): CampaignInput {
     sendFirstAsText: c.sendFirstAsText,
     sendAllAsText: c.sendAllAsText,
     customSequenceMode: c.customSequenceMode,
+    batchSize: c.batchSize,
   };
 }
 

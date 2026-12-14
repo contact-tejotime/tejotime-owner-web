@@ -2334,14 +2334,14 @@
         "orderSaved": "Priority order saved. The queue is being rebuilt.",
         "paused": "\"{name}\" paused",
         "resumed": "\"{name}\" resumed",
-        "started": "\"{name}\" started: its leads are being queued.",
+        "started": "\"{name}\" started: each batch goes at its time.",
         "duplicated": "Duplicated as \"{name}\"",
         "deleted": "\"{name}\" deleted"
       },
       "confirm": {
         "start": {
           "title": "Start \"{name}\"?",
-          "body": "Its leads are queued and emails go out from its mailbox within its sending days and hours. Leads you add after this are queued straight away.",
+          "body": "Each batch then goes at its time on the Batches tab, or with Send now; a batch whose time has passed goes straight away. Its leads get their emails from the campaign's mailbox within its sending days and hours.",
           "confirm": "Start campaign"
         },
         "pause": {
@@ -2409,6 +2409,8 @@
         "textIgnoresHtml": "Steps written as HTML are sent as plain text where these options apply.",
         "trackingMakesHtml": "Tracking is on, so plain-text steps are sent as HTML to carry the pixel and tracked links."
       },
+      "batchSize": "Leads per batch",
+      "batchSizeHint": "Leads you add are cut into batches of this many, one batch per sending day at the window start. Change a batch's time on the Batches tab. A new size cuts again only the batches not yet sent.",
       "priority": "Priority",
       "priorityHint": "0 is first. Dragging the rows on the Campaigns page sets this for you.",
       "create": "Create campaign",
@@ -2417,14 +2419,15 @@
         "name": "Give the campaign a name.",
         "days": "Pick at least one sending day.",
         "window": "The window must end after it starts.",
-        "timezone": "Pick a time zone from the list."
+        "timezone": "Pick a time zone from the list.",
+        "batchSize": "Enter a whole number from 1 to 10,000."
       }
     },
     "campaignDetail": {
       "summary": "{days}, {start}–{end} ({zone})",
       "noMailbox": "no mailbox chosen",
       "pausedBanner": "This campaign is paused: nothing is queued or sent until you resume it.",
-      "notStartedBanner": "Not started: leads you add wait here, and nothing is queued or sent until you press Start.",
+      "notStartedBanner": "Not started: leads you add wait in their batches, and nothing is queued or sent until you press Start. Then each batch goes at its time, or with Send now.",
       "notStartedNoStep": "Not started: write the first email on Sequences and add leads, then press Start. Nothing is queued or sent before that.",
       "startNeedsStep": "Write the first email on Sequences before starting.",
       "tabsLabel": "Campaign sections",
@@ -2432,12 +2435,74 @@
         "analytics": "Analytics",
         "sequences": "Sequences",
         "leads": "Leads",
+        "batches": "Batches",
         "queue": "Queue",
         "settings": "Settings"
       },
       "danger": {
         "title": "Delete this campaign",
         "body": "Removes the campaign, its steps, queue and history. Leads in no other campaign are deleted too."
+      }
+    },
+    "batches": {
+      "size": "Batches of {n} leads · times in {zone}.",
+      "changeSize": "Change size",
+      "next": "Next: Batch {n}, {when}",
+      "nextManual": "Next: Batch {n}, Manual (Send now)",
+      "when": "{date}, {time}",
+      "notStarted": "Not started: no batch goes before you press Start. A batch whose time has passed by then goes straight away.",
+      "paused": "Paused: no batch goes until you resume. A batch whose time passed meanwhile goes on Resume.",
+      "empty": "No leads yet. Leads you add are cut into batches of {n}, one batch per sending day at the window start.",
+      "howItWorks": "A batch's time is when its leads may get their first email. They then go at the mailbox's pace, within the sending days and hours, so a large batch can take several days. Batches don't wait for each other; when there isn't room for all, earlier batches go first.",
+      "batchN": "Batch {n}",
+      "manual": "Manual",
+      "firstOf": "{n} / {of}",
+      "cols": {
+        "batch": "Batch",
+        "leads": "Leads",
+        "goes": "Goes",
+        "status": "Status",
+        "firstSent": "First emails",
+        "actions": "Actions"
+      },
+      "status": {
+        "scheduled": "Scheduled",
+        "manual": "Manual",
+        "sending": "Sending",
+        "done": "Done",
+        "paused": "Paused"
+      },
+      "went": {
+        "time": "Went {when}",
+        "manual": "Went {when} (Send now)",
+        "existing": "Already in the campaign before batches"
+      },
+      "sendNow": "Send now",
+      "sendNeedsStart": "Start the campaign first",
+      "sendNeedsResume": "Resume the campaign first",
+      "changeTime": "Change time",
+      "changeTimeFor": "Change the time of Batch {n}",
+      "viewLeads": "View leads",
+      "sentOne": "Batch {n} sent: 1 lead queued.",
+      "sent": "Batch {n} sent: {count} leads queued.",
+      "confirmSend": {
+        "title": "Send Batch {n} now?",
+        "bodyOne": "Its lead is queued now and gets its first email at the mailbox's pace, within the campaign's sending days and hours.",
+        "body": "Its {n} leads are queued now and get their first emails at the mailbox's pace, within the campaign's sending days and hours."
+      },
+      "editTime": {
+        "title": "Batch {n}: when it goes",
+        "date": "Date",
+        "time": "Time",
+        "zone": "In {zone}, the campaign's time zone.",
+        "manual": "Manual: this batch waits for Send now",
+        "save": "Save",
+        "saveRest": "Save and reschedule the rest",
+        "restHintOne": "\"Save and reschedule the rest\" also moves the later batch not yet sent to the next sending day after this one, at this time.",
+        "restHint": "\"Save and reschedule the rest\" also moves the {count} later batches not yet sent to the sending days after this one, one a day, at this time.",
+        "invalid": "Give a date and a time, or tick Manual.",
+        "saved": "Batch {n}'s time saved.",
+        "savedRest": "Batch {n} and the batches after it rescheduled."
       }
     },
     "editor": {
@@ -2631,7 +2696,8 @@
       "addedOne": "1 lead added",
       "added": "{count} leads added",
       "alreadyIn": "{n} already in the campaign",
-      "waitForStart": "They're queued when you start the campaign.",
+      "waitForStart": "They're queued once you start the campaign and their batch goes (see Batches).",
+      "waitForBatch": "They're queued when their batch goes (see Batches).",
       "addErrors": "{n} failed",
       "import": {
         "button": "Import CSV",
@@ -2651,6 +2717,8 @@
         "opened": "Opened",
         "clicked": "Clicked",
         "replied": "Replied",
+        "batch": "Batch",
+        "batchOption": "Batch {n} ({count})",
         "yes": "Yes",
         "no": "No",
         "clear": "Clear filters"
@@ -2672,6 +2740,7 @@
         "mailbox": "Mailbox",
         "provider": "Provider",
         "enrolled": "Added",
+        "batch": "Batch",
         "sending": "Sending",
         "interest": "Interest",
         "actions": "Actions"
@@ -2748,7 +2817,10 @@
       "clearLead": "Show every lead",
       "zoneNote": "Times in {zone}",
       "paused": "The campaign is paused, so nothing is queued.",
-      "notStarted": "The campaign hasn't started, so nothing is queued. Press Start to queue its leads.",
+      "notStarted": "The campaign hasn't started, so nothing is queued. Press Start: each batch is then queued at its time.",
+      "waitingBatchesOne": "1 lead waits in a batch not yet sent: it is queued when its batch goes.",
+      "waitingBatches": "{count} leads wait in batches not yet sent: they are queued when their batch goes.",
+      "showBatches": "See Batches",
       "incompleteOne": "1 lead has a step that couldn't be placed in the next year of sending days, so its later steps are skipped. Check the mailboxes' daily limits.",
       "incomplete": "{count} leads have a step that couldn't be placed in the next year of sending days, so their later steps are skipped. Check the mailboxes' daily limits.",
       "totalOne": "1 email queued",

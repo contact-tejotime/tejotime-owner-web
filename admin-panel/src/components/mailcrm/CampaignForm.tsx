@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import { t, format } from "@/i18n";
 import Button from "@/components/ui/Button";
 import { mcFetch, errorMessage, McError } from "./mc-api";
-import { DAY_KEYS, dayLabel, searchTimeZones, utcOffset, allTimeZones } from "./campaign-utils";
+import { DAY_KEYS, dayLabel, searchTimeZones, utcOffset, allTimeZones, MAX_BATCH_SIZE } from "./campaign-utils";
 import type { Campaign, CampaignInput, Mailbox } from "./types";
 
 type Toggle = "stopOnReply" | "paused" | "trackOpens" | "trackClicks" | "addUnsubscribeHeader" | "addOneClickUnsubscribe" | "sendFirstAsText" | "sendAllAsText";
@@ -84,6 +84,7 @@ export default function CampaignForm({
     if (draft.sendingDays.length === 0) e.sendingDays = f.errors.days;
     if (draft.sendingHoursStart >= draft.sendingHoursEnd && draft.sendingHoursEnd !== "24:00") e.sendingHoursEnd = f.errors.window;
     if (tzQuery.trim() && !knownZone(tzQuery.trim())) e.timezone = f.errors.timezone;
+    if (!Number.isInteger(draft.batchSize) || draft.batchSize < 1 || draft.batchSize > MAX_BATCH_SIZE) e.batchSize = f.errors.batchSize;
     return e;
   }
 
@@ -245,6 +246,20 @@ export default function CampaignForm({
             </div>
             {err("timezone")}
           </div>
+        </div>
+        <div className="field mc-narrow mc-gap-top">
+          <label htmlFor="mc-c-batch">{f.batchSize}</label>
+          <input
+            id="mc-c-batch"
+            type="number"
+            min={1}
+            max={MAX_BATCH_SIZE}
+            step={1}
+            value={Number.isNaN(draft.batchSize) ? "" : draft.batchSize}
+            onChange={(e) => set({ batchSize: e.target.value === "" ? NaN : Number(e.target.value) })}
+          />
+          <div className="hint">{f.batchSizeHint}</div>
+          {err("batchSize")}
         </div>
       </fieldset>
 

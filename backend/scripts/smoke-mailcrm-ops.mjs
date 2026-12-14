@@ -38,7 +38,9 @@
 //   - downloads: plain, a one-off password, the saved password, refused without a password;
 //   - restore: the summary without a password (masked mailboxes), a wrong password refused, a
 //     confirmation that works once, MailCRM's data back as it was, the backup settings kept, the
-//     env mailbox still there, a queue rebuild requested; a plain file and a stored copy restore too.
+//     env mailbox still there, a queue rebuild requested; a plain file and a stored copy restore too;
+//   - (0060, 2026-12-14) the campaign's batches come back as they were (numbers, times, each lead in
+//     its batch with its old order), and the lead-order sequence is set past the restored rows.
 import { BASE, checks, mc, openSmokeDb, ownerLogin, parseMultipart, standInS3, standInWebhook } from './smoke-mailcrm-lib.mjs';
 
 const { db, q } = openSmokeDb();
@@ -142,7 +144,9 @@ async function main() {
   ok(setup.status === 200 && setup.json.mcpHttpUrl?.endsWith('/mailcrm-api/mcp') && !JSON.stringify(setup.json).includes(key), 'the MCP setup shows the endpoint, never a key');
 
   console.log('\nBACKUP SETTINGS');
-  const camp = await as('POST', '/campaigns', { name: `Backup smoke ${run}` });
+  // A batch of one lead each, so the two leads make two batches to bring back. Paused: no batch time
+  // can come during the run.
+  const camp = await as('POST', '/campaigns', { name: `Backup smoke ${run}`, batchSize: 1, paused: true });
   ok(camp.status === 201 || camp.status === 200, `a campaign to back up (${camp.status})`);
   const campaignId = camp.json.id;
   const added = await as('POST', `/campaigns/${campaignId}/leads`, [
@@ -150,6 +154,20 @@ async function main() {
     { email: `bk2-${run}@fake.test`, name: 'Before Two' },
   ]);
   ok(added.status === 200 || added.status === 201, `two leads in it (${added.status})`);
+  // The campaign's batches and each lead's place in them, compared after the restore.
+  const batchState = async () =>
+    JSON.stringify(
+      await q(
+        `select b.batch_no, b.scheduled_at, b.released_at, l.email, cl.seq::text
+           from mailcrm_campaign_lead cl
+           join mailcrm_lead l on l.id = cl.lead_id
+           left join mailcrm_campaign_batch b on b.id = cl.batch_id
+          where cl.campaign_id = $1 order by cl.seq`,
+        [campaignId],
+      ),
+    );
+  const batchesBefore = await batchState();
+  ok(/"batch_no":1,.*"batch_no":2,/.test(batchesBefore), 'they make Batch 1 and Batch 2 (batch size 1)');
 
   const cfg0 = await as('GET', '/settings/backup/config');
   ok(cfg0.status === 200 && cfg0.json.keepCount === 10 && typeof cfg0.json.timezone === 'string', 'the backup settings are readable');
@@ -244,6 +262,16 @@ async function main() {
   ok(JSON.stringify(after) === JSON.stringify([`bk1-${run}@fake.test`, `bk2-${run}@fake.test`]), `the leads are as they were (${after.join(', ')})`);
   const [campRow] = await q(`select name from mailcrm_campaign where id = $1`, [campaignId]);
   ok(campRow?.name === `Backup smoke ${run}`, 'the campaign has its old name');
+  const batchesAfter = await batchState();
+  ok(batchesAfter === batchesBefore, `its batches are as they were, each lead in its batch in its old order (${batchesAfter === batchesBefore ? 'same' : batchesAfter})`);
+  const [seqRow] = await q(
+    `select s.last_value::text as next, s.is_called, (select max(seq) from mailcrm_campaign_lead)::text as top
+       from mailcrm_campaign_lead_seq_seq s`,
+  );
+  ok(
+    seqRow && seqRow.is_called === false && BigInt(seqRow.next) === BigInt(seqRow.top ?? 0) + 1n,
+    `the lead-order sequence goes on after the restored rows (next ${seqRow?.next}, highest ${seqRow?.top})`,
+  );
   const cfg2 = await as('GET', '/settings/backup/config');
   ok(cfg2.json.sendWebhook === true && cfg2.json.encryptionConfigured === true && cfg2.json.cron === '15 2 * * *', 'the backup settings were kept');
   const boxes = await as('GET', '/mailboxes');

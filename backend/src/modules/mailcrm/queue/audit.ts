@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { logger } from '../../../config/logger';
 import { pool, transaction } from '../../../db/pool';
-import { ELIGIBLE_SQL } from '../campaign-lead-status';
+import { ELIGIBLE_SQL, RELEASED_SQL } from '../campaign-lead-status';
 import { enqueueJob, registerJob } from '../jobs';
 import { onMailcrmLifecycle } from '../lifecycle';
 import { effectiveDailyLimit, type RampInput } from '../ramp';
@@ -398,7 +398,7 @@ async function auditOnce(db: Q, horizonOverride?: number): Promise<AuditReport> 
            join mailcrm_lead l on l.id = cl.lead_id
            join mailcrm_campaign c on c.id = cl.campaign_id
            left join mailcrm_email_log e on e.lead_id = cl.lead_id and e.campaign_id = cl.campaign_id
-          where cl.campaign_id = any($1::uuid[]) and ${ELIGIBLE_SQL}
+          where cl.campaign_id = any($1::uuid[]) and ${ELIGIBLE_SQL} and ${RELEASED_SQL}
           group by cl.id, cl.campaign_id
           order by cl.id
           limit $2`,
@@ -520,7 +520,7 @@ async function efficiency(
     `select count(*) as n from mailcrm_campaign_lead cl
        join mailcrm_lead l on l.id = cl.lead_id
        join mailcrm_campaign c on c.id = cl.campaign_id
-      where ${ELIGIBLE_SQL}`,
+      where ${ELIGIBLE_SQL} and ${RELEASED_SQL}`,
   );
   const utilizationPct = capacity ? Math.round((100 * placed) / capacity) : 100;
   const volumeOk = !a.truncated && eligibleEnrollments >= EFFICIENCY_MIN_ENROLLMENTS;
