@@ -220,8 +220,11 @@ observability/     health.ts (/healthz liveness, /readyz db-readiness), customer
       By default it is 10:00 in the campaign's zone: Batch 1 today if 10:00 is still to come, else
       tomorrow, then a day apart (`defaultSchedule`). The times are set in the wizard, which also lists
       each batch's stores, and edited on the campaign page (`PATCH /campaigns/:id/schedule`; only that
-      batch, or "Reschedule the rest"). Batches still go in order: a batch whose time came waits behind
-      an earlier one, a by-hand one included. 0058's daily auto-send switch is gone.
+      batch, or "Reschedule the rest"). 0058's daily auto-send switch is gone.
+    - **Batches don't wait for each other** (client 2026-12-14): Send now works on any batch with a store
+      ready, and a batch goes at its time even if an earlier one still has stores waiting or is by hand.
+      `NOT_NEXT_BATCH` is gone. The daily limit still holds across them: 201 sent today, so Batch 3 gets
+      "only 49 of 200 fit today".
     - **Sending:** each send is a `whatsapp_batch` with `source='wacrm_campaign'` + `campaign_id`, on the
       same sender and webhook. A recipient reads its status from its current `whatsapp_message`
       (`message_id`).
@@ -1295,9 +1298,10 @@ Checklist for any owner-facing change:
       - batches in order, and statuses, Interested and Stop through the signed webhook;
       - every retry rule on the real database (backdated failures);
       - Pause / Resume / Cancel / Duplicate;
-      - the daily limit and "Send only N";
-      - a time for each batch on the real clock: Batch 1 goes by itself, Batch 3 waits behind a by-hand
-        Batch 2; the audience's batch order is each batch's stores; editing a time, `BATCH_STARTED`,
+      - any batch may go: Batch 2 while Batch 1 still has stores waiting, then Batch 3 gets only what is
+        left of the daily limit, and "Send only N";
+      - a time for each batch on the real clock: Batch 1 goes by itself and Batch 3, due too, with it,
+        while the by-hand Batch 2 waits; the audience's batch order is each batch's stores; editing a time, `BATCH_STARTED`,
         a zone change keeping 09:00, the retry batch's time;
       - not on Broadcasts or the Failed list, and on History with its campaign.
     - **Cost:** about three minutes. It closes the chats it opens, which would otherwise crowd

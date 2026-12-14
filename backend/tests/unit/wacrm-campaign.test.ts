@@ -151,6 +151,22 @@ describe('dailyQuota', () => {
   });
 });
 
+describe("the client's case (2026-12-14): Batch 3 after Batch 2 and one store of Batch 1", () => {
+  it('a limit of 250 with 200 + 1 numbers used leaves 49, and Send only 49 takes 49 of Batch 3', () => {
+    const batch1 = ['919800000000'];
+    const batch2 = Array.from({ length: 200 }, (_, i) => `9198100${String(i).padStart(5, '0')}`);
+    const batch3 = Array.from({ length: 200 }, (_, i) => `9198200${String(i).padStart(5, '0')}`);
+    const recent = new Set([...batch1, ...batch2]);
+    const q = dailyQuota(250, recent, batch3);
+    expect(q).toEqual({ cap: 250, used: 201, remaining: 49, needed: 200, fits: false });
+    const picked = pickWithinQuota(batch3.map((phone) => ({ phone })), recent, q.remaining);
+    expect(picked).toHaveLength(49);
+    expect(picked.map((p) => p.phone)).toEqual(batch3.slice(0, 49));
+    // And after those 49 nothing is left today.
+    expect(dailyQuota(250, new Set([...recent, ...batch3.slice(0, 49)]), batch3.slice(49)).remaining).toBe(0);
+  });
+});
+
 describe('pickWithinQuota ("Send only N now")', () => {
   const items = ['a', 'b', 'old', 'c', 'd'].map((phone) => ({ phone }));
 

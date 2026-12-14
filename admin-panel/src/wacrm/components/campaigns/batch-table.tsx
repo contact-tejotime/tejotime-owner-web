@@ -17,12 +17,12 @@ export function batchGone(b: CampaignBatch): boolean {
 
 /**
  * The campaign's batches, in order, each with the date and time it goes by itself (or "By hand").
- * "Send now" is on the next batch only (`nextBatchId`): batches go in order, and the server refuses
- * any other with NOT_NEXT_BATCH. A batch not yet started can have its time changed.
+ * "Send now" is on every batch with a store ready (`ready`): batches don't wait for each other
+ * (client 2026-12-14; it used to be on the next batch only). The daily limit still holds, through the
+ * page's "Send only N now". A batch not yet started can have its time changed.
  */
 export function BatchTable({
   batches,
-  nextBatchId,
   canSend,
   canEditTimes,
   notes,
@@ -33,7 +33,6 @@ export function BatchTable({
   sendingBatchId,
 }: {
   batches: CampaignBatch[];
-  nextBatchId: string | null;
   canSend: boolean;
   /** The owner may change times: the campaign is still running or paused. */
   canEditTimes: boolean;
@@ -70,7 +69,7 @@ export function BatchTable({
           <TableBody>
             {batches.map((b, i) => {
               const status = getBatchStatus(b.status);
-              const isNext = b.id === nextBatchId;
+              const canSendThis = b.ready > 0;
               const c = b.counts;
               const note = notes[i];
               return (
@@ -131,7 +130,7 @@ export function BatchTable({
                   <TableCell className="text-right font-medium tabular-nums text-foreground">{c.remaining.toLocaleString()}</TableCell>
                   <TableCell className="text-right">
                     <div className="flex items-center justify-end gap-1.5">
-                      {isNext && canSend && (
+                      {canSendThis && canSend && (
                         <Button
                           size="sm"
                           onClick={() => onSendNow(b)}

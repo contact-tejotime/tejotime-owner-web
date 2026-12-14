@@ -452,8 +452,8 @@ in the admin panel.
   - 409 `BROADCAST_SENT` (a sent broadcast is never deleted);
   - 409 `AUDIENCE_TOO_LARGE` (over 5,000 stores);
   - 409 `STAGE_HAS_DEALS`;
-  - Campaigns: 409 `NOT_NEXT_BATCH` (batches go in order), `DAILY_LIMIT` (`details`: `remaining`,
-    `needed`, `cap`), `NO_NEXT_BATCH`, `NOTHING_TO_SEND`, `NOTHING_TO_RETRY`, `CAMPAIGN_PAUSED`,
+  - Campaigns: 409 `DAILY_LIMIT` (`details`: `remaining`, `needed`, `cap`), `NO_NEXT_BATCH`,
+    `NOTHING_TO_SEND` (names the batch; any batch may be sent since 2026-12-14, so `NOT_NEXT_BATCH` is gone), `NOTHING_TO_RETRY`, `CAMPAIGN_PAUSED`,
     `CAMPAIGN_CANCELLED`, `CAMPAIGN_NOT_PAUSED`.
 
 The admin router **re-checks the `admins` row on every request**, so a demotion or deactivation

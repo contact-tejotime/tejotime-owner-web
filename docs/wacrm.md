@@ -654,8 +654,13 @@ refused for a campaign send (409 `CAMPAIGN_SEND`): it would leave the stores mar
 campaign. Stop it with the campaign's Pause or Cancel.
 
 **Send now** (`sendBatch`):
-1. **Batches go in order.** Only the lowest-numbered batch with a store ready may be sent. Any other
-   is refused with 409 `NOT_NEXT_BATCH`, and the page shows Send now on the next batch only.
+1. **Any batch may go** (client, 2026-12-14). Send now works on every batch with a store ready,
+   whatever the batches before it have left: one store still waiting in Batch 1 no longer holds back
+   Batch 2. Each batch row carries `ready` (its waiting stores, less those in Meta's 24 hours) and the
+   page shows Send now wherever it is above 0. A batch with nothing ready is 409 `NOTHING_TO_SEND`,
+   naming the batch. Until 2026-12-14 batches went in order: only the lowest-numbered batch with a
+   store ready could be sent, and any other got 409 `NOT_NEXT_BATCH`. `next_batch_id` stays in the
+   answer (the lowest-numbered batch with a store ready) for a panel from before.
 2. **Each store is judged again now.** A store that opted out, went invalid, now shares a number, left
    the WhatsApp countries, or got this template since creation is **Skipped**, with the reason.
 3. **The daily limit.** Unique numbers in the last 24 hours are counted from `whatsapp_message`
@@ -663,7 +668,8 @@ campaign. Stop it with the campaign's Pause or Cancel.
    WACRM inbox.
    - A number already messaged in the window costs nothing more.
    - Over the limit, the answer is 409 `DAILY_LIMIT`, with `remaining`, `needed` and `cap` in
-     `details`.
+     `details`. The limit holds whichever batch goes: the client's case is 200 from Batch 2 and 1 from
+     Batch 1 today, so Batch 3 (200) gets "only 49 of 200 fit today".
    - The page then offers **Send only N now** (sent again with `limit`) or **Wait**.
    - The customers' booking messages are not counted: they go from the customer sender, and their
      numbers are encrypted.
@@ -703,13 +709,16 @@ campaign. Stop it with the campaign's Pause or Cancel.
 - **The defaults** (`defaultSchedule` in `lib/wacrm-campaign.ts`; the panel's import-free copy is
   `src/wacrm/lib/campaign-schedule.ts`): 10:00; Batch 1 today if 10:00 is still to come in the zone,
   else tomorrow (`firstBatchDate`); then a day apart.
-- **Still in order.** The sweep only ever sends the campaign's **next** batch (`nextBatch`: the
-  lowest-numbered with a store ready). A later batch whose time came first waits for it, and a batch
-  left by hand holds back the batches after it until someone sends it. The wizard and the campaign
-  page say so under the row ("Waits for Batch 2, which you send by hand").
+- **Every batch on its own** (client, 2026-12-14). A batch goes at its time even if an earlier batch
+  still has stores waiting, and a by-hand batch holds nothing back. Until then the sweep sent only the
+  campaign's next batch, so a later batch whose time came waited behind it, and the page said so under
+  the row ("Waits for Batch 2, which you send by hand"). That note is gone; the only note left is that
+  a batch's time has passed.
 - **The sweep:** `campaignSweep` runs every minute (`jobs/scheduler.ts`). For each draft or active
-  campaign with a batch due (`scheduled_at <= now`, not done), it takes the next batch. If that batch
-  has a time and the time has come, it sends what the daily limit allows: all of it, or what fits.
+  campaign with a batch due (`scheduled_at <= now`, not done), it takes every batch whose time has come
+  and has a store ready (`readyBatches`), lowest number first, and sends each what the daily limit
+  allows: all of it, or what fits. When two are due at once and the limit is short, the lower batch
+  takes what is left first.
 - **The top-up:** Meta's limit is a rolling 24 hours, so yesterday's 10:00 batch still counts at 10:00
   today. What didn't fit goes as yesterday's numbers fall out of the window, in sends of at least 20
   (`TOP_UP_MIN`), until the batch is all sent. A batch started early with Send now (or "Send only N")
@@ -719,7 +728,7 @@ campaign. Stop it with the campaign's Pause or Cancel.
   reschedule the rest** sends every later batch not yet started too, a day apart from it at its time
   (`rescheduleFrom`). A started batch is 409 `BATCH_STARTED`, a batch of another campaign 404, and a
   cancelled or completed campaign 409 `CAMPAIGN_CLOSED`. There is no order check: a batch set earlier
-  than the one before simply waits for it.
+  than the one before goes first.
 - **A new time zone** keeps every unstarted batch's wall-clock time: 09:00 in Kolkata becomes 09:00 in
   New York.
 - **A retry batch** ("Create retry batch") goes the day after the last batch, at its time; if that has
@@ -769,8 +778,8 @@ campaign. Stop it with the campaign's Pause or Cancel.
 - **Retry now:** sent at once, within the daily limit. A store still in its 24 hours is left as it is.
 - **Add to next batch:** into the next batch that hasn't started (409 `NO_NEXT_BATCH` if every batch
   has started).
-- **Create retry batch:** a new batch at the end, sent in its turn: the day after the last batch, at
-  its time, or by hand after a by-hand one.
+- **Create retry batch:** a new batch at the end, sent at its own time: the day after the last batch,
+  at its time, or by hand after a by-hand one.
 
 With the last two, a store still in its 24 hours carries `not_before`, and the send holds it back
 until then.
@@ -798,8 +807,7 @@ until then.
        **Reschedule the rest**. **Show stores** opens the row's stores (name, number, city; the first
        100, then Show all), from the audience in batch order (`withOrder`), so the wizard shows exactly
        who is in which batch. The first 50 batches show until **Show all N batches**. The time zone is
-       chosen here. A note under a row says when it will wait (behind a by-hand batch, or one timed
-       later) or that its time has passed;
+       chosen here. A note under a row says when its time has passed;
      - the review: the message filled in with the first store's details, the total, batches, the
        first and last batch's dates and the cost estimate (rupees + 18% GST, §8). When Batch 1's time
        has passed, it says Batch 1 goes as soon as the campaign is created;
@@ -808,9 +816,9 @@ until then.
 - **`/wacrm/campaigns/[id]`:** the campaign page.
   - Cards for Total · Sent · Delivered · Read · Replied · Failed · Opted out · Remaining, with a
     progress bar.
-  - The quality and "not moving" banners, and the **Schedule** card: when the next batch goes (or "by
-    hand"), and the time zone, which can be changed.
-  - The batch list, with Send now on the next batch only, and a **Goes** column: each batch's date and
+  - The quality and "not moving" banners, and the **Schedule** card: when the next batch goes (the
+    earliest time of a batch with stores left, or "by hand"), and the time zone, which can be changed.
+  - The batch list, with Send now on every batch with a store ready, and a **Goes** column: each batch's date and
     time, or By hand. A batch not yet started has a pencil (date, time, "Send this batch by hand",
     **Save** or **Save and reschedule the rest**), and the wizard's notes. **View stores** filters the
     stores table to the batch.
@@ -1055,7 +1063,7 @@ stay unchanged. This is a deliberate exception to TejoTime's camelCase DTOs, and
 | Pipelines | `GET\|POST /pipelines` (`currency`, ISO 4217, else the default), `PATCH\|DELETE /pipelines/:id` (a name and/or a `currency`; answers `deals_relabelled`, §9a), `GET\|POST\|PUT /pipelines/:id/stages`, `DELETE /stages/:id` (409 `STAGE_HAS_DEALS`), `GET /deals?pipelineId&contactId`, `POST /deals`, `PATCH\|DELETE /deals/:id` (a deal is in its pipeline's currency; a `currency` sent is ignored) | wacrmRead / wacrmWrite |
 | Broadcasts | `GET /broadcasts`, `POST /broadcasts/audience` (`withStores`: the store list; `template_id`: the cost estimate, §8), `POST /broadcasts`, `GET /broadcasts/:id`, `GET /broadcasts/:id/recipients?status`, `POST /broadcasts/:id/send\|cancel\|retry-failed`, `DELETE /broadcasts/:id` | Sending, sending a draft and retrying share WhatsApp Messaging's `whatsappBatchCreate` (30/h). The rest use wacrmRead / wacrmWrite. |
 | Templates | `GET /templates`; `POST /templates/sync`, `POST /templates`, `PATCH\|DELETE /templates/:id` | wacrmRead; wacrmTemplateWrite (30/h) |
-| Campaigns (§8a) | `GET /campaigns`, `GET /campaigns/daily-cap`, `POST /campaigns/audience` (the store list, what is left out and why, the cost; `withOrder`: the included stores' ids in batch order), `POST /campaigns` (201; idempotent on `requestId`; `timezone`, and `schedule`: a `{date, time}` or null per batch, by batch number), `GET\|PATCH /campaigns/:id` (PATCH: the name only), `PATCH /campaigns/:id/schedule {timezone?, batches: [{id, date, time}]}` (date and time both set or both null = by hand; 409 `BATCH_STARTED`, `CAMPAIGN_CLOSED`), `GET /campaigns/:id/prefill` (Duplicate), `GET /campaigns/:id/recipients?batchId&status`, `GET /campaigns/:id/batches/:batchId/quota`, `POST /campaigns/:id/batches/:batchId/send {limit?}` (409 `NOT_NEXT_BATCH`, `DAILY_LIMIT`), `POST /campaigns/:id/pause\|resume\|cancel`, `POST /campaigns/:id/retry {recipientIds\|all, mode: now\|next_batch\|new_batch}`, `POST /campaigns/:id/recipients/:rid/mark-invalid`, `PUT /campaigns/:id/recipients/:rid/whatsapp-number` | Create, send and retry share `whatsappBatchCreate` (30/h). The rest use wacrmRead / wacrmWrite. |
+| Campaigns (§8a) | `GET /campaigns`, `GET /campaigns/daily-cap`, `POST /campaigns/audience` (the store list, what is left out and why, the cost; `withOrder`: the included stores' ids in batch order), `POST /campaigns` (201; idempotent on `requestId`; `timezone`, and `schedule`: a `{date, time}` or null per batch, by batch number), `GET\|PATCH /campaigns/:id` (PATCH: the name only), `PATCH /campaigns/:id/schedule {timezone?, batches: [{id, date, time}]}` (date and time both set or both null = by hand; 409 `BATCH_STARTED`, `CAMPAIGN_CLOSED`), `GET /campaigns/:id/prefill` (Duplicate), `GET /campaigns/:id/recipients?batchId&status`, `GET /campaigns/:id/batches/:batchId/quota`, `POST /campaigns/:id/batches/:batchId/send {limit?}` (any batch; 409 `NOTHING_TO_SEND`, `DAILY_LIMIT`), `POST /campaigns/:id/pause\|resume\|cancel`, `POST /campaigns/:id/retry {recipientIds\|all, mode: now\|next_batch\|new_batch}`, `POST /campaigns/:id/recipients/:rid/mark-invalid`, `PUT /campaigns/:id/recipients/:rid/whatsapp-number` | Create, send and retry share `whatsappBatchCreate` (30/h). The rest use wacrmRead / wacrmWrite. |
 
 Limits: wacrmRead 600/min, wacrmWrite 120/min, wacrmPoll 120/min.
 
@@ -1101,9 +1109,9 @@ id are set.
 | `npm run test:wacrm-events` (17) | Repo root | The poller's de-duplication |
 | `npm run test:wacrm-dates` (22) | Repo root, run in New York time | The deal date helpers (`lib/date-only.ts`): the local day kept where a UTC parse gives the day before, impossible dates refused, the calendar's six-week grid across a daylight-saving change |
 | `npm run check:wacrm` | Repo root | No Supabase, no stray `/api/` fetch, no un-prefixed link (Campaigns is one of its `SCREENS`) |
-| Campaigns, unit: `wacrm-campaign.test.ts` (51) + `wacrm-campaigns-routes.test.ts` (19) | `cd backend && npm test` | The pure rules: the batch split (1,100 / 200 = 200 × 5 + 100), what is left out and why, the daily limit and "send only N", every retry rule (131026 once after 24 h then Undeliverable, 131049 at 23 h vs 25 h, 131048, delivered never, 3 tries), the batch schedule (Batch 1 today or tomorrow around 10:00 in Kolkata and New York, a day apart across daylight saving, the local date not the UTC one, Reschedule the rest, a changed batch count, the retry batch's time); the routes' validation (the audience takes `template_id`, and `templateId` is a 400; a bad date or time, an unknown zone and 0058's `autoSend` are a 400), the times written per batch on create, `PATCH /schedule`'s rules (a zone change keeps the wall-clock time; `BATCH_STARTED`, 404, `CAMPAIGN_CLOSED`) and the `DAILY_LIMIT` / `NOT_NEXT_BATCH` shapes |
+| Campaigns, unit: `wacrm-campaign.test.ts` (55) + `wacrm-campaigns-routes.test.ts` (21) | `cd backend && npm test` | The pure rules: the batch split (1,100 / 200 = 200 × 5 + 100), what is left out and why, the daily limit and "send only N" (the client's 250 with 201 used: Batch 3 gets 49), every retry rule (131026 once after 24 h then Undeliverable, 131049 at 23 h vs 25 h, 131048, delivered never, 3 tries), the batch schedule (Batch 1 today or tomorrow around 10:00 in Kolkata and New York, a day apart across daylight saving, the local date not the UTC one, Reschedule the rest, a changed batch count, the retry batch's time); the routes' validation (the audience takes `template_id`, and `templateId` is a 400; a bad date or time, an unknown zone and 0058's `autoSend` are a 400), the times written per batch on create, `PATCH /schedule`'s rules (a zone change keeps the wall-clock time; `BATCH_STARTED`, 404, `CAMPAIGN_CLOSED`) the `DAILY_LIMIT` shape on a later batch (any batch may go) and `NOTHING_TO_SEND` naming the batch |
 | `npm run test:wacrm-campaigns` (432) | Repo root | The panel's copy of the batch split (`src/wacrm/lib/campaign-batches.ts`) and of the schedule rules (`src/wacrm/lib/campaign-schedule.ts`: "today" in 5 zones at 12 instants, the defaults, Reschedule the rest, a changed batch count, the notes) equal the backend's; and every request body the panel builds (`src/wacrm/lib/campaign-requests.ts`) passes the route's own definition (`backend/src/modules/wacrm/campaigns.schemas.ts`, all `.strict()`). It exists because the Contacts step sent `templateId` for `template_id`, and both its calls were a 400 ("Could not load the stores", 2026-12-11) |
-| `backend/scripts/smoke-wacrm-campaigns.mjs` | Running API started with `WHATSAPP_DAILY_CAP=250` + migrated throwaway DB it also reads and writes (header of the script); fresh API (it spends all 30 of the hour's batch sends) | §8a end to end: owner-only; 1,100 stores in Batches 1–6 with every exclusion counted; batches in order; the shared sender; signed statuses, Interested and Stop; every retry rule against the real database; Pause / Resume / Cancel / Duplicate; the daily limit and "send only N"; a time for each batch on the real clock (Batch 1 goes by itself; Batch 3, due too, waits behind a by-hand Batch 2 until it is sent), the batch order shown before creating, editing a time, a time zone change and the retry batch's time; not on Broadcasts or the Failed list, and on History with its campaign, whose Cancel there is refused |
+| `backend/scripts/smoke-wacrm-campaigns.mjs` | Running API started with `WHATSAPP_DAILY_CAP=250` + migrated throwaway DB it also reads and writes (header of the script); fresh API (it spends all 30 of the hour's batch sends) | §8a end to end: owner-only; 1,100 stores in Batches 1–6 with every exclusion counted; any batch may go (Batch 2 while Batch 1 still has stores waiting, then Batch 3 gets only what is left of the daily limit); the shared sender; signed statuses, Interested and Stop; every retry rule against the real database; Pause / Resume / Cancel / Duplicate; the daily limit and "send only N"; a time for each batch on the real clock (Batch 1 goes by itself, and Batch 3, due too, goes with it while the by-hand Batch 2 waits for Send now), the batch order shown before creating, editing a time, a time zone change and the retry batch's time; not on Broadcasts or the Failed list, and on History with its campaign, whose Cancel there is refused |
 | `backend/scripts/smoke-wacrm-campaign-header.mjs` | Running API started with S3 pointed at the script's own bucket stand-in (`S3_ENDPOINT=http://127.0.0.1:8792`, `S3_FORCE_PATH_STYLE=true`, `S3_BUCKET=smoke`) + migrated throwaway DB it also reads and writes (header of the script); 9 of the hour's batch sends, so a fresh API or before `smoke-wacrm-campaigns.mjs` | §8a's header file (2026-12-14): the first send uploads the picture and sends Meta's id; with Meta refusing every upload (500 #131000, as it did) Send now still works on Batch 1's id, checked with Meta first; 25 days on it uploads again, and Meta's refusal is a 502 `META_REFUSED` in plain words with the trace id, the store still waiting; a file Meta no longer has is uploaded again; a template's replaced picture is uploaded again. On the code before the fix 11 of its 26 checks failed, Batch 2 with the very message the owner saw |
 | Regression | `smoke-whatsapp-marketing.mjs`, `smoke-whatsapp.mjs` | WhatsApp Messaging and the customer messages unchanged |
 

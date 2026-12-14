@@ -98,15 +98,14 @@ export function extendSchedule(list: readonly ScheduleEntry[], count: number): S
 }
 
 /**
- * Why a batch may not go at the time it shows. Batches go in order, so:
- *   after_by_hand   an earlier batch is by hand: this one waits until someone sends that one
- *   after_earlier   an earlier batch is set later than this one: this one goes after it
- *   passed          its time has passed: it goes as soon as it can (`first`: nothing before it is left)
+ * Why a batch may not go at the time it shows. Batches don't wait for each other (client 2026-12-14),
+ * so one note is left:
+ *   passed   its time has passed: it goes as soon as it can (when the campaign is created, or within
+ *            the minute), as far as the daily limit allows
+ * Until 2026-12-14 batches went in order, and a batch also waited for an earlier by-hand batch
+ * ("after_by_hand") or for an earlier batch set later than it ("after_earlier").
  */
-export type ScheduleNote =
-  | { kind: "after_by_hand"; batch: number }
-  | { kind: "after_earlier"; batch: number }
-  | { kind: "passed"; first: boolean };
+export type ScheduleNote = { kind: "passed" };
 
 /**
  * A note per batch, for the wizard's list and the campaign page. `rows[i]` is batch i + 1: its entry
@@ -116,23 +115,7 @@ export type ScheduleNote =
 export function scheduleNotes(rows: readonly { entry: ScheduleEntry; gone: boolean }[], now: BatchSlot): (ScheduleNote | null)[] {
   const key = (s: BatchSlot) => `${s.date} ${s.time}`;
   const nowKey = key(now);
-  let byHand: number | null = null;
-  let latest: { batch: number; key: string } | null = null;
-  let anyLeftBefore = false;
-  return rows.map((row, i) => {
-    if (row.gone) return null;
-    const { entry } = row;
-    let note: ScheduleNote | null = null;
-    if (entry) {
-      if (byHand !== null) note = { kind: "after_by_hand", batch: byHand };
-      else if (latest && latest.key > key(entry)) note = { kind: "after_earlier", batch: latest.batch };
-      else if (key(entry) <= nowKey) note = { kind: "passed", first: !anyLeftBefore };
-    }
-    if (!entry && byHand === null) byHand = i + 1;
-    if (entry && (!latest || key(entry) > latest.key)) latest = { batch: i + 1, key: key(entry) };
-    anyLeftBefore = true;
-    return note;
-  });
+  return rows.map((row) => (!row.gone && row.entry && key(row.entry) <= nowKey ? { kind: "passed" } : null));
 }
 
 /**

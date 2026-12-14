@@ -39,10 +39,8 @@ export function dateLabel(date: string): string {
 /** A note's words. `created`: the wizard (a passed time goes when the campaign is created). */
 export function useNoteText() {
   const t = useTranslations('Campaigns.schedule.notes');
-  return (note: ScheduleNote, created: boolean) => {
-    if (note.kind === 'passed') return t(note.first ? (created ? 'passed_create' : 'passed_now') : 'passed_after');
-    return t(note.kind, { batch: note.batch });
-  };
+  // "passed" is the only note since batches stopped waiting for each other (2026-12-14).
+  return (note: ScheduleNote, created: boolean) => t(note.kind === 'passed' && created ? 'passed_create' : 'passed_now');
 }
 
 /** The time-zone picker for batch times: the browser's own first, then the usual ones. */
