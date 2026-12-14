@@ -9,6 +9,21 @@ the system as designed, this one describes where it actually is.
 
 ## 1. What is in flight
 
+### MailCRM: the review of a big CSV import answers (2026-12-14, on `paypal`)
+
+- **What (owner, 2026-12-14):** importing a 32,824-lead CSV (6 MB) showed "Could not reach the
+  backend API at https://api.tejotime.com/api/v1. Is it running? (fetch failed)". The API was up.
+- **Cause:** the review before an import (`previewCsvImport`, also the pasted-list review in `addLeads`)
+  counted providers with one MX lookup per domain, one after another. The file has 9,506 domains: about
+  37 minutes at the ~230 ms a lookup measured here. The panel's proxy waits 2 minutes, and the
+  connection was closed before that ("fetch failed", not the proxy's own timeout message), most likely
+  by the reverse proxy in front of the API. The 6 MB size was never the problem: the limit is 25 MB.
+- **Fix** (`campaign-leads.service.ts` `providerCounts`): busiest domains first, 20 at a time, at most
+  15 seconds. The rest count as "Not checked yet"; the import still queues their lookup.
+- **Tests:** `tests/unit/mailcrm-import-review.test.ts`. A 1,000-domain review with 25 ms lookups took
+  26 s on the old code and about 1.3 s now. No smoke script: no throwaway database to hand.
+- **Deploy:** backend only. No migration, no env change.
+
 ### WACRM Campaigns: any batch may go; the daily limit still holds (2026-12-14, on `paypal`)
 
 - **What (owner, 2026-12-14):** with 1 store left in Batch 1, Batch 2's Send now was refused ("Send
