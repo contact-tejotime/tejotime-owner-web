@@ -178,12 +178,16 @@ function effectiveStatus(c: CampaignRow, counts: Counts): CampaignStatus {
 }
 
 /**
- * When the campaign next sends by itself: the time of its first batch with stores left, if that
- * batch has one. A by-hand batch holds back the ones after it (batches go in order), so then none.
+ * When the campaign next sends by itself: the earliest time of a batch with stores left. Batches
+ * don't wait for each other (client 2026-12-14), so a by-hand batch holds nothing back; null when
+ * every batch with stores left is by hand.
  */
 function nextScheduledAt(batches: readonly { pending: number; scheduled_at: Date | null }[]): Date | null {
-  const next = batches.find((b) => (Number(b.pending) || 0) > 0);
-  return next?.scheduled_at ?? null;
+  let next: Date | null = null;
+  for (const b of batches) {
+    if ((Number(b.pending) || 0) > 0 && b.scheduled_at && (!next || b.scheduled_at < next)) next = b.scheduled_at;
+  }
+  return next;
 }
 
 function campaignDto(c: CampaignRow, counts: Counts, batches: { total: number; done: number; nextAt: Date | null }) {
@@ -511,23 +515,27 @@ function sumCounts(rows: Counts[]): Counts {
   return out;
 }
 
-/** The batch "Send now" may send: the lowest-numbered one with a store ready to go. */
-interface NextBatch {
+interface ReadyBatch {
   id: string;
   batch_no: number;
   scheduled_at: Date | null;
   started_at: Date | null;
 }
 
-async function nextBatch(campaignId: string): Promise<NextBatch | null> {
-  return one<NextBatch>(
+/**
+ * The campaign's batches with a store ready to go (pending, and not waiting out Meta's 24 hours), in
+ * batch order. `dueBy` keeps only those whose own time has come (the sweep). Any of them may be sent:
+ * batches don't wait for each other (client 2026-12-14).
+ */
+async function readyBatches(campaignId: string, dueBy?: Date): Promise<ReadyBatch[]> {
+  return many<ReadyBatch>(
     `select cb.id, cb.batch_no, cb.scheduled_at, cb.started_at from wacrm_campaign_batch cb
       where cb.campaign_id = $1
+        and ($2::timestamptz is null or cb.scheduled_at <= $2)
         and exists (select 1 from wacrm_campaign_recipient r
                      where r.batch_id = cb.id and r.state = 'pending' and (r.not_before is null or r.not_before <= now()))
-      order by cb.batch_no
-      limit 1`,
-    [campaignId],
+      order by cb.batch_no`,
+    [campaignId, dueBy ?? null],
   );
 }
 
@@ -552,9 +560,9 @@ async function deliveredCost(c: CampaignRow): Promise<MessageCost> {
 
 export async function getCampaign(id: string) {
   const c = await campaignRow(id);
-  const [rows, next, cap, cost, failed, sending] = await Promise.all([
+  const [rows, ready, cap, cost, failed, sending] = await Promise.all([
     batchesOf(id),
-    nextBatch(id),
+    readyBatches(id),
     dailyCapStatus(),
     deliveredCost(c),
     recipientRows(id, { onlyFailed: true }),
@@ -584,6 +592,8 @@ export async function getCampaign(id: string) {
       scheduled_time: local?.time ?? null,
       started_at: b.started_at,
       completed_at: b.completed_at,
+      /** Stores Send now would send: pending, less those waiting out Meta's 24 hours. Send now is offered while > 0. */
+      ready: Math.max(0, (Number(b.pending) || 0) - (Number(b.held) || 0)),
       counts: { ...b, remaining: (Number(b.pending) || 0) + (Number(b.in_flight) || 0) },
     };
   });
@@ -596,8 +606,12 @@ export async function getCampaign(id: string) {
       nextAt: nextScheduledAt(rows),
     }),
     batches,
-    /** "Send now" is offered on this batch only: batches go in order. */
-    next_batch_id: status === 'paused' || status === 'cancelled' ? null : (next?.id ?? null),
+    /**
+     * The lowest-numbered batch with a store ready. Kept for a panel from before 2026-12-14, which
+     * offered Send now on this batch only; batches no longer wait for each other, and the panel now
+     * offers it on every batch whose `ready` is above 0.
+     */
+    next_batch_id: status === 'paused' || status === 'cancelled' ? null : (ready[0]?.id ?? null),
     daily_cap: cap,
     retry: {
       now: verdicts.filter((v) => v.kind === 'now' && v.in_retry_all).length,
@@ -1051,10 +1065,12 @@ async function readyIn(batchId: string): Promise<string[]> {
 }
 
 /**
- * "Send now" on a batch (and a batch going at its own time, from the sweep). Batches go in order:
- * only the lowest-numbered batch with a store ready may be sent. Over the daily cap, a manual send is
- * refused with DAILY_LIMIT unless it says how many to send (`limit`, "Send only N now"); the sweep
- * sends what fits and leaves the rest for the next pass.
+ * "Send now" on a batch (and a batch going at its own time, from the sweep). Any batch with a store
+ * ready may go, whatever the batches before it have left: until 2026-12-14 batches went in order
+ * (NOT_NEXT_BATCH), and one store left in Batch 1 held back Batch 2 and every batch after it (client).
+ * Over the daily cap, a manual send is refused with DAILY_LIMIT unless it says how many to send
+ * (`limit`, "Send only N now"), so the cap is never passed whichever batch goes; the sweep sends what
+ * fits and leaves the rest for the next pass.
  */
 export async function sendBatch(campaignId: string, batchId: string, opts: { limit?: number; auto?: boolean; adminId?: string } = {}) {
   return withCampaignLock(campaignId, async () => {
@@ -1065,23 +1081,20 @@ export async function sendBatch(campaignId: string, batchId: string, opts: { lim
       [batchId, campaignId],
     );
     if (!batch) throw Errors.notFound('Batch not found');
-    const next = await nextBatch(campaignId);
-    if (!next) {
+    const ready = await readyIn(batch.id);
+    if (ready.length === 0) {
       const held = await one<{ at: Date | null }>(
-        `select min(not_before) as at from wacrm_campaign_recipient where campaign_id = $1 and state = 'pending'`,
-        [campaignId],
+        `select min(not_before) as at from wacrm_campaign_recipient where batch_id = $1 and state = 'pending'`,
+        [batch.id],
       );
       throw Errors.conflict(
         'NOTHING_TO_SEND',
         held?.at
-          ? `Nothing can go yet: the next stores are waiting out Meta's 24 hours, until ${held.at.toISOString()}.`
-          : 'Every batch of this campaign has been sent.',
+          ? `Nothing in Batch ${batch.batch_no} can go yet: its stores are waiting out Meta's 24 hours, until ${held.at.toISOString()}.`
+          : `Batch ${batch.batch_no} has nothing left to send.`,
       );
     }
-    if (next.id !== batch.id) {
-      throw Errors.conflict('NOT_NEXT_BATCH', `Send Batch ${next.batch_no} first: batches go in order.`);
-    }
-    return sendRecipients(c, await readyIn(batch.id), { ...opts, label: `Batch ${batch.batch_no}` });
+    return sendRecipients(c, ready, { ...opts, label: `Batch ${batch.batch_no}` });
   });
 }
 
@@ -1396,18 +1409,17 @@ const TOP_UP_MIN = 20;
 
 /**
  * Every minute (jobs/scheduler.ts):
- *   1. the schedule (0059): a campaign's NEXT batch goes by itself once its time has come. Batches
- *      go in order, so a later batch whose time came first waits for the earlier ones, and a
- *      by-hand batch (no time) holds back the batches after it until someone presses "Send now".
- *      A batch not yet started is sent as far as the daily cap allows;
+ *   1. the schedule (0059): every batch whose time has come goes by itself, in batch order, each as
+ *      far as the daily cap allows. Batches don't wait for each other (client 2026-12-14): a by-hand
+ *      batch (no time), or one with stores left, holds nothing back;
  *   2. the top-up: Meta's limit is a rolling 24 hours, so at 10:00 yesterday's 10:00 batch still
  *      counts; what did not fit goes as yesterday's numbers fall out of the window, in sends of at
  *      least TOP_UP_MIN, until the batch is all sent. A batch sent early by hand ("Send now", "Send
  *      only N") is topped up from its own time on;
  *   3. book-keeping: a second 131026 makes a store Undeliverable, a 131048 stamps the campaign's
  *      quality alert, and batches and campaigns with nothing left are stamped done.
- * Each send takes the campaign's lock and re-checks that the batch is still the next one, so a
- * "Send now" racing the sweep can't send a store twice.
+ * Each send takes the campaign's lock and takes only stores still waiting (sendRecipients' locked
+ * re-read), so a "Send now" racing the sweep can't send a store twice.
  */
 export async function campaignSweep(now = new Date()): Promise<void> {
   const due = await many<{ id: string }>(
@@ -1418,23 +1430,30 @@ export async function campaignSweep(now = new Date()): Promise<void> {
     [now],
   );
   for (const c of due) {
+    let batches: ReadyBatch[];
     try {
-      const next = await nextBatch(c.id);
-      if (!next || !next.scheduled_at || next.scheduled_at > now) continue;
-      const q = await batchQuota(c.id, next.id);
-      if (q.ready === 0) continue;
-      // Numbers already sent to in the window go free (needed 0); otherwise wait for room, and once
-      // the batch has started, for enough room that it doesn't go as dozens of tiny sends.
-      if (q.needed > 0 && q.remaining < (next.started_at ? Math.min(TOP_UP_MIN, q.needed) : 1)) continue;
-      const out = await sendBatch(c.id, next.id, { auto: true });
-      if (out.sent) {
-        logger.info(
-          { campaignId: c.id, batchNo: next.batch_no, ...out },
-          next.started_at ? 'WACRM campaign: scheduled batch top-up' : 'WACRM campaign: scheduled batch',
-        );
-      }
+      batches = await readyBatches(c.id, now);
     } catch (err) {
       logger.warn({ err, campaignId: c.id }, 'WACRM campaign: scheduled send failed');
+      continue;
+    }
+    for (const next of batches) {
+      try {
+        const q = await batchQuota(c.id, next.id);
+        if (q.ready === 0) continue;
+        // Numbers already sent to in the window go free (needed 0); otherwise wait for room, and once
+        // the batch has started, for enough room that it doesn't go as dozens of tiny sends.
+        if (q.needed > 0 && q.remaining < (next.started_at ? Math.min(TOP_UP_MIN, q.needed) : 1)) continue;
+        const out = await sendBatch(c.id, next.id, { auto: true });
+        if (out.sent) {
+          logger.info(
+            { campaignId: c.id, batchNo: next.batch_no, ...out },
+            next.started_at ? 'WACRM campaign: scheduled batch top-up' : 'WACRM campaign: scheduled batch',
+          );
+        }
+      } catch (err) {
+        logger.warn({ err, campaignId: c.id, batchNo: next.batch_no }, 'WACRM campaign: scheduled send failed');
+      }
     }
   }
   await bookkeeping();

@@ -1223,7 +1223,7 @@
       "batchSizeInvalid": "A whole number from 1 to 5,000.",
       "split": "{count, number} {count, plural, =1 {contact} other {contacts}} → {batches, number} {batches, plural, =1 {batch} other {batches}}: {sizes}",
       "scheduleTitle": "When each batch goes",
-      "scheduleSubtitle": "Each batch goes by itself at its date and time, in order: a batch waits until the one before it has gone. Clear a time to send that batch by hand.",
+      "scheduleSubtitle": "Each batch goes by itself at its date and time, even if an earlier batch still has stores waiting. Clear a time to send that batch by hand.",
       "review": "Review",
       "preview": "Preview",
       "previewWith": "with {store}'s details",
@@ -1423,11 +1423,8 @@
       "storesFailed": "Could not load which store is in which batch: {error}",
       "unnamed": "Unnamed store",
       "notes": {
-        "after_by_hand": "Waits for Batch {batch, number}, which you send by hand.",
-        "after_earlier": "Earlier than Batch {batch, number}: it goes after it.",
         "passed_create": "This time has passed: it goes as soon as you create the campaign.",
-        "passed_now": "This time has passed: it goes within a minute.",
-        "passed_after": "This time has passed: it goes right after the batch before it."
+        "passed_now": "This time has passed: it goes within a minute."
       }
     },
     "editTime": {

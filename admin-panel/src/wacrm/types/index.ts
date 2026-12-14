@@ -883,13 +883,15 @@ export interface CampaignBatch {
   /** Made by "Create retry batch". */
   is_retry: boolean;
   status: CampaignBatchStatus;
-  /** When it goes by itself; null = by hand ("Send now"). Batches still go in order. */
+  /** When it goes by itself; null = by hand ("Send now"). Batches don't wait for each other (2026-12-14). */
   scheduled_at: string | null;
   /** The same, as the local date ('YYYY-MM-DD') and time ('HH:MM') in the campaign's zone. */
   scheduled_date: string | null;
   scheduled_time: string | null;
   started_at: string | null;
   completed_at: string | null;
+  /** Stores Send now would send: waiting, less those waiting out Meta's 24 hours. Send now shows while > 0. */
+  ready: number;
   counts: CampaignCounts;
 }
 
@@ -902,7 +904,7 @@ export interface CampaignDailyCap {
 export interface CampaignDetail {
   campaign: Campaign;
   batches: CampaignBatch[];
-  /** "Send now" is offered on this batch only: batches go in order. */
+  /** The lowest-numbered batch with a store ready. Unused since 2026-12-14 (Send now reads each batch's `ready`). */
   next_batch_id: string | null;
   daily_cap: CampaignDailyCap;
   retry: { now: number; after: number; next_at: string | null; one_by_one: number };

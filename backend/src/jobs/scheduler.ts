@@ -122,9 +122,9 @@ export function startScheduler(): void {
   cron.schedule(`*/${AUTO_REPLY_SWEEP_SECONDS} * * * * *`, () => {
     autoReplySweep().catch((err) => logger.error({ err }, 'wacrm autoReplySweep failed'));
   });
-  // Every minute: WACRM campaigns (docs/wacrm.md "Campaigns"). A campaign's next batch goes once its
-  // own time has come (0059; batches go in order, and a by-hand batch holds back the ones after it),
-  // as far as WHATSAPP_DAILY_CAP allows; the rest of it goes as Meta's rolling 24 hours free room.
+  // Every minute: WACRM campaigns (docs/wacrm.md "Campaigns"). Every batch whose own time has come
+  // goes (0059; batches don't wait for each other since 2026-12-14), in batch order, as far as
+  // WHATSAPP_DAILY_CAP allows; the rest of it goes as Meta's rolling 24 hours free room.
   // Then: a second 131026 marks a store Undeliverable, and finished batches/campaigns are stamped.
   cron.schedule('* * * * *', () => {
     campaignSweep().catch((err) => logger.error({ err }, 'wacrm campaignSweep failed'));

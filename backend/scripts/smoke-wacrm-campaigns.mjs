@@ -25,7 +25,7 @@
 //
 // WHATSAPP_DAILY_CAP must be 250 (SMOKE_DAILY_CAP if you change it) and SMOKE_WA_STUB_PORT (8791) /
 // SMOKE_WA_APP_SECRET must match the API's. SMOKE_DATABASE_URL is refused when it is the database
-// backend/.env points at. It takes 3–5 minutes: batch times are proven on the real clock.
+// backend/.env points at. It takes 2–4 minutes: batch times are proven on the real clock.
 //
 // Re-runnable on the same throwaway database: each run makes its own stores (1,141, by SQL, in a city
 // unique to the run) and template, and at the start pushes earlier runs' sends out of the last 24
@@ -36,7 +36,9 @@
 //   - 1,120 ticked stores with 10 opted out, 5 invalid, 3 duplicate numbers and 2 that already got
 //     this template make a campaign of 1,100, split at 200 into Batches 1–6 = 200 × 5 + 100, every
 //     store in exactly one batch; "already received" can be switched off; requestId is idempotent;
-//   - batches go in order (NOT_NEXT_BATCH); a batch goes through the shared background sender with
+//   - any batch may be sent (client 2026-12-14; until then batches went in order, NOT_NEXT_BATCH):
+//     Send now is offered on every batch with a store ready, and a batch with none left is
+//     NOTHING_TO_SEND; a batch goes through the shared background sender with
 //     each store's own values, as source 'wacrm_campaign', never on Broadcasts or WhatsApp
 //     Messaging's Failed list; WhatsApp Messaging's History lists each send with its campaign, and
 //     refuses to cancel one there (CAMPAIGN_SEND);
@@ -49,11 +51,12 @@
 //     Edit contact;
 //   - Pause cancels what is still queued and puts those stores back to waiting (the try not counted);
 //     Send now is refused while paused; Resume; Cancel; Duplicate's prefill;
-//   - the daily cap: a batch bigger than what is left is DAILY_LIMIT with the numbers, "Send only N
-//     now" sends exactly N and leaves the rest of the batch waiting, and "Remaining" says so;
+//   - the daily cap, the client's case of 2026-12-14: with Batch 1 still holding stores, Batch 2 goes
+//     (200), and then Batch 3, bigger than what is left, is DAILY_LIMIT with the numbers; "Send only
+//     N now" sends exactly N and leaves the rest of Batch 3 waiting, and "Remaining" says so;
 //   - a time for each batch (0059), on our own scheduler: the audience's batch order (withOrder) is
-//     exactly each batch's stores; Batch 1 goes at its minute with nobody clicking; Batch 3, due too,
-//     waits behind a by-hand Batch 2 until that is sent, then goes on the next sweep; the times echo
+//     exactly each batch's stores; Batch 1 goes at its minute with nobody clicking, and Batch 3, due
+//     too, goes with it while the by-hand Batch 2 still waits for Send now; the times echo
 //     back in the campaign's zone; a started batch can't be moved (BATCH_STARTED), another
 //     campaign's batch is a 404, a time without a date a 400, a closed campaign CAMPAIGN_CLOSED; a
 //     new time zone keeps 09:00 at 09:00; a retry batch goes the day after the last batch, or by
@@ -296,7 +299,7 @@ async function main() {
   ok(createS.status === 201 && small?.total === 8 && small?.status === 'draft', `created: 8 stores, draft (${createS.status}, ${small?.total}, ${small?.status})`);
   const sb = createS.json.batches ?? [];
   ok(sb.length === 4 && sb.every((b) => b.size === 2 && b.counts.recipients === 2), `4 batches of 2 (${sb.map((b) => b.size)})`);
-  ok(createS.json.next_batch_id === sb[0]?.id, 'Send now is offered on Batch 1 only');
+  ok(sb.every((b) => b.ready === 2), `Send now is offered on every batch: each has 2 stores ready (${sb.map((b) => b.ready)})`);
   const sId = small.id;
   const batchOf = Object.fromEntries((await q(
     `select r.business_id, cb.batch_no from wacrm_campaign_recipient r join wacrm_campaign_batch cb on cb.id = r.batch_id where r.campaign_id = $1`,
@@ -304,8 +307,6 @@ async function main() {
   )).map((r) => [r.business_id, r.batch_no]));
   ok(keys.every((k, i) => batchOf[S[k].id] === Math.floor(i / 2) + 1), 'the stores split in order: 1–2 in Batch 1, 3–4 in Batch 2…');
 
-  const outOfOrder = await cr('POST', `/campaigns/${sId}/batches/${sb[1].id}/send`, { token: owner, body: {} });
-  ok(outOfOrder.status === 409 && outOfOrder.json.error?.code === 'NOT_NEXT_BATCH', `Batch 2 before Batch 1 is NOT_NEXT_BATCH (${outOfOrder.status})`);
 
   const b1 = await cr('POST', `/campaigns/${sId}/batches/${sb[0].id}/send`, { token: owner, body: {} });
   ok(b1.status === 200 && b1.json.result?.sent === 2, `Batch 1 sent: 2 queued (${b1.status}, ${b1.json.result?.sent})`);
@@ -316,7 +317,13 @@ async function main() {
   ok(toS1?.body?.template?.name === TEMPLATE && params?.[0] === `Campaign small ${run} 1` && params?.[1] === CITY, `the store's own values reach Meta (${JSON.stringify(params)})`);
   const [wb] = await q(`select source, campaign_id from whatsapp_batch where campaign_id = $1 limit 1`, [sId]);
   ok(wb?.source === 'wacrm_campaign', `sent as a WhatsApp Messaging batch with source 'wacrm_campaign' (${wb?.source})`);
-  ok(b1.json.next_batch_id === sb[1].id || (await cr('GET', `/campaigns/${sId}`, { token: owner })).json.next_batch_id === sb[1].id, 'Send now moves on to Batch 2');
+  const readyAfter1 = (await cr('GET', `/campaigns/${sId}`, { token: owner })).json.batches?.map((b) => b.ready) ?? [];
+  ok(readyAfter1.join(',') === '0,2,2,2', `Batch 1 has none ready now; Send now stays on Batches 2–4 (${readyAfter1})`);
+  const again1 = await cr('POST', `/campaigns/${sId}/batches/${sb[0].id}/send`, { token: owner, body: {} });
+  ok(
+    again1.status === 409 && again1.json.error?.code === 'NOTHING_TO_SEND' && again1.json.error?.message === 'Batch 1 has nothing left to send.',
+    `Send now on Batch 1 again: NOTHING_TO_SEND, naming it (${again1.status} ${again1.json.error?.message})`,
+  );
 
   const m1 = await messageOf(sId, S.s1.id);
   const m2 = await messageOf(sId, S.s2.id);
@@ -492,12 +499,15 @@ async function main() {
 
   const started = await waitFor(async () => (await q('select started_at from wacrm_campaign_batch where id = $1', [ab[0].id]))[0].started_at, 190_000, 2000);
   ok(!!started, 'the sweep sent Batch 1 at its time, with nobody clicking');
-  console.log('    (waiting a minute for the next sweep)');
-  await sleep(65_000);
-  const [b3wait] = await q('select started_at from wacrm_campaign_batch where id = $1', [ab[2].id]);
-  ok(!b3wait.started_at, "Batch 3's time has come too, but it waits for Batch 2, which is by hand");
+  // Until 2026-12-14 Batch 3 waited here for the by-hand Batch 2. Batches no longer wait for each other.
+  const b3went = await waitFor(async () => (await q('select started_at from wacrm_campaign_batch where id = $1', [ab[2].id]))[0].started_at, 70_000, 2000);
+  const [b2wait] = await q('select started_at from wacrm_campaign_batch where id = $1', [ab[1].id]);
+  ok(!!b3went && !b2wait.started_at, "Batch 3's time came too, and it went, while Batch 2, by hand, still waits for Send now");
   const aDetail = (await cr('GET', `/campaigns/${aId}`, { token: owner })).json;
-  ok(aDetail.next_batch_id === ab[1].id && aDetail.campaign?.next_scheduled_at === null, `next is Batch 2, by hand: nothing goes by itself (${aDetail.campaign?.next_scheduled_at})`);
+  ok(
+    aDetail.batches?.[1]?.ready === 1 && aDetail.campaign?.next_scheduled_at === null,
+    `left: Batch 2, by hand, with Send now on it; nothing goes by itself (${aDetail.campaign?.next_scheduled_at})`,
+  );
 
   const startedEdit = await cr('PATCH', `/campaigns/${aId}/schedule`, { token: owner, body: { batches: [{ id: ab[0].id, date: soon.date, time: '23:00' }] } });
   ok(startedEdit.status === 409 && startedEdit.json.error?.code === 'BATCH_STARTED', `a started batch can't be moved (${startedEdit.status})`);
@@ -508,8 +518,6 @@ async function main() {
 
   const send2 = await cr('POST', `/campaigns/${aId}/batches/${ab[1].id}/send`, { token: owner, body: {} });
   ok(send2.status === 200 && send2.json.result?.sent === 1, `Send now on Batch 2 (${send2.status})`);
-  const b3went = await waitFor(async () => (await q('select started_at from wacrm_campaign_batch where id = $1', [ab[2].id]))[0].started_at, 100_000, 2000);
-  ok(!!b3went, 'with Batch 2 sent, Batch 3 (its time passed) goes on the next sweep');
   await drained(aId);
 
   // "Create retry batch" for Batch 3's failure: the day after the last batch, at its time.
@@ -597,43 +605,57 @@ async function main() {
   const whilePaused = await cr('POST', `/campaigns/${big.id}/batches/${bb[0].id}/send`, { token: owner, body: {} });
   ok(whilePaused.status === 409 && whilePaused.json.error?.code === 'CAMPAIGN_PAUSED', `Send now while paused: refused (${whilePaused.status})`);
   const resumed = await cr('POST', `/campaigns/${big.id}/resume`, { token: owner });
-  ok(resumed.status === 200 && resumed.json.campaign?.status === 'active' && resumed.json.next_batch_id === bb[0].id, 'resumed; Batch 1 is still the next');
-  const rest1 = await cr('POST', `/campaigns/${big.id}/batches/${bb[0].id}/send`, { token: owner, body: {} });
-  ok(rest1.status === 200 && rest1.json.result?.sent === back.pending, `the rest of Batch 1 goes (${rest1.json.result?.sent})`);
+  ok(
+    resumed.status === 200 && resumed.json.campaign?.status === 'active' && resumed.json.batches?.[0]?.ready === back.pending,
+    `resumed; Batch 1 has its ${back.pending} stores ready again`,
+  );
+
+  // The client's case (2026-12-14): Batch 1 still has stores waiting, and Batch 2 is sent anyway.
+  console.log('BATCH 2 WHILE BATCH 1 STILL HAS STORES WAITING');
+  const send2big = await cr('POST', `/campaigns/${big.id}/batches/${bb[1].id}/send`, { token: owner, body: {} });
+  ok(send2big.status === 200 && send2big.json.result?.sent === 200, `Batch 2: 200 queued, with Batch 1's ${back.pending} still waiting (${send2big.status} ${send2big.json.error?.message ?? ''})`);
   await drained(big.id);
 
-  console.log('THE DAILY CAP');
+  console.log('THE DAILY CAP: BATCH 3 GETS ONLY WHAT IS LEFT');
   const cap = (await cr('GET', '/campaigns/daily-cap', { token: owner })).json;
   ok(cap.cap === DAILY_CAP && cap.remaining < 200 && cap.remaining > 0, `${cap.used} of ${cap.cap} used in 24 hours, ${cap.remaining} left`);
-  const quota = (await cr('GET', `/campaigns/${big.id}/batches/${bb[1].id}/quota`, { token: owner })).json;
-  ok(quota.needed === 200 && quota.fits === false && quota.remaining === cap.remaining, `Batch 2 needs 200, ${quota.remaining} left: it does not fit`);
-  const over = await cr('POST', `/campaigns/${big.id}/batches/${bb[1].id}/send`, { token: owner, body: {} });
+  const quota = (await cr('GET', `/campaigns/${big.id}/batches/${bb[2].id}/quota`, { token: owner })).json;
+  ok(quota.needed === 200 && quota.fits === false && quota.remaining === cap.remaining, `Batch 3 needs 200, ${quota.remaining} left: it does not fit`);
+  const over = await cr('POST', `/campaigns/${big.id}/batches/${bb[2].id}/send`, { token: owner, body: {} });
   const det = Object.fromEntries((over.json.error?.details ?? []).map((d) => [d.field, Number(d.rule)]));
   ok(over.status === 409 && over.json.error?.code === 'DAILY_LIMIT' && det.remaining === cap.remaining && det.needed === 200, `DAILY_LIMIT with the numbers (${JSON.stringify(det)})`);
-  const only = await cr('POST', `/campaigns/${big.id}/batches/${bb[1].id}/send`, { token: owner, body: { limit: cap.remaining } });
+  const only = await cr('POST', `/campaigns/${big.id}/batches/${bb[2].id}/send`, { token: owner, body: { limit: cap.remaining } });
   ok(only.status === 200 && only.json.result?.sent === cap.remaining && only.json.result?.held === 200 - cap.remaining, `Send only ${cap.remaining} now: ${only.json.result?.sent} sent, ${only.json.result?.held} wait`);
-  const b2row = (only.json.batches ?? []).find((b) => b.batch_no === 2);
-  ok(b2row?.counts?.pending === 200 - cap.remaining, `Batch 2 keeps ${b2row?.counts?.pending} waiting`);
+  const b3row = (only.json.batches ?? []).find((b) => b.batch_no === 3);
+  ok(b3row?.counts?.pending === 200 - cap.remaining, `Batch 3 keeps ${b3row?.counts?.pending} waiting`);
   await drained(big.id);
   const afterOnly = (await cr('GET', `/campaigns/${big.id}`, { token: owner })).json;
-  ok(afterOnly.campaign?.counts?.remaining === 900 - cap.remaining, `Remaining: ${afterOnly.campaign?.counts?.remaining} (= 1,100 − 200 − ${cap.remaining})`);
-  ok(afterOnly.next_batch_id === bb[1].id, 'Batch 2 is still the next batch');
+  const leftBig = 1100 - (200 - back.pending) - 200 - cap.remaining;
+  ok(afterOnly.campaign?.counts?.remaining === leftBig, `Remaining: ${afterOnly.campaign?.counts?.remaining} (= 1,100 − ${200 - back.pending} − 200 − ${cap.remaining})`);
+  const readyBig = (afterOnly.batches ?? []).map((b) => b.ready);
+  ok(
+    readyBig.join(',') === [back.pending, 0, 200 - cap.remaining, 200, 200, 100].join(','),
+    `Send now stays on Batches 1 and 3–6, each with what it has left (${readyBig})`,
+  );
   const full = (await cr('GET', '/campaigns/daily-cap', { token: owner })).json;
   ok(full.remaining === 0, `the cap is now used up (${full.used} of ${full.cap})`);
 
-  console.log('TIMES FOR THE REST, BEHIND A BATCH SENT BY HAND');
-  // Batches 3–6 from tomorrow at 10:00, a day apart ("Reschedule the rest" sends exactly this).
+  console.log('TIMES FOR THE REST, WHILE BATCHES 1 AND 3 STILL HAVE STORES WAITING');
+  // Batches 4–6 from tomorrow at 10:00, a day apart ("Reschedule the rest" sends exactly this).
   const tomorrow = plusDays(kolkataToday(), 1);
   const rest = await cr('PATCH', `/campaigns/${big.id}/schedule`, {
     token: owner,
-    body: { batches: bb.slice(2).map((b, i) => ({ id: b.id, date: plusDays(tomorrow, i), time: '10:00' })) },
+    body: { batches: bb.slice(3).map((b, i) => ({ id: b.id, date: plusDays(tomorrow, i), time: '10:00' })) },
   });
-  const rb36 = (rest.json.batches ?? []).slice(2);
+  const rb46 = (rest.json.batches ?? []).slice(3);
   ok(
-    rest.status === 200 && rb36.map((b) => `${b.scheduled_date} ${b.scheduled_time}`).join(',') === [0, 1, 2, 3].map((i) => `${plusDays(tomorrow, i)} 10:00`).join(','),
-    `Batches 3–6 a day apart from ${tomorrow} 10:00`,
+    rest.status === 200 && rb46.map((b) => `${b.scheduled_date} ${b.scheduled_time}`).join(',') === [0, 1, 2].map((i) => `${plusDays(tomorrow, i)} 10:00`).join(','),
+    `Batches 4–6 a day apart from ${tomorrow} 10:00`,
   );
-  ok(rb36.every((b) => b.status === 'scheduled') && rest.json.campaign?.next_scheduled_at === null, 'but Batch 2, part sent by hand, is next: nothing goes by itself yet');
+  ok(
+    rb46.every((b) => b.status === 'scheduled') && rest.json.campaign?.next_scheduled_at === rb46[0]?.scheduled_at,
+    `Batch 4 goes by itself tomorrow, though Batches 1 and 3 still have stores waiting (${rest.json.campaign?.next_scheduled_at})`,
+  );
   const renamed = await cr('PATCH', `/campaigns/${big.id}`, { token: owner, body: { name: `Big ${run} renamed` } });
   const oldPatch = await cr('PATCH', `/campaigns/${big.id}`, { token: owner, body: { autoSend: false } });
   ok(renamed.status === 200 && renamed.json.campaign?.name === `Big ${run} renamed` && oldPatch.status === 400, `rename works; 0058's autoSend is a 400 (${renamed.status}, ${oldPatch.status})`);

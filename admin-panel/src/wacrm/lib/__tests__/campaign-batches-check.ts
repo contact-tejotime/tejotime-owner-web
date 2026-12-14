@@ -187,7 +187,8 @@ async function main() {
   eq(fitSchedule([], 2, "Asia/Kolkata", opened), defaultSchedule(2, "Asia/Kolkata", opened), "no edits: the defaults");
   eq(fitSchedule([null], 2, "Asia/Kolkata", opened), [null, null], "edited to by hand: a new batch is by hand too");
 
-  // Why a batch may not go at its time: batches go in order.
+  // Why a batch may not go at its time. Batches don't wait for each other (client 2026-12-14): the
+  // only note is a time that has passed, for every batch it applies to.
   const nowLocal = { date: "2026-12-12", time: "12:00" };
   eq(
     scheduleNotes(
@@ -198,8 +199,8 @@ async function main() {
       ],
       nowLocal,
     ),
-    [{ kind: "passed", first: true }, { kind: "passed", first: false }, null],
-    "two passed times: the first goes at once, the second right after it",
+    [{ kind: "passed" }, { kind: "passed" }, null],
+    "two passed times: both go at once",
   );
   eq(
     scheduleNotes(
@@ -210,20 +211,20 @@ async function main() {
       ],
       nowLocal,
     ),
-    [null, null, { kind: "after_by_hand", batch: 2 }],
-    "a batch after a by-hand one waits for it; a sent batch has no note",
+    [null, null, null],
+    "a batch after a by-hand one does not wait for it; a sent batch has no note",
   );
   eq(
     scheduleNotes(
       [
         { entry: { date: "2026-12-20", time: "10:00" }, gone: false },
         { entry: { date: "2026-12-18", time: "10:00" }, gone: false },
-        { entry: { date: "2026-12-21", time: "10:00" }, gone: false },
+        { entry: { date: "2026-12-11", time: "09:00" }, gone: false },
       ],
       nowLocal,
     ),
-    [null, { kind: "after_earlier", batch: 1 }, null],
-    "set earlier than the batch before: it goes after it",
+    [null, null, { kind: "passed" }],
+    "set earlier than the batch before: it goes at its own time; a passed time after a later one goes at once",
   );
 
   const schemasPath = `${process.cwd()}/src/modules/wacrm/campaigns.schemas.ts`;
