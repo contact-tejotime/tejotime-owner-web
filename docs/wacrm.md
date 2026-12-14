@@ -667,8 +667,31 @@ campaign. Stop it with the campaign's Pause or Cancel.
    - The page then offers **Send only N now** (sent again with `limit`) or **Wait**.
    - The customers' booking messages are not counted: they go from the customer sender, and their
      numbers are encrypted.
-4. **The message** is rendered with each store's current details. A media header is uploaded to Meta
-   again for each send, because Meta's media ids expire.
+4. **The message** is rendered with each store's current details. **The header file** (2026-12-14):
+   - **The first send uploads it** to Meta, and each message carries the media id Meta answers with.
+   - **Later sends reuse that id.** Every later batch, retry and Send now reuses the id while the
+     campaign's last upload is under **25 days** old (`HEADER_REUSE_DAYS`; Meta keeps a file 30 days)
+     and was the same file:
+     - the campaign's own file never changes;
+     - a template's sample can be replaced, and then the new file is uploaded;
+     - a public link is the campaign's for good.
+   - **Meta is asked first.** Before an id is reused, Meta is asked whether it still has the file
+     (`GET /<media id>`). Only "it doesn't exist" means a fresh upload. A check that gets no answer
+     reuses the id anyway.
+   - **Where the rule lives:** `reusableHeader` and `headerMediaIdOf` in `lib/wacrm-campaign.ts`,
+     and `campaignHeader` in `campaigns.service.ts`. The last upload is read from the campaign's
+     newest `whatsapp_batch` (`header_media_key`) and one of its messages' `components`, so there is
+     no new column.
+   - **Why:** on 2026-12-14 Meta answered every media upload from our number with HTTP 500 #131000
+     "Something went wrong", even a 1×1 test picture. Every Send now failed with "WhatsApp refused
+     the header file: Something went wrong", while the picture Batch 1 had uploaded on 12-11 was
+     still on Meta.
+   - **A refused upload** (broadcasts too) is logged with Meta's status, code and `fbtrace_id`
+     ("WhatsApp media upload failed"); nothing was logged before. It answers 502 `META_REFUSED`, in
+     words that say whose side it is on (`headerUploadError`): a 5xx or #131000 is "…could not take
+     the header file just now (Meta error 131000: …). The problem is on WhatsApp's side and nothing
+     was sent. Try again later.", and the trace id goes in `details`. Nothing is queued, so the
+     stores stay waiting and no try is used.
 5. **The write.** The batch and its messages are written in one transaction. The recipients become
    `sent`, with `message_id` set and `attempts + 1`, and the sender is poked.
 
@@ -1081,6 +1104,7 @@ id are set.
 | Campaigns, unit: `wacrm-campaign.test.ts` (51) + `wacrm-campaigns-routes.test.ts` (19) | `cd backend && npm test` | The pure rules: the batch split (1,100 / 200 = 200 × 5 + 100), what is left out and why, the daily limit and "send only N", every retry rule (131026 once after 24 h then Undeliverable, 131049 at 23 h vs 25 h, 131048, delivered never, 3 tries), the batch schedule (Batch 1 today or tomorrow around 10:00 in Kolkata and New York, a day apart across daylight saving, the local date not the UTC one, Reschedule the rest, a changed batch count, the retry batch's time); the routes' validation (the audience takes `template_id`, and `templateId` is a 400; a bad date or time, an unknown zone and 0058's `autoSend` are a 400), the times written per batch on create, `PATCH /schedule`'s rules (a zone change keeps the wall-clock time; `BATCH_STARTED`, 404, `CAMPAIGN_CLOSED`) and the `DAILY_LIMIT` / `NOT_NEXT_BATCH` shapes |
 | `npm run test:wacrm-campaigns` (432) | Repo root | The panel's copy of the batch split (`src/wacrm/lib/campaign-batches.ts`) and of the schedule rules (`src/wacrm/lib/campaign-schedule.ts`: "today" in 5 zones at 12 instants, the defaults, Reschedule the rest, a changed batch count, the notes) equal the backend's; and every request body the panel builds (`src/wacrm/lib/campaign-requests.ts`) passes the route's own definition (`backend/src/modules/wacrm/campaigns.schemas.ts`, all `.strict()`). It exists because the Contacts step sent `templateId` for `template_id`, and both its calls were a 400 ("Could not load the stores", 2026-12-11) |
 | `backend/scripts/smoke-wacrm-campaigns.mjs` | Running API started with `WHATSAPP_DAILY_CAP=250` + migrated throwaway DB it also reads and writes (header of the script); fresh API (it spends all 30 of the hour's batch sends) | §8a end to end: owner-only; 1,100 stores in Batches 1–6 with every exclusion counted; batches in order; the shared sender; signed statuses, Interested and Stop; every retry rule against the real database; Pause / Resume / Cancel / Duplicate; the daily limit and "send only N"; a time for each batch on the real clock (Batch 1 goes by itself; Batch 3, due too, waits behind a by-hand Batch 2 until it is sent), the batch order shown before creating, editing a time, a time zone change and the retry batch's time; not on Broadcasts or the Failed list, and on History with its campaign, whose Cancel there is refused |
+| `backend/scripts/smoke-wacrm-campaign-header.mjs` | Running API started with S3 pointed at the script's own bucket stand-in (`S3_ENDPOINT=http://127.0.0.1:8792`, `S3_FORCE_PATH_STYLE=true`, `S3_BUCKET=smoke`) + migrated throwaway DB it also reads and writes (header of the script); 9 of the hour's batch sends, so a fresh API or before `smoke-wacrm-campaigns.mjs` | §8a's header file (2026-12-14): the first send uploads the picture and sends Meta's id; with Meta refusing every upload (500 #131000, as it did) Send now still works on Batch 1's id, checked with Meta first; 25 days on it uploads again, and Meta's refusal is a 502 `META_REFUSED` in plain words with the trace id, the store still waiting; a file Meta no longer has is uploaded again; a template's replaced picture is uploaded again. On the code before the fix 11 of its 26 checks failed, Batch 2 with the very message the owner saw |
 | Regression | `smoke-whatsapp-marketing.mjs`, `smoke-whatsapp.mjs` | WhatsApp Messaging and the customer messages unchanged |
 
 Like every smoke script here, these refuse the database `backend/.env` points at (the live

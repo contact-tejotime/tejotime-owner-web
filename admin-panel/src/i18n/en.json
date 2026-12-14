@@ -1401,7 +1401,7 @@
       "lead.verification_changed": "Address check changed",
       "daily_limit": "Daily limit reached",
       "rate_limit": "Sending gap not yet passed",
-      "token_expired": "Mailbox login failed",
+      "token_expired": "Mailbox connection failed",
       "inbox.send_failing": "Mailbox keeps failing to send",
       "feature.error": "Feature error (AI or address checks)"
     },
