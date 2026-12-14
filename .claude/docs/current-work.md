@@ -1,6 +1,6 @@
 # Current work
 
-**Last updated:** 2026-12-12 · branch `paypal`.
+**Last updated:** 2026-12-14 · branch `paypal`.
 
 This is the living document. Update it when the state of play changes; the other five docs describe
 the system as designed, this one describes where it actually is.
@@ -8,6 +8,60 @@ the system as designed, this one describes where it actually is.
 ---
 
 ## 1. What is in flight
+
+### WACRM Campaigns: Send now no longer fails while Meta refuses uploads (2026-12-14, on `paypal`)
+
+- **What (owner, 2026-12-14):** production, campaign `2cf2a198…`: Batch 1's Send now (1 store left)
+  answered "Could not send: WhatsApp refused the header file: Something went wrong".
+- **Cause: Meta.** Every send uploaded the campaign's header picture to Meta again, and Meta's
+  `POST /<phone id>/media` answered **HTTP 500 #131000 "Something went wrong"** for every file from
+  the TejoTime number (+91 79907 17045).
+  - Reproduced with preprod's credentials: the real 351 KB JPEG, a 1×1 PNG, plain curl, and API
+    v23.0 and v24.0 all failed.
+  - The number itself reads CONNECTED, quality GREEN.
+  - The picture uploaded on 12-11 (`1688963866197236`) was still on Meta.
+  - No Meta incident was published. Trace ids for a Meta ticket: `A9LWdReJ9VKFQnQcTK9fBh7`,
+    `AGzIHTRW2PTW7QzDyTY_dGB`.
+  - Nothing was queued, so no store lost a try.
+- **Fix** (docs/wacrm.md §8a step 4):
+  - **Reuse:** a campaign reuses its last upload's media id while it is under 25 days old, the same
+    file, and still on Meta (`reusableHeader`, `campaignHeader`). There is no migration: the id is read
+    from the campaign's newest `whatsapp_batch` and its messages' `components`, so the production
+    campaign picks up Batch 1's 12-11 upload at once.
+  - **Logging:** refused uploads are now logged with Meta's code and `fbtrace_id`.
+  - **Wording:** the 502 says whose side the problem is on and that nothing was sent
+    (`headerUploadError`, broadcasts too).
+- **Tests:**
+  - **Unit:** `wacrm-campaign.test.ts` (the rule), `whatsapp-wacrm-client.test.ts` (the refusal's
+    fields and log) and the new `wacrm-header-upload.test.ts` (the words). Whole suite: 91 files,
+    1401 passed.
+  - **The new E2E script:** `smoke-wacrm-campaign-header.mjs`. It ran on a throwaway Postgres 16 in
+    Docker, with Meta and the bucket played by the script. 26 passed, 0 failed. On the code before the
+    fix, 11 failed, Batch 2 with the owner's exact message.
+  - **The existing E2E script:** `smoke-wacrm-campaigns.mjs` on the fix: 107 passed, 0 failed.
+- **Not changed:** a broadcast's Retry still uploads its header again (`broadcasts.service.ts`
+  `retryFailed`), so it fails the same way while Meta is refusing uploads.
+- **Deploy:** backend only. No migration, no env change.
+
+### MailCRM: no "Mailbox sync failed" for a short Zoho blip (2026-12-14, on `paypal`)
+
+- **What (owner, 2026-12-14):** production's Notifications showed three "Mailbox sync failed —
+  support@tejotime.com" (tag "Mailbox login failed") about 11–12 hours before 09:29 IST.
+- **Cause:** not the password or the settings. Preprod logged the same thing in the same window
+  (2026-12-13 15:20 and 15:40 UTC): "Failed to establish connection in required time", imapflow's
+  15-second connect timeout to `imappro.zoho.in`. Zoho, or the way to it, was out on and off for about an
+  hour, with good runs in between, and every run since has worked. Each good run cleared the error, so
+  each later failure counted as a new outage and posted a new notice.
+- **Fix** (`unibox/sync.ts`, `notifications.service.ts`; docs/mailcrm.md §5B.1):
+  - A server out of reach is told once nothing has synced for 30 minutes or three runs, once per outage.
+    A refused login, or a mailbox that never synced, is still told at once.
+  - The notice gives the minutes and the last error. Its tag is now "Mailbox connection failed".
+  - `535` no longer matches the digits of an address.
+- **Tests:** `tests/unit/mailcrm-sync-failure.test.ts` runs the real sync against a local server that
+  drops the connection, with the database stubbed. It failed on the old code (a notice 5 minutes after a
+  good run). No smoke script: the smoke scripts run with IMAP off, and there was no throwaway database
+  to hand.
+- **Deploy:** backend and admin panel. No migration, no env change.
 
 ### WACRM Campaigns' daily limit is 250 (2026-12-12, on `paypal`)
 

@@ -16,6 +16,7 @@ dayjs.extend(timezone);
  *     admin-panel/src/wacrm/lib/campaign-batches.ts, checked by `npm run test:wacrm-campaigns`);
  *   - who is left out (campaignExclusions);
  *   - how much of the daily cap is left (dailyQuota / pickWithinQuota);
+ *   - when a send re-uses the header file an earlier send uploaded (reusableHeader);
  *   - which failures may be retried, and when (retryVerdict);
  *   - each batch's date and time (defaultSchedule / extendSchedule / rescheduleFrom, 0059);
  *   - what a batch's status reads as (batchStatus).
@@ -133,6 +134,50 @@ export function pickWithinQuota<T extends { phone: string }>(items: readonly T[]
     out.push(it);
   }
   return out;
+}
+
+// ---- The header file ---------------------------------------------------------------------------
+
+/**
+ * How long a campaign re-uses the media id that its last send uploaded to Meta. Meta keeps an
+ * uploaded file for 30 days. The margin covers a batch still being sent, or retried, days after it
+ * was queued, because every message carries the id from its batch.
+ */
+export const HEADER_REUSE_DAYS = 25;
+
+/** The media id in a sent message's header (buildSendComponents' shape), if the header is a `kind`. */
+export function headerMediaIdOf(components: unknown, kind: 'image' | 'video' | 'document'): string | null {
+  if (!Array.isArray(components)) return null;
+  const header = components.find((c) => (c as { type?: unknown } | null)?.type === 'header') as
+    | { parameters?: { type?: unknown; [k: string]: unknown }[] }
+    | undefined;
+  const param = header?.parameters?.[0];
+  if (!param || param.type !== kind) return null;
+  const id = (param[kind] as { id?: unknown } | undefined)?.id;
+  return typeof id === 'string' && id ? id : null;
+}
+
+/**
+ * The media id to send this campaign's header with, without uploading the file again, or null for a
+ * fresh upload. Reused while the last send's upload is under HEADER_REUSE_DAYS old and was the same
+ * file:
+ *   - `wantKey` is the key of the file this send would upload, when it is our own: the campaign's
+ *     file (fixed at creation), or its template's sample, which an edit can replace. Compared with
+ *     the key the last send recorded.
+ *   - `wantKey` null means a public link. The campaign keeps its link for good, and each upload
+ *     copies it under a new key, so there is nothing to compare: any upload of this campaign's was it.
+ * Each upload is a call that can fail: on 2026-12-14 Meta refused every upload from our number with
+ * HTTP 500 #131000, and Send now failed while the file Batch 1 had uploaded was still on Meta.
+ */
+export function reusableHeader(
+  last: { sentAt: Date; key: string | null; mediaId: string | null } | null,
+  wantKey: string | null,
+  now: Date,
+): string | null {
+  if (!last?.mediaId) return null;
+  if (now.getTime() - last.sentAt.getTime() >= HEADER_REUSE_DAYS * 24 * 60 * 60 * 1000) return null;
+  if (wantKey !== null && last.key !== wantKey) return null;
+  return last.mediaId;
 }
 
 // ---- Retrying a failure ------------------------------------------------------------------------

@@ -62,6 +62,8 @@ interface MetaErrorBody {
     error_user_title?: string;
     error_user_msg?: string;
     error_data?: { details?: string };
+    /** Meta's id for this failure: what its support asks for. */
+    fbtrace_id?: string;
   };
 }
 
@@ -76,6 +78,8 @@ type GraphResult<T> =
       metaMessage?: string;
       /** A short title for WACRM's failed-message tooltip. */
       metaTitle?: string;
+      /** `fbtrace_id`, for a ticket with Meta's support. */
+      metaTrace?: string;
       network?: true;
     };
 
@@ -133,6 +137,7 @@ async function graphFetch<T>(
         metaCode: e?.code,
         metaMessage: e?.error_data?.details ?? e?.message,
         metaTitle: e?.error_user_title ?? e?.message,
+        metaTrace: e?.fbtrace_id,
       };
     }
     return { ok: true, status: res.status, json: (json ?? {}) as T };
@@ -455,11 +460,23 @@ export async function markWhatsAppRead(messageId: string, opts: { typing?: boole
 // Media
 // ---------------------------------------------------------------------------------------------
 
-export type MediaFailure = { ok: false; reason: 'disabled' | 'not_found' | 'too_large' | 'refused' | 'network'; message?: string };
+export type MediaFailure = {
+  ok: false;
+  reason: 'disabled' | 'not_found' | 'too_large' | 'refused' | 'network';
+  message?: string;
+  /** For a refusal: Meta's HTTP status, error code and `fbtrace_id`. */
+  status?: number;
+  metaCode?: number;
+  trace?: string;
+};
 
 /**
  * Uploads bytes to Meta and returns a media id usable in any message for ~30 days. Broadcasts use
  * this for header media: a batch can outlive a signed S3 link, never a Meta media id.
+ *
+ * A refusal is logged with Meta's code and trace id. Nothing was logged before, so on 2026-12-14,
+ * when Meta answered every upload from our number with HTTP 500 #131000 "Something went wrong", the
+ * server's logs showed nothing at all.
  */
 export async function uploadWhatsAppMedia(input: {
   bytes: Uint8Array;
@@ -479,7 +496,23 @@ export async function uploadWhatsAppMedia(input: {
   });
   if (result.ok && result.json.id) return { ok: true, id: result.json.id };
   if (!result.ok && result.network) return { ok: false, reason: 'network' };
-  return { ok: false, reason: 'refused', message: result.ok ? 'no media id' : result.metaMessage };
+  const failure: MediaFailure = result.ok
+    ? { ok: false, reason: 'refused', message: 'no media id', status: result.status }
+    : { ok: false, reason: 'refused', message: result.metaMessage, status: result.status, metaCode: result.metaCode, trace: result.metaTrace };
+  // `metaCode`, not `code`: the logger redacts `*.code`.
+  logger.error(
+    {
+      status: failure.status,
+      metaCode: failure.metaCode,
+      error: failure.message,
+      fbtraceId: failure.trace,
+      mimeType: input.mimeType,
+      bytes: input.bytes.byteLength,
+      what: 'media_upload',
+    },
+    'WhatsApp media upload failed',
+  );
+  return failure;
 }
 
 /** Resolves an inbound media id to Meta's short-lived, authenticated download URL. */

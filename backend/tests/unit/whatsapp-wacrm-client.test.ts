@@ -253,6 +253,38 @@ describe('media', () => {
     expect(form.get('type')).toBe('image/png');
     expect((form.get('file') as File).size).toBe(3);
   });
+
+  it("keeps Meta's status, code and trace id when it refuses an upload (2026-12-14: 500 #131000)", async () => {
+    const fetchMock = okJson(
+      {
+        error: {
+          message: '(#131000) Something went wrong',
+          code: 131000,
+          type: 'OAuthException',
+          error_data: { messaging_product: 'whatsapp', details: 'Something went wrong' },
+          fbtrace_id: 'A9LWdReJ9VKFQnQcTK9fBh7',
+        },
+      },
+      500,
+    );
+    vi.stubGlobal('fetch', fetchMock as typeof fetch);
+    const { logger } = await import('../../src/config/logger');
+    const logged = vi.spyOn(logger, 'error');
+    const { uploadWhatsAppMedia } = await import('../../src/integrations/whatsapp');
+    expect(await uploadWhatsAppMedia({ bytes: new Uint8Array([1, 2, 3]), mimeType: 'image/png', filename: 'h.png' })).toEqual({
+      ok: false,
+      reason: 'refused',
+      message: 'Something went wrong',
+      status: 500,
+      metaCode: 131000,
+      trace: 'A9LWdReJ9VKFQnQcTK9fBh7',
+    });
+    // Logged, with the code under a name the logger does not redact.
+    expect(logged).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 500, metaCode: 131000, fbtraceId: 'A9LWdReJ9VKFQnQcTK9fBh7', what: 'media_upload', bytes: 3 }),
+      'WhatsApp media upload failed',
+    );
+  });
 });
 
 describe('whatsappPhoneHealth', () => {

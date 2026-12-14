@@ -394,6 +394,16 @@ export async function checkVariables(
   return keys;
 }
 
+/** The header file a send uses: the one given (ours or a public link), else the template's sample. '' for none. */
+export function headerSource(template: TemplateRow, source: string | null | undefined): string {
+  return source?.trim() || (template.header_media_key ? `${OWN_MEDIA_PREFIX}${template.header_media_key}` : '');
+}
+
+/** The bucket key behind one of our own `/api/wacrm/media/<key>` paths; null for a public link. */
+export function ownMediaKey(source: string): string | null {
+  return source.startsWith(OWN_MEDIA_PREFIX) ? decodeURIComponent(source.slice(OWN_MEDIA_PREFIX.length)) : null;
+}
+
 /**
  * A media header's file, uploaded to Meta once for the whole broadcast. The source is the file the
  * wizard sent (our own upload or a public link), else the template's own sample.
@@ -401,16 +411,32 @@ export async function checkVariables(
 export async function prepareHeader(template: TemplateRow, source: string | null | undefined): Promise<{ key: string | null; mediaId?: string }> {
   const kind = template.header_type;
   if (!isMediaHeaderKind(kind)) return { key: null };
-  const src = source?.trim() || (template.header_media_key ? `${OWN_MEDIA_PREFIX}${template.header_media_key}` : '');
+  const src = headerSource(template, source);
   if (!src) throw Errors.validation(`This template has ${kind === 'image' ? 'an image' : `a ${kind}`} header: add the file to send with it.`);
   const file = await loadHeaderFile(kind, src, 'outbound');
   const upload = await uploadWhatsAppMedia({ bytes: file.bytes, mimeType: file.mime, filename: `header.${file.ext}` });
   if (!upload.ok) {
     if (upload.reason === 'disabled') assertSendingReady();
-    if (upload.reason === 'network') throw new AppError(502, 'META_UNREACHABLE', 'Could not reach WhatsApp to upload the header. Try again.');
-    throw new AppError(502, 'META_REFUSED', `WhatsApp refused the header file${upload.message ? `: ${upload.message}` : '.'}`);
+    if (upload.reason === 'network') throw new AppError(502, 'META_UNREACHABLE', 'Could not reach WhatsApp to upload the header. Nothing was sent. Try again.');
+    throw headerUploadError(upload);
   }
   return { key: file.key, mediaId: upload.id };
+}
+
+/**
+ * Meta's refusal of a header upload, in words that say whose side it is on. "WhatsApp refused the
+ * header file: Something went wrong" (all the page said on 2026-12-14) read like a bad file, when
+ * Meta was failing every upload, even a 1×1 test picture, with HTTP 500 #131000.
+ */
+export function headerUploadError(upload: { status?: number; metaCode?: number; message?: string; trace?: string }): AppError {
+  const meta = upload.metaCode !== undefined ? `Meta error ${upload.metaCode}` : 'Meta';
+  const said = upload.message ? `${meta}: ${upload.message}` : meta;
+  const theirSide = (upload.status !== undefined && upload.status >= 500) || upload.metaCode === 131000;
+  const message = theirSide
+    ? `WhatsApp could not take the header file just now (${said}). The problem is on WhatsApp's side and nothing was sent. Try again later.`
+    : `WhatsApp refused the header file (${said}). Nothing was sent.`;
+  const details = upload.trace ? [{ field: 'fbtrace_id', rule: upload.trace, message: "Meta's trace id, for its support" }] : undefined;
+  return new AppError(502, 'META_REFUSED', message, details);
 }
 
 /** `<PUBLIC_WEB_URL>/<phone>/r`, the review short link (as sms-dispatch.ts builds it for customers). */
