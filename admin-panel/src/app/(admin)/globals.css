@@ -4062,10 +4062,59 @@ a.btn-ghost {
 .mc-leads-table tr.selected td {
   background: var(--primary-soft);
 }
-/* Custom fields, edited in place: the value reads as text until hovered or focused. */
+/* The leads tables are wider than the page (a campaign's custom fields such as City and Company,
+   then Enrolled, Sending, Interest), and a page holds 100 rows. In a plain .table-wrap the sideways
+   scrollbar sat under the last row, and macOS hides it until you scroll anyway, so Company read as
+   cut off with no way across. Held to the window's height, the box keeps its own scrollbar on
+   screen and the heading row pinned while the rows scroll; the bar is drawn, not overlaid, so it
+   always shows. */
+.mc-table-scroll {
+  max-height: max(320px, calc(100vh - 200px));
+  overflow: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-card);
+}
+.mc-table-scroll thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface-card);
+  /* A collapsed table's borders belong to the table, so a pinned cell would leave its line behind. */
+  box-shadow: inset 0 -1px 0 var(--border-subtle);
+}
+.mc-table-scroll::-webkit-scrollbar {
+  width: 12px;
+  height: 12px;
+}
+.mc-table-scroll::-webkit-scrollbar-track,
+.mc-table-scroll::-webkit-scrollbar-corner {
+  background: var(--gray-100);
+}
+.mc-table-scroll::-webkit-scrollbar-thumb {
+  background: var(--gray-300);
+  border: 3px solid var(--gray-100);
+  border-radius: var(--radius-pill);
+}
+.mc-table-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--gray-400);
+}
+/* Firefox only: in Chrome the standard properties would switch off the drawn bar above. */
+@supports not selector(::-webkit-scrollbar) {
+  .mc-table-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: var(--gray-300) var(--gray-100);
+  }
+}
+/* Custom fields, edited in place: the value reads as text until hovered or focused. The table
+   scrolls sideways (.mc-table-scroll), so these and the name are given room instead of being
+   squeezed to their longest word: a business name took four lines. */
 .mc-cell-custom {
-  min-width: 120px;
-  max-width: 200px;
+  min-width: 160px;
+  max-width: 220px;
+}
+.mc-leads-table .mc-col-name {
+  min-width: 200px;
 }
 .mc-cell-edit {
   display: block;
@@ -5909,4 +5958,30 @@ details.mc-block > summary {
   .mc-tip-body {
     padding-left: 14px;
   }
+}
+
+/* A campaign's Batches tab (0060, owner 2026-12-14). */
+.mc-batch-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 16px;
+  margin-bottom: 12px;
+}
+.mc-batch-head p {
+  margin: 0;
+}
+.mc-batch-next {
+  font-weight: 600;
+  color: var(--text-strong);
+}
+.mc-batch-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.mc-batches > .hint {
+  margin-top: 10px;
 }

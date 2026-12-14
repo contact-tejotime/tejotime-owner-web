@@ -436,7 +436,7 @@ export default function LeadsView({ initialTab, initialPage, initialCounts }: { 
       {!loading && items.length === 0 ? (
         <p className="empty-note">{filtered || bad ? l.noMatch : l.empty}</p>
       ) : (
-        <div className={`table-wrap ${loading ? "mc-stale" : ""}`}>
+        <div className={`table-wrap mc-table-scroll ${loading ? "mc-stale" : ""}`}>
           <table className="store-table mc-leads-table">
             <thead>
               <tr>
@@ -464,7 +464,7 @@ export default function LeadsView({ initialTab, initialPage, initialCounts }: { 
                       {x.email}
                     </Link>
                   </td>
-                  <td>{x.name || <span className="mc-muted">—</span>}</td>
+                  <td className="mc-col-name">{x.name || <span className="mc-muted">—</span>}</td>
                   <td>
                     <span className="mc-badges">
                       {x.campaigns.slice(0, 3).map((c) => (

@@ -12,7 +12,7 @@ import McConfirm from "./McConfirm";
 import FilterPill from "./FilterPill";
 import { enrollmentBadge, notStarted, providerBadge } from "./campaign-utils";
 import { ENROLLMENT_STATUSES, LEAD_INTERESTS } from "./types";
-import type { AddPreview, AddResult, Campaign, CampaignLead, CampaignLeadPage, LeadFilterCounts, NewLead, Step } from "./types";
+import type { AddPreview, AddResult, Campaign, CampaignBatch, CampaignBatches, CampaignLead, CampaignLeadPage, LeadFilterCounts, NewLead, Step } from "./types";
 
 const PAGE_SIZE = 100;
 /** Files above this go through the background import, which survives a restart and reports progress. */
@@ -26,8 +26,10 @@ interface Filters {
   opened: YesNo;
   clicked: YesNo;
   replied: YesNo;
+  /** One batch's id; "" = every batch. */
+  batchId: string;
 }
-const NO_FILTERS: Filters = { status: "all", interest: "all", opened: "all", clicked: "all", replied: "all" };
+const NO_FILTERS: Filters = { status: "all", interest: "all", opened: "all", clicked: "all", replied: "all", batchId: "" };
 
 /** Who is selected: a list of ids, or "everything matching the filters" minus some. */
 interface Selection {
@@ -52,11 +54,14 @@ type Review =
 export default function CampaignLeads({
   campaign,
   steps,
+  batchFilter,
   onChanged,
   onShowQueue,
 }: {
   campaign: Campaign;
   steps: Step[];
+  /** Opened from the Batches tab: start on that batch's leads. */
+  batchFilter: string | null;
   onChanged: () => void;
   onShowQueue: (email: string) => void;
 }) {
@@ -65,7 +70,8 @@ export default function CampaignLeads({
   const [page, setPage] = useState<CampaignLeadPage | null>(null);
   const [counts, setCounts] = useState<LeadFilterCounts | null>(null);
   const [pageNo, setPageNo] = useState(1);
-  const [filters, setFilters] = useState<Filters>(NO_FILTERS);
+  const [filters, setFilters] = useState<Filters>({ ...NO_FILTERS, batchId: batchFilter ?? "" });
+  const [batches, setBatches] = useState<CampaignBatch[]>([]);
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -93,7 +99,8 @@ export default function CampaignLeads({
     return () => clearTimeout(id);
   }, [query]);
 
-  const filterQuery = useMemo(() => ({ q: search, ...filters }), [search, filters]);
+  // "Every batch" is left out: the API takes only a batch id there.
+  const filterQuery = useMemo(() => ({ q: search, ...filters, batchId: filters.batchId || undefined }), [search, filters]);
   // Loading = the rows shown are not yet those of the current filters and page.
   const requestKey = JSON.stringify([filterQuery, pageNo]);
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
@@ -105,10 +112,12 @@ export default function CampaignLeads({
     return Promise.all([
       mcFetch<CampaignLeadPage>(`campaigns/${campaign.id}/leads/page`, { query: { ...filterQuery, page: pageNo, pageSize: PAGE_SIZE } }),
       mcFetch<LeadFilterCounts>(`campaigns/${campaign.id}/leads/counts`),
+      mcFetch<CampaignBatches>(`campaigns/${campaign.id}/batches`),
     ])
-      .then(([p, c]) => {
+      .then(([p, c, b]) => {
         setPage(p);
         setCounts(c);
+        setBatches(b.batches);
         setError(null);
       })
       .catch((e) => setError(errorMessage(e)))
@@ -420,6 +429,19 @@ export default function CampaignLeads({
               </select>
             </label>
           ))}
+          {(batches.length > 1 || filters.batchId !== "") && (
+            <label className="mc-inline-field">
+              <span>{l.filters.batch}</span>
+              <select value={filters.batchId} onChange={(e) => changeFilters({ batchId: e.target.value })}>
+                <option value="">{l.filters.any}</option>
+                {batches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {format(l.filters.batchOption, { n: b.number, count: b.leads })}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           {filtered && (
             <button
               type="button"
@@ -461,7 +483,7 @@ export default function CampaignLeads({
       {!loading && items.length === 0 ? (
         <p className="empty-note">{filtered ? l.noMatch : l.empty}</p>
       ) : (
-        <div className={`table-wrap ${loading ? "mc-stale" : ""}`}>
+        <div className={`table-wrap mc-table-scroll ${loading ? "mc-stale" : ""}`}>
           <table className="store-table mc-leads-table">
             <thead>
               <tr>
@@ -478,6 +500,7 @@ export default function CampaignLeads({
                   <th key={k}>{k}</th>
                 ))}
                 <th>{l.cols.enrolled}</th>
+                <th>{l.cols.batch}</th>
                 <th>{l.cols.sending}</th>
                 <th>{l.cols.interest}</th>
                 <th aria-label={l.cols.actions} />
@@ -494,7 +517,7 @@ export default function CampaignLeads({
                       {x.email}
                     </button>
                   </td>
-                  <td>{x.name || <span className="mc-muted">—</span>}</td>
+                  <td className="mc-col-name">{x.name || <span className="mc-muted">—</span>}</td>
                   <td className="mc-nowrap">
                     <span className={`badge ${enrollmentBadge(x.status)}`}>{t.mailcrm.leadStatus[x.status]}</span>
                     <span className="mc-flags">
@@ -526,6 +549,7 @@ export default function CampaignLeads({
                     </td>
                   ))}
                   <td className="mc-nowrap mc-muted">{dateTime(x.enrolledAt)}</td>
+                  <td className="mc-nowrap mc-muted">{x.batchNo ?? "—"}</td>
                   <td>
                     <button
                       type="button"
@@ -610,8 +634,9 @@ function addedText(added: number, already: number, errors: number, waiting: bool
   let s = plural(added, l.addedOne, l.added);
   if (already) s += ` · ${format(l.alreadyIn, { n: already })}`;
   if (errors) s += ` · ${format(l.addErrors, { n: errors })}`;
-  // Not started: they are queued (and emailed) only once the campaign is started.
-  if (added && waiting) s += `. ${l.waitForStart}`;
+  // New leads go into batches (0060): they are queued when their batch goes, and not before the
+  // campaign is started.
+  if (added) s += `. ${waiting ? l.waitForStart : l.waitForBatch}`;
   return s;
 }
 

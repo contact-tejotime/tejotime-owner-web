@@ -1,7 +1,7 @@
 import { env } from '../../config/env';
 import { exec, many, one } from '../../db/pool';
 import { Errors } from '../../domain/errors';
-import { ELIGIBLE_SQL } from './campaign-lead-status';
+import { ELIGIBLE_SQL, RELEASED_SQL } from './campaign-lead-status';
 import { likePattern } from './campaigns.service';
 import { activeJobsOfKind } from './jobs';
 import { queueMode, schedulingStrategy } from './queue/planner';
@@ -366,7 +366,7 @@ export async function scheduleStatus() {
        join mailcrm_lead l on l.id = cl.lead_id
        join mailcrm_campaign c on c.id = q.campaign_id
        join mailcrm_mailbox m on m.id = q.mailbox_id
-      where not c.paused and not m.paused and not m.detached and ${ELIGIBLE_SQL}`,
+      where not c.paused and not m.paused and not m.detached and ${ELIGIBLE_SQL} and ${RELEASED_SQL}`,
   );
   return {
     testMode: (await getSetting<boolean>(SETTING.testMode, false)) === true,

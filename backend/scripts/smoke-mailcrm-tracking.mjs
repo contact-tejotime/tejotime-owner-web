@@ -23,7 +23,7 @@
 // About two minutes: the sender looks for due emails once a minute. Its campaign is deleted at the
 // end and the mailbox goes back to 50 a day, 5 minutes apart, 180 s jitter, its old columns blank.
 import http from 'node:http';
-import { BASE, MAILBOX, call, checks, mc, openSmokeDb, ownerLogin, parseMail, standInSmtp, waitFor } from './smoke-mailcrm-lib.mjs';
+import { BASE, MAILBOX, call, checks, mc, openSmokeDb, ownerLogin, parseMail, releaseBatches, standInSmtp, waitFor } from './smoke-mailcrm-lib.mjs';
 
 const { db, q } = openSmokeDb();
 const t = checks();
@@ -154,6 +154,8 @@ async function main() {
   );
 
   const add = await mc('POST', `/campaigns/${campaign}/leads`, { token: owner, body: [{ email: LEAD, name: 'Link Lead' }] });
+  // Since batches (0060) a new lead waits for its batch's time: Send now hands it to the planner.
+  if (add.status === 200) await releaseBatches(owner, campaign);
   ok(add.status === 200 && add.json.added === 1, `a lead is added to a campaign with opens and clicks tracked (${add.status})`);
   const log = await waitFor(() => logOf(campaign, LEAD), 3 * 60_000, 3000);
   ok(!!log, 'the email went out (no relay to register its links with first)');

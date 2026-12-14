@@ -15,6 +15,8 @@
 // wrong-password checks put wrongpw@fake.test into the sender's 15-minute login cooldown, which is
 // kept in the API's memory (credentials.ts), so the "refused login pauses its mailbox" step below
 // never gets its send and the whole SENDING wait times out (seen 2026-12-11, run straight after it).
+// smoke-mailcrm-campaigns.mjs does the same with its test send from wrongpw@fake.test (any refused
+// login starts the cooldown, transport.ts), so don't run the two together either (seen 2026-12-14).
 //
 // It takes about 10 minutes: the mailbox waits a minute between two sends, and the sender looks for
 // due emails once a minute, exactly as in production. Each campaign it creates is deleted at the
@@ -53,6 +55,7 @@ import {
   openSmokeDb,
   ownerLogin,
   parseMail,
+  releaseBatches,
   sleep,
   standInSmtp,
   waitFor,
@@ -193,9 +196,13 @@ async function main() {
       { email: BOUNCER, name: 'Nobody', customData: { company: 'Void' } },
     ],
   });
-  ok(add.status === 200 && add.json.added === 3 && add.json.queuedForScheduling === 3, `3 leads added and sent to the planner (${add.status}, ${add.json.added})`);
+  ok(add.status === 200 && add.json.added === 3 && add.json.queuedForScheduling === 0, `3 leads added; they wait for their batch (${add.status}, ${add.json.added})`);
+  // Since batches (0060) a new lead waits for its batch's time: Send now hands them to the planner.
+  const sentA = await releaseBatches(owner, campaignA);
+  ok(sentA === 3, `Send now on their batch sends the 3 leads to the planner (${sentA})`);
   const addB = await mc('POST', `/campaigns/${campaignB}/leads`, { token: owner, body: [{ email: AUTHFAIL, name: 'Auth Fail' }] });
   ok(addB.status === 200 && addB.json.added === 1, `1 lead added to the refused-login campaign (${addB.status})`);
+  await releaseBatches(owner, campaignB);
 
   const planned = await waitFor(async () => {
     const [r] = await q(
@@ -403,6 +410,7 @@ async function main() {
     ],
   });
   ok(addD.status === 200 && addD.json.added === 3, `3 leads added behind the hook (${addD.status})`);
+  await releaseBatches(owner, campaignD);
   const hookDone = await waitFor(async () => {
     const leads = await q(
       `select l.email, l.pre_send_decision as d, l.pre_send_check as c, cl.id as cl, cl.sending_paused as paused
@@ -444,6 +452,7 @@ async function main() {
   const campaignC = await newCampaign(`Smoke test mode ${run}`, box.id, [{ subject: 'Simulated {{name}}', body: 'Nobody gets this.' }]);
   const addC = await mc('POST', `/campaigns/${campaignC}/leads`, { token: owner, body: [{ email: SIMULATED, name: 'Sim' }] });
   ok(addC.status === 200 && addC.json.added === 1, `a lead added to a third campaign (${addC.status})`);
+  await releaseBatches(owner, campaignC);
   const sim = await waitFor(async () => (await logsOf(campaignC, SIMULATED)).find((l) => l.message_id), 3 * 60_000, 3000);
   ok(!!sim && /@test\.local>$/.test(sim.message_id) && /^test-thread-/.test(sim.thread_id ?? ''), `the send is recorded as simulated (${sim?.message_id}, ${sim?.thread_id})`);
   ok(mailTo(SIMULATED).length === 0, 'and nothing reached the SMTP server');

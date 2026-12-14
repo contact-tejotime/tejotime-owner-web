@@ -173,6 +173,8 @@ export interface Campaign {
   sendFirstAsText: boolean;
   sendAllAsText: boolean;
   customSequenceMode: SequenceMode;
+  /** Leads per batch (0060, owner 2026-12-14): 1–10,000, 500 by default. */
+  batchSize: number;
   createdAt: string;
   updatedAt: string;
   stats: CampaignStats;
@@ -273,6 +275,8 @@ export interface CampaignLead {
   interest: LeadInterest | null;
   customData: Record<string, unknown>;
   enrolledAt: string;
+  /** The lead's batch; null for a lead enrolled before batches. */
+  batchNo: number | null;
   stage: "none" | "complete" | "step";
   /** The next step to send, 1-based. */
   stageStep: number | null;
@@ -315,6 +319,8 @@ export interface LeadFilters {
   clicked?: "yes" | "no";
   replied?: "yes" | "no";
   verification?: string;
+  /** One batch of the campaign. */
+  batchId?: string;
 }
 
 export interface NewLead {
@@ -340,7 +346,45 @@ export interface AddResult {
   errors: number;
   results: { email: string; status: "added" | "already_enrolled" | "error"; leadId?: string; detail?: string }[];
   verificationQueued: boolean;
+  /** Always 0 since batches (0060): a new lead waits for its batch's time or Send now. */
   queuedForScheduling: number;
+}
+
+// ---- Batches (0060, owner 2026-12-14; docs/mailcrm.md §5A.7) ----
+
+export type BatchStatus = "scheduled" | "manual" | "sending" | "done" | "paused";
+
+export interface CampaignBatch {
+  id: string;
+  number: number;
+  leads: number;
+  /** Leads that have had their first email of this campaign. */
+  firstSent: number;
+  /** Leads that can be sent to and haven't had their first email yet. */
+  waiting: number;
+  scheduledAt: string | null;
+  /** In the campaign's zone; null for a Manual batch. */
+  date: string | null;
+  time: string | null;
+  releasedAt: string | null;
+  releasedBy: "time" | "manual" | "existing" | null;
+  status: BatchStatus;
+  /** For a Manual batch: the time "Set a time" starts on. */
+  suggested: { date: string; time: string } | null;
+}
+
+export interface CampaignBatches {
+  campaignId: string;
+  batchSize: number;
+  /** The zone the times are in: the campaign's, or UTC. */
+  timezone: string;
+  campaignState: "not_started" | "paused" | "running";
+  batches: CampaignBatch[];
+  next: { id: string; number: number; scheduledAt: string | null } | null;
+  /** Leads in batches not yet sent. */
+  waitingLeads: number;
+  /** Send now only: how many of the batch's leads went to the planner. */
+  queued?: number;
 }
 
 export interface PreviewResult {
