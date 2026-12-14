@@ -162,7 +162,8 @@ export function StepBatches({
   }, [order.ids, stores, batches, size]);
   const first = fitted[0] ?? null;
   const last = fitted.length ? fitted[fitted.length - 1] : null;
-  const firstPassed = notes[0]?.kind === 'passed';
+  // Any batch whose time has passed goes when the campaign is created: batches don't wait for each other.
+  const anyPassed = notes.some((n) => n?.kind === 'passed');
 
   const set = (patch: Partial<BatchSettings>) => onChange({ ...settings, ...patch });
   const timesValid = scheduleValid(fitted);
@@ -270,7 +271,7 @@ export function StepBatches({
         </div>
         {batches.some((b) => b > cap) && <p className="text-xs text-muted-foreground">{t('capHint', { cap })}</p>}
         <CostBreakdown cost={preview?.cost ?? null} loading={false} embedded />
-        {firstPassed ? (
+        {anyPassed ? (
           <p className="flex items-center gap-1.5 text-xs text-amber-700">
             <Info className="h-3.5 w-3.5 shrink-0" />
             {tSchedule('notes.passed_create')}

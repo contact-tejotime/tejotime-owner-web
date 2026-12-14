@@ -441,7 +441,7 @@ export type CampaignBatchStatus = 'pending' | 'scheduled' | 'sending' | 'done' |
  *   done       nothing of it is left to send (some may have failed: that is the counts' job)
  *   cancelled  the campaign was cancelled before any of it went
  *   paused     the campaign is paused with some of it left
- *   scheduled  some of it is left and it has a time: it goes by itself (in order, 0059)
+ *   scheduled  some of it is left and it has a time: it goes by itself at that time (0059)
  *   pending    some of it is left and it has no time: it waits for "Send now"
  */
 export function batchStatus(

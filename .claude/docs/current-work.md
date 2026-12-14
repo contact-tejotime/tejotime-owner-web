@@ -9,6 +9,40 @@ the system as designed, this one describes where it actually is.
 
 ## 1. What is in flight
 
+### WACRM Campaigns: any batch may go; the daily limit still holds (2026-12-14, on `paypal`)
+
+- **What (owner, 2026-12-14):** with 1 store left in Batch 1, Batch 2's Send now was refused ("Send
+  Batch 1 first: batches go in order", 409 `NOT_NEXT_BATCH`). The owner wants any batch sendable, and
+  the 250 daily limit kept: 200 from Batch 2 and 1 from Batch 1 today, so Batch 3 sends only 49.
+- **Client choices:**
+  - **Every batch on its own:** Send now works on any batch with a store ready, and a timed batch goes
+    at its time even if an earlier batch still has stores waiting or is by hand. When several are due
+    at once, the lower batch number goes first, within the limit.
+  - **Over the limit:** the dialog stays as it was ("Only 49 of 200 fit today": Send only 49 now /
+    Wait).
+- **Built** (docs/wacrm.md §8a, Send now step 1 and "The schedule"):
+  - `sendBatch` no longer checks the order. A batch with nothing ready is 409 `NOTHING_TO_SEND`, naming
+    the batch.
+  - `readyBatches` replaces `nextBatch`. The sweep sends every due batch, lowest number first, each
+    within the limit (`TOP_UP_MIN` unchanged).
+  - The campaign's next time is the earliest time of a batch with stores left; a by-hand batch no
+    longer hides it.
+  - Each batch row gains `ready`, and the panel shows Send now wherever it is above 0. `next_batch_id`
+    stays in the answer for a panel from before.
+  - The wizard and campaign page lose the "waits behind Batch N" notes; only "its time has passed" is
+    left. The schedule subtitle says batches go on their own.
+- **Tests:**
+  - **Unit:** `wacrm-campaigns-routes.test.ts` (Batch 2 held only by the daily limit; `NOTHING_TO_SEND`
+    names the batch) and `wacrm-campaign.test.ts` (250 with 201 used: 49 left). Whole suite: 91 files,
+    1403 passed.
+  - **Panel:** `npm run test:wacrm-campaigns` 432 passed, 0 failed; `check:wacrm` clean.
+  - **E2E:** `smoke-wacrm-campaigns.mjs`, extended (Batch 2 while Batch 1 has stores waiting, then
+    Batch 3 gets only what is left; Batch 3 goes by itself while the by-hand Batch 2 waits). On a
+    throwaway Postgres 16: 106 passed, 0 failed. On the code before the change: 22 failed, among them
+    "Batch 2 … 409 Send Batch 1 first: batches go in order". `smoke-wacrm-campaign-header.mjs`: 26
+    passed, 0 failed.
+- **Deploy:** backend and admin panel. No migration, no env change.
+
 ### WACRM Campaigns: Send now no longer fails while Meta refuses uploads (2026-12-14, on `paypal`)
 
 - **What (owner, 2026-12-14):** production, campaign `2cf2a198…`: Batch 1's Send now (1 store left)

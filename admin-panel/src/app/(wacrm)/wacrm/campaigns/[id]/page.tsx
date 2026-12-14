@@ -85,9 +85,16 @@ function slotOf(b: CampaignBatch): ScheduleEntry {
   return b.scheduled_date && b.scheduled_time ? { date: b.scheduled_date, time: b.scheduled_time } : null;
 }
 
-/** The batch that goes next: the first with stores left (it may have started and be topping up). */
+/**
+ * The batch that goes next by itself: the earliest time among batches with stores left (one may have
+ * started and be topping up). Batches don't wait for each other (2026-12-14), so a by-hand batch is
+ * "next" only when no batch with stores left has a time.
+ */
 function upcomingBatch(batches: CampaignBatch[]): CampaignBatch | null {
-  return batches.find((b) => b.counts.remaining > 0 && b.status !== 'cancelled') ?? null;
+  const left = batches.filter((b) => b.counts.remaining > 0 && b.status !== 'cancelled');
+  const timed = left.filter((b) => b.scheduled_at !== null);
+  if (timed.length === 0) return left[0] ?? null;
+  return timed.reduce((a, b) => (new Date(b.scheduled_at!).getTime() < new Date(a.scheduled_at!).getTime() ? b : a));
 }
 
 function StatCard({ label, value, icon, color }: { label: string; value: number; icon: React.ReactNode; color: string }) {
@@ -440,7 +447,7 @@ export default function CampaignDetailPage() {
   const canCancel = campaign.status !== 'cancelled' && campaign.status !== 'completed';
   const retryAllCount = detail.retry.now + detail.retry.after;
   const running = campaign.status === 'active' || campaign.status === 'draft';
-  // Why a batch may not go at its time (batches go in order). Only while the campaign runs: paused,
+  // A batch whose time has passed (it goes within the minute). Only while the campaign runs: paused,
   // nothing goes; the Resume dialog speaks for a time that passed meanwhile.
   const notes = running
     ? scheduleNotes(
@@ -555,7 +562,6 @@ export default function CampaignDetailPage() {
 
       <BatchTable
         batches={detail.batches}
-        nextBatchId={detail.next_batch_id}
         canSend={canAct}
         canEditTimes={canAct && (running || campaign.status === 'paused')}
         notes={notes}

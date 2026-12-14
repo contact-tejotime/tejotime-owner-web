@@ -4,9 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
  * WACRM Campaigns' API (/admin/wacrm/campaigns*, docs/wacrm.md "Campaigns") through the real admin
- * router and error handler, with the database stubbed by SQL text. Proves the validation and the
- * two refusals the page builds on: NOT_NEXT_BATCH (batches go in order) and DAILY_LIMIT (with the
- * numbers the "Send only N now" prompt reads). 401/403 for every route is wacrm-routes.test.ts's
+ * router and error handler, with the database stubbed by SQL text. Proves the validation, that any
+ * batch may be sent (batches stopped going in order on 2026-12-14: NOT_NEXT_BATCH is gone), and the
+ * refusals the page builds on: NOTHING_TO_SEND, and DAILY_LIMIT (with the numbers the "Send only N
+ * now" prompt reads). 401/403 for every route is wacrm-routes.test.ts's
  * job (it walks the router). The real SQL and the whole flow: scripts/smoke-wacrm-campaigns.mjs.
  */
 
@@ -375,17 +376,56 @@ describe('WACRM campaigns API', { timeout: 60_000 }, () => {
     expect(wrong.body.error.code).toBe('VALIDATION_ERROR');
   });
 
-  it('batches go in order: Send now on Batch 2 while Batch 1 waits is NOT_NEXT_BATCH', async () => {
+  // The client, 2026-12-14: Batch 1 had one store left, and Send now on Batch 2 was NOT_NEXT_BATCH.
+  // Batch 2 now goes; only the daily limit can hold it, as it holds every batch.
+  it('any batch may go: Send now on Batch 2 while Batch 1 still has a store waiting is held only by the daily limit', async () => {
+    const stores = [store(1), store(2), store(3)];
     one.mockImplementation(async (sql: string) => {
       if (sql.includes('from wacrm_campaign c')) return campaign;
       if (sql.includes('select id, batch_no from wacrm_campaign_batch where id')) return { id: BATCH_2, batch_no: 2 };
+      // What the old order check read: Batch 1, still with a store ready. Nothing reads it now.
       if (sql.includes('cb.started_at from wacrm_campaign_batch cb')) return { id: BATCH_1, batch_no: 1, scheduled_at: null, started_at: null };
+      if (sql.includes('from wacrm_template')) return template;
       return null;
+    });
+    many.mockImplementation(async (sql: string, params?: unknown[]) => {
+      if (sql.includes('select id from wacrm_campaign_recipient')) return params?.[0] === BATCH_2 ? stores.map((_, i) => ({ id: `r${i}` })) : [];
+      if (sql.includes('select r.id, r.business_id from wacrm_campaign_recipient')) {
+        return stores.map((s, i) => ({ id: `r${i}`, business_id: s.id }));
+      }
+      if (sql.includes('from business b') && sql.includes('lateral')) return stores;
+      if (sql.includes("interval '24 hours'")) return [{ phone: '919000000000' }];
+      return [];
     });
     const res = await call('post', `/campaigns/${CAMPAIGN}/batches/${BATCH_2}/send`, {});
     expect(res.status).toBe(409);
-    expect(res.body.error.code).toBe('NOT_NEXT_BATCH');
-    expect(res.body.error.message).toMatch(/Batch 1/);
+    expect(res.body.error.code).toBe('DAILY_LIMIT');
+    const detail = Object.fromEntries((res.body.error.details as { field: string; rule: string }[]).map((d) => [d.field, d.rule]));
+    expect(detail).toEqual({ remaining: '1', needed: '3', cap: '2' });
+  });
+
+  it('a batch with no store ready is NOTHING_TO_SEND, naming that batch', async () => {
+    one.mockImplementation(async (sql: string) => {
+      if (sql.includes('from wacrm_campaign c')) return campaign;
+      if (sql.includes('select id, batch_no from wacrm_campaign_batch where id')) return { id: BATCH_2, batch_no: 2 };
+      if (sql.includes('min(not_before)')) return { at: null };
+      return null;
+    });
+    const sent = await call('post', `/campaigns/${CAMPAIGN}/batches/${BATCH_2}/send`, {});
+    expect(sent.status).toBe(409);
+    expect(sent.body.error).toMatchObject({ code: 'NOTHING_TO_SEND', message: 'Batch 2 has nothing left to send.' });
+
+    const until = new Date('2026-12-15T04:30:00Z');
+    one.mockImplementation(async (sql: string) => {
+      if (sql.includes('from wacrm_campaign c')) return campaign;
+      if (sql.includes('select id, batch_no from wacrm_campaign_batch where id')) return { id: BATCH_2, batch_no: 2 };
+      if (sql.includes('min(not_before)')) return { at: until };
+      return null;
+    });
+    const held = await call('post', `/campaigns/${CAMPAIGN}/batches/${BATCH_2}/send`, {});
+    expect(held.body.error.message).toBe(
+      `Nothing in Batch 2 can go yet: its stores are waiting out Meta's 24 hours, until ${until.toISOString()}.`,
+    );
   });
 
   it('a paused campaign sends nothing', async () => {
