@@ -181,6 +181,9 @@ export const limiters = {
   wacrmSend: rateLimit({ ...base, windowMs: 60_000, limit: 60, keyGenerator: adminKey }),
   wacrmTemplateWrite: rateLimit({ ...base, windowMs: 60 * 60_000, limit: 30, keyGenerator: adminKey }),
   wacrmUpload: rateLimit({ ...base, windowMs: 60 * 60_000, limit: 120, keyGenerator: adminKey }),
+  // Settings → Inbox → "Try a message": every try is a call to the AI auto-reply's model (Groq), so
+  // each counts, success or not.
+  wacrmAiTry: rateLimit({ ...base, windowMs: 60 * 60_000, limit: 20, keyGenerator: adminKey }),
   // MailCRM (docs/mailcrm.md), per admin unless public. Probes (Test, Diagnose, Send test) open real
   // connections to Zoho, so they are counted apart and tightly; they also have a 20 s per-mailbox
   // cooldown. Public tracking hits come from recipients' mail apps, keyed per IP.

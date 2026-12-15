@@ -9,8 +9,8 @@ import { setSetting, SETTING } from '../settings.service';
 import { streamUnibox } from './broker';
 import { unreadLeadThreads } from './inbound';
 import { kickSyncAll, syncAll, syncMailbox, uniboxSettings, uniboxSyncStatus } from './sync';
-import { getThread, listConversations, markThreadRead, sendFromUnibox } from './unibox.service';
-import { listQuery, loadMoreBody, sendBody, statusQuery, syncBody, threadParam, uniboxSettingsBody } from './unibox.schemas';
+import { getThread, listConversations, markThreadRead, sendFromUnibox, setNeedsReply } from './unibox.service';
+import { listQuery, loadMoreBody, needsReplyBody, sendBody, statusQuery, syncBody, threadParam, uniboxSettingsBody } from './unibox.schemas';
 
 /** The Unibox (Quickly's /api/unibox) under /admin/mailcrm/unibox. */
 
@@ -63,6 +63,16 @@ mailcrmRouter.post(
   validate({ params: threadParam }),
   asyncHandler(async (req: Request, res: Response) => {
     res.json(await markThreadRead(String(req.params.id)));
+  }),
+);
+
+/** "No reply needed" ({ needsReply: false }) and its Undo ({ needsReply: true }); lead threads only (0063). */
+mailcrmRouter.post(
+  '/unibox/threads/:id/needs-reply',
+  limiters.mailcrmWrite,
+  validate({ params: threadParam, body: needsReplyBody }),
+  asyncHandler(async (req: Request, res: Response) => {
+    res.json(await setNeedsReply(String(req.params.id), req.body.needsReply));
   }),
 );
 

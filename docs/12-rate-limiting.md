@@ -130,7 +130,9 @@ client stuck re-sending a bad request still is. The login pair already counted o
 - `publicChat`, a metered LLM;
 - `storeImport` and the autofill pair, billed Google and LLM calls;
 - `whatsappTestSend` and `whatsappBatchCreate`;
-- `wacrmSend`, `wacrmTemplateWrite` and `wacrmUpload`.
+- `wacrmSend`, `wacrmTemplateWrite` and `wacrmUpload`;
+- `wacrmAiTry` (20/hr per admin), WACRM's "Try a message" for the AI auto-reply, a metered LLM call
+  (2026-12-15, [docs/wacrm.md](wacrm.md) §6a).
 
 **`global` is keyed per signed-in account.** It runs before any route, on every request, keyed by
 `globalKey`:

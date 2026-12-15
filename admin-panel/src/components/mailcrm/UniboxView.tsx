@@ -51,6 +51,10 @@ export default function UniboxView({
   const toast = useMcToast();
   const inBrowser = useInBrowser();
   const [leadsOnly, setLeadsOnly] = useState(true);
+  // "Needs reply" (0063, TSB-24): lead replies nobody has answered, read or not.
+  const [needsReply, setNeedsReply] = useState(false);
+  const [needsReplyCount, setNeedsReplyCount] = useState(initialList.needsReplyCount ?? 0);
+  const [settingNeedsReply, setSettingNeedsReply] = useState(false);
   const [statusFilter, setStatusFilter] = useState<UniboxStatusFilter | "">("");
   const [items, setItems] = useState<UniboxItem[]>(initialList.items);
   const [total, setTotal] = useState(initialList.total);
@@ -68,7 +72,7 @@ export default function UniboxView({
   // ---- The list ----
 
   // Loading = the list shown is not yet the one for the current filters.
-  const listKey = JSON.stringify([leadsOnly, statusFilter]);
+  const listKey = JSON.stringify([leadsOnly, needsReply, statusFilter]);
   const [loadedKey, setLoadedKey] = useState(listKey);
   const listLoading = loadedKey !== listKey;
   // An answer for filters that have since changed is dropped.
@@ -84,17 +88,22 @@ export default function UniboxView({
    */
   const loadList = useCallback(
     (mode: "reset" | "more" | "refresh", shown = 0) => {
-      const key = JSON.stringify([leadsOnly, statusFilter]);
+      const key = JSON.stringify([leadsOnly, needsReply, statusFilter]);
       const page = mode === "more" ? Math.floor(shown / PAGE_SIZE) + 1 : 1;
       const pageSize = mode === "refresh" ? Math.min(MAX_PAGE_SIZE, Math.max(PAGE_SIZE, shown)) : PAGE_SIZE;
-      return mcFetch<UniboxList>("unibox", { query: { page, pageSize, leadsOnly, leadStatus: statusFilter || undefined } })
+      return mcFetch<UniboxList>("unibox", {
+        query: { page, pageSize, leadsOnly, needsReply: needsReply || undefined, leadStatus: statusFilter || undefined },
+      })
         .then((r) => {
+          setNeedsReplyCount(r.needsReplyCount ?? 0);
           if (key !== currentKey.current) return;
           setItems((prev) => {
             if (mode === "reset") return r.items;
             if (mode === "more") return [...prev, ...r.items.filter((x) => !prev.some((p) => p.threadId === x.threadId))];
             const fresh = new Set(r.items.map((x) => x.threadId));
-            return [...r.items, ...prev.slice(r.items.length).filter((x) => !fresh.has(x.threadId))];
+            // On "Needs reply" an answered conversation leaves the list at once.
+            const kept = prev.slice(r.items.length).filter((x) => !fresh.has(x.threadId));
+            return [...r.items, ...(needsReply ? kept.filter((x) => x.needsReply) : kept)];
           });
           setTotal(r.total);
           setListError(null);
@@ -107,7 +116,7 @@ export default function UniboxView({
           setAppending(false);
         });
     },
-    [leadsOnly, statusFilter],
+    [leadsOnly, needsReply, statusFilter],
   );
 
   useEffect(() => {
@@ -314,6 +323,32 @@ export default function UniboxView({
     }
   }
 
+  /** "No reply needed" (false), and its undo (true): docs/mailcrm.md §5B.3. */
+  async function markNeedsReply(value: boolean) {
+    if (!thread || settingNeedsReply) return;
+    const id = thread.threadId;
+    setSettingNeedsReply(true);
+    try {
+      const r = await mcFetch<{ needsReply: boolean; needsReplyCount: number }>(`unibox/threads/${id}/needs-reply`, {
+        method: "POST",
+        body: { needsReply: value },
+      });
+      setNeedsReplyCount(r.needsReplyCount);
+      setThread((th) => (th && th.threadId === id ? { ...th, needsReply: r.needsReply } : th));
+      setItems((prev) =>
+        needsReply && !r.needsReply
+          ? prev.filter((x) => x.threadId !== id)
+          : prev.map((x) => (x.threadId === id ? { ...x, needsReply: r.needsReply } : x)),
+      );
+      if (needsReply && !r.needsReply) setTotal((n) => Math.max(0, n - 1));
+      toast.ok(r.needsReply ? u.needsReplyAgainDone : u.noReplyNeededDone);
+    } catch (e) {
+      toast.err(errorMessage(e));
+    } finally {
+      setSettingNeedsReply(false);
+    }
+  }
+
   const failing = status.mailboxes.filter((m) => m.lastError);
 
   return (
@@ -326,11 +361,39 @@ export default function UniboxView({
           </div>
           <div className="mc-ub-controls">
             <div className="chip-row" role="group" aria-label={u.show}>
-              <button type="button" className={`pill-choice ${leadsOnly ? "selected" : ""}`} aria-pressed={leadsOnly} onClick={() => setLeadsOnly(true)}>
+              <button
+                type="button"
+                className={`pill-choice ${leadsOnly && !needsReply ? "selected" : ""}`}
+                aria-pressed={leadsOnly && !needsReply}
+                onClick={() => {
+                  setLeadsOnly(true);
+                  setNeedsReply(false);
+                }}
+              >
                 {u.leads}
               </button>
-              <button type="button" className={`pill-choice ${!leadsOnly ? "selected" : ""}`} aria-pressed={!leadsOnly} onClick={() => setLeadsOnly(false)}>
+              <button
+                type="button"
+                className={`pill-choice ${!leadsOnly && !needsReply ? "selected" : ""}`}
+                aria-pressed={!leadsOnly && !needsReply}
+                onClick={() => {
+                  setLeadsOnly(false);
+                  setNeedsReply(false);
+                }}
+              >
                 {u.all}
+              </button>
+              <button
+                type="button"
+                className={`pill-choice ${needsReply ? "selected" : ""}`}
+                aria-pressed={needsReply}
+                title={u.needsReplyHint}
+                onClick={() => {
+                  setLeadsOnly(true);
+                  setNeedsReply(true);
+                }}
+              >
+                {format(u.needsReplyPill, { count: needsReplyCount })}
               </button>
             </div>
             <select
@@ -380,7 +443,9 @@ export default function UniboxView({
             if (el.scrollTop + el.clientHeight >= el.scrollHeight - 60) more();
           }}
         >
-          {items.length === 0 && !listLoading && <li className="mc-ub-empty">{leadsOnly ? u.emptyLeads : u.empty}</li>}
+          {items.length === 0 && !listLoading && (
+            <li className="mc-ub-empty">{needsReply ? u.emptyNeedsReply : leadsOnly ? u.emptyLeads : u.empty}</li>
+          )}
           {items.map((x) => {
             const chip = x.leadInterest ?? x.leadStatus;
             return (
@@ -394,6 +459,7 @@ export default function UniboxView({
                   <span className="mc-ub-item-top">
                     <span className="mc-ub-mailbox">{x.mailboxEmail}</span>
                     {chip && <span className={`badge ${chipBadge(chip)}`}>{statusLabel(chip)}</span>}
+                    {x.needsReply && <span className="badge badge-amber">{u.needsReply}</span>}
                     {x.unreadLeadReply && <span className="mc-ub-dot" title={u.unread} aria-label={u.unread} />}
                     <span className="mc-ub-time">{inBrowser ? timeAgo(x.timestamp) : ""}</span>
                   </span>
@@ -478,6 +544,16 @@ export default function UniboxView({
 
             {!compose ? (
               <div className="mc-ub-reply-bar">
+                {thread.lead && thread.needsReply && (
+                  <Button type="button" className="btn-ghost btn-small" loading={settingNeedsReply} onClick={() => void markNeedsReply(false)} title={u.noReplyNeededHint}>
+                    {u.noReplyNeeded}
+                  </Button>
+                )}
+                {thread.lead && !thread.needsReply && (
+                  <Button type="button" className="btn-ghost btn-small" loading={settingNeedsReply} onClick={() => void markNeedsReply(true)} title={u.needsReplyAgainHint}>
+                    {u.needsReplyAgain}
+                  </Button>
+                )}
                 <button type="button" className="btn-primary btn-small" onClick={startReply}>
                   <Icon name="reply" size={14} /> {u.reply}
                 </button>

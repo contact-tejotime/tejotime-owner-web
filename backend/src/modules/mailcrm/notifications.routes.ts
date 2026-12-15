@@ -8,6 +8,7 @@ import { mailcrmRouter } from './mailcrm.routes';
 import { MAILCRM_EVENTS } from './events';
 import {
   deleteNotification,
+  deleteNotifications,
   getNotificationConfig,
   listNotifications,
   markAllRead,
@@ -21,13 +22,38 @@ import {
 
 const bool = z.preprocess((v) => (v === 'true' ? true : v === 'false' ? false : v), z.boolean());
 
+const category = z.enum(Object.keys(NOTIFICATION_CATEGORIES) as [keyof typeof NOTIFICATION_CATEGORIES]);
+const event = z.enum(MAILCRM_EVENTS);
+
 const listQuery = z
   .object({
     unreadOnly: bool.default(false),
     limit: z.coerce.number().int().min(1).max(200).default(50),
     offset: z.coerce.number().int().min(0).default(0),
     q: z.string().max(200).optional(),
-    category: z.enum(Object.keys(NOTIFICATION_CATEGORIES) as [keyof typeof NOTIFICATION_CATEGORIES]).optional(),
+    category: category.optional(),
+    event: event.optional(),
+  })
+  .strict();
+
+// No body (n8n's "Mark All Read", older panels) still marks every notification read.
+const readAllBody = z.preprocess(
+  (v) => v ?? {},
+  z
+    .object({
+      q: z.string().max(200).optional(),
+      category: category.optional(),
+      event: event.optional(),
+    })
+    .strict(),
+);
+
+// The type is required: "Delete these" never means "delete everything".
+const bulkDeleteBody = z
+  .object({
+    event,
+    q: z.string().max(200).optional(),
+    unreadOnly: z.boolean().default(false),
   })
   .strict();
 
@@ -69,8 +95,18 @@ mailcrmRouter.get(
 mailcrmRouter.post(
   '/notifications/read-all',
   limiters.mailcrmWrite,
+  validate({ body: readAllBody }),
   asyncHandler(async (req: Request, res: Response) => {
-    res.json(await markAllRead(adminId(req)));
+    res.json(await markAllRead(adminId(req), req.body));
+  }),
+);
+
+mailcrmRouter.post(
+  '/notifications/bulk-delete',
+  limiters.mailcrmWrite,
+  validate({ body: bulkDeleteBody }),
+  asyncHandler(async (req: Request, res: Response) => {
+    res.json(await deleteNotifications(adminId(req), req.body));
   }),
 );
 

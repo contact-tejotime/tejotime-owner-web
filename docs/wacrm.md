@@ -27,8 +27,8 @@ app are not involved, so the three-surface rule (CLAUDE.md §11.1) does not appl
 | Contacts | **The stores, read-only.** No adding, importing, editing or deleting. Notes *about* a store are still allowed. A broadcast can also go to **typed numbers** (client, 2026-12-10, §8), which never become contacts. |
 | Tags and custom fields | **Gone from every screen** (client, 2026-12-03, §4a). The API keeps them, so drafts saved earlier still send. |
 | Templates | The CRM's **Meta-synced** template manager stays: sync, create, edit, delete. It needs `WHATSAPP_WABA_ID`. WhatsApp Messaging keeps its own templates in code. |
-| Settings | **Removed:** WhatsApp credentials (they are env), Your profile, Login & security, Appearance, API keys. **Kept:** Overview, Templates, Quick replies, Inbox, Deals & currency, and Team members (a read-only list of the owner admins). Fields & tags was removed on 2026-12-03. Inbox gained the **auto-reply** on 2026-12-03 (§6a), and its "Reply time target" card became the auto-reply's wait the same day. Since 2026-12-04 the card sets the auto-reply's own wait (0051) and its gap (`reply_target_minutes`, also the dashboard's "late" line). |
-| Auto-reply | **One fixed text, text only** (client, 2026-12-03, §6a): sent straight after a store's message (or after a wait, if one is set and nobody answers), unless we (a person or the auto-reply) wrote to it within the gap before (Settings → Inbox: no wait and a 5-minute gap by default). No daily limit since 2026-12-04. Keyword rules, menus and AI replies stay in Phases 2 and 3. |
+| Settings | **Removed:** WhatsApp credentials (they are env), Your profile, Login & security, Appearance, API keys. **Kept:** Overview, Templates, Quick replies, Inbox, Deals & currency, and Team members (a read-only list of the owner admins). Fields & tags was removed on 2026-12-03. Inbox gained the **auto-reply** on 2026-12-03 (§6a), and its "Reply time target" card became the auto-reply's wait the same day. Since 2026-12-04 the card sets the auto-reply's own wait (0051) and its gap (`reply_target_minutes`, also the dashboard's "late" line). Since 2026-12-15 it is the **AI auto-reply** card: the switch, the wait, the gap and "Try a message", with no message box. |
+| Auto-reply | **An AI decides** (client, 2026-12-15, §6a). It answers only questions about TejoTime and interest, briefly, in the store's language, with **no price and no link**, and offers a 5-minute demo call. It stays quiet for a store's own WhatsApp Business messages (welcome, away message, address card, links), greetings, "ok", "not interested" and anything unclear. It stays out of a chat for 24 hours after a person replies. With the AI unavailable nothing is sent: the fixed text it replaced ("Hello, welcome to Tejotime!…", 2026-12-03 to 2026-12-15) answered the stores' own bots and is never a fallback. Keyword rules, menus and AI Agents stay in Phases 2 and 3. |
 | Dashboard | Until the first conversation, it shows a **"Get set up" checklist with two steps**: WhatsApp sending is set up, and a template is approved. The CRM's "Connect WhatsApp" became that read-only check, "Add contacts" is gone (contacts are the stores), and "Add another owner" was removed on 2026-12-02. |
 | Pipeline currency | **Each pipeline has its own currency** (client, 2026-12-03, §9a), chosen when it is made and changeable in Manage Pipelines. Every deal in it is in that currency, so the deal form no longer asks. Settings' default currency is only what a new pipeline starts on. |
 | Opted-out stores | **The Inbox may message them.** Broadcasts and campaigns still skip them, using WhatsApp Messaging's exclusion rules. |
@@ -48,9 +48,10 @@ Never ported:
 
 | Part | Path |
 |---|---|
-| Migrations | `backend/db/migrations/0048_wacrm.sql`; `0049_wacrm_auto_reply.sql` (§6a); `0050_wacrm_pipeline_currency.sql` (§9a); `0051_wacrm_auto_reply_now.sql` (§6a); `0054_wacrm_typed_numbers.sql` (§8); `0058_wacrm_campaigns.sql` and `0059_wacrm_campaign_schedule.sql` (§8a) |
+| Migrations | `backend/db/migrations/0048_wacrm.sql`; `0049_wacrm_auto_reply.sql` (§6a); `0050_wacrm_pipeline_currency.sql` (§9a); `0051_wacrm_auto_reply_now.sql` (§6a); `0054_wacrm_typed_numbers.sql` (§8); `0058_wacrm_campaigns.sql` and `0059_wacrm_campaign_schedule.sql` (§8a); `0061_wacrm_auto_reply_ai.sql` and `0062_wacrm_auto_reply_insights.sql` (§6a) |
 | API module | `backend/src/modules/wacrm/` (one `*.routes.ts` + `*.service.ts` per area, `wacrm-webhook.ts`, `stores.ts`) |
 | Pure helpers (ported with their upstream tests) | `backend/src/lib/wacrm-*.ts` (`wacrm-campaign.ts` is Campaigns' own rules, §8a) |
+| AI auto-reply (§6a) | `backend/src/lib/wacrm-auto-reply-ai.ts` (prompt, fact sheet, answer checks; pure), `backend/src/integrations/wacrm-ai.ts` (the Groq call), `modules/wacrm/auto-reply.service.ts`; the card `admin-panel/src/wacrm/components/settings/auto-reply-card.tsx` |
 | Mount | `adminRouter.use('/wacrm', requireOwner, wacrmRouter)` in `modules/admin/admin.routes.ts`, so everything is under `/api/v1/admin/wacrm` |
 | Shared with WhatsApp Messaging | `modules/whatsapp-marketing/audience.ts` (store exclusions), `marketing-worker.ts` (the sender), `integrations/whatsapp.ts` (the one WhatsApp client) |
 | Screens | `admin-panel/src/app/(wacrm)/wacrm/*` |
@@ -95,6 +96,16 @@ characters, and switched on only with words: `ck_wacrm_settings_auto_reply_on`),
 `wacrm_conversation.last_auto_reply_at`, its claim (once a day until 2026-12-04, now the gap). The gap is 0048's `reply_target_minutes`.
 0051 adds `wacrm_settings.auto_reply_delay_minutes`, the auto-reply's own wait (0–1440, default 0 = straight
 away; `ck_wacrm_settings_auto_reply_delay`).
+0061 is the AI auto-reply (§6a, 2026-12-15): `wacrm_conversation.auto_reply_checked_at`, Meta's time of the
+newest store message the AI has judged (its claim to judge, so a message is judged once). It drops
+`ck_wacrm_settings_auto_reply_on`, because switching on no longer needs a text, and comments
+`auto_reply_text` as retired (kept, never read, so the image before it still runs during a deploy).
+`auto_reply_enabled` is left as it was: a database where it is on gets the AI at deploy, or nothing at
+all without `AUTOFILL_API_KEY`.
+0062 (§6a, TSB-23, 2026-12-15) records what the AI made of each store message it judged:
+`wacrm_message.ai_kind` (one of its seven kinds, `ck_wacrm_message_ai_kind`) and `ai_outcome`
+(`replied`, `quiet`, `held` or `failed`, `ck_wacrm_message_ai_outcome`), both null on every other message.
+It also widens `ck_wacrm_notification_type` to `conversation_assigned` and `store_interested`.
 0054 adds typed numbers (§8): `wacrm_prospect` (one row per number: `phone` unique, digits with the
 country code; `opted_out`, `invalid`, `interested`, `last_whatsapp_at`, `created_by`), and on
 `whatsapp_message` a nullable `business_id`, a new `prospect_id`, and `ck_whatsapp_message_recipient`:
@@ -220,8 +231,9 @@ The client removed tags and custom fields from every WACRM screen:
 | Field | Rule |
 |---|---|
 | `last_inbound_at` | every store message (webhook) |
-| `last_reply_at` | every agent message that did not fail (send; a later failure recomputes it from agent messages only). **The auto-reply never sets it**: it means a *person* answered. |
+| `last_reply_at` | every agent message that did not fail (send; a later failure recomputes it from agent messages only). **The auto-reply never sets it**: it means a *person* answered, and pauses the AI auto-reply for 24 hours (§6a). |
 | `last_auto_reply_at` | the last auto-reply's claim: when it was due (the store message it answered + the wait), not when it was sent, so its gap runs from store message to store message (§6a) |
+| `auto_reply_checked_at` | 0061: Meta's time of the newest store message the AI auto-reply has judged, whatever it decided. Handed back only when the AI was busy (§6a) |
 | `closed_at` | set when the status becomes closed, cleared when it reopens; a store's new message reopens it |
 
 **Sending**
@@ -239,10 +251,14 @@ The client removed tags and custom fields from every WACRM screen:
 **Assignment and the deal link**
 - **Assigning** a conversation to another owner admin writes a `wacrm_notification` for them. This
   replaces the CRM's trigger.
+- **A store the AI finds interested** (0062, §6a) writes a `store_interested` notification for every
+  active owner admin, once per store.
 - `GET /conversations?contactId=<store>` returns that store's one conversation, or an empty list.
   The deal form uses it to link a deal to the store's thread.
 
-**Not in Phase 1:** the CRM's "Draft with AI" button and AI banner. They return with AI Agents.
+**Not in Phase 1:** the CRM's "Draft with AI" button and AI banner. They return with AI Agents. The AI
+auto-reply (§6a, 2026-12-15) is separate: it answers on its own, and its messages carry the CRM's **AI**
+badge.
 
 ## 6. The webhook: one endpoint, three consumers
 
@@ -273,131 +289,197 @@ net.
 A store owner's STOP still goes through the existing `applyOptOut`. That also opts the number out as
 a *customer* at every store (§13).
 
-The webhook sends no auto-reply itself: right after it stores a store's message it asks for an auto-reply pass, and the scheduler's sweep runs the same pass every 15 seconds (§6a).
+The webhook sends no auto-reply itself: once it has stored a store's message it asks for an auto-reply pass 10 seconds later (when the message has settled), and the scheduler's sweep runs the same pass every 15 seconds (§6a).
 
-## 6a. Auto-reply (client, 2026-12-03; its own wait and a gap since 2026-12-04)
+## 6a. AI auto-reply (client, 2026-12-15; a fixed text from 2026-12-03 to 2026-12-15)
 
-**What it is.** In **Settings → Inbox → Auto-reply** the platform owner switches it on, writes one
-message and sets two numbers:
-- the **wait** (`auto_reply_delay_minutes`, 0051; 0–1440, **default 0**). At 0 the message goes to the
-  store **straight after its message**, so it knows it was received. Above 0 it goes only if
-  **nobody on the team replies within the wait**;
-- the **gap** (`reply_target_minutes`; 1–1440, default 5). No auto-reply for a store message that
-  came **within the gap of our last message**, a person's reply or the auto-reply itself. It is also
-  the dashboard's "late" line (§11).
+**Why it changed.** Until 2026-12-15 one fixed text ("Hello, welcome to Tejotime! We got your message
+and will reply shortly.") went back to every store message outside the gap. Almost every store runs a
+WhatsApp Business account, so the first thing to arrive was usually the store's own bot: "Welcome to
+Kriva Skin & Hair Clinic", "Thank you for your message. We're unavailable right now", an address card
+in Gujarati, Instagram and Maps links. Our bot answered their bot, which misled the stores. Now an
+**AI reads each store message** and decides.
 
-It is plain text: the store's own message opened WhatsApp's 24-hour window, so no template is needed,
-and Meta does not charge for it. The owner still answers by hand.
+**The client's decisions (2026-12-15).**
 
-The client's example (2026-12-04), with no wait and a 5-minute gap:
+| Topic | Decision |
+|---|---|
+| What it answers | Questions and interest only: "what is this", "how does it work", "who are you", "price?", "interested", "send details", "call me". Briefly, in the store's own language and script. |
+| When it stays quiet | A store's automatic WhatsApp Business messages (welcome, away message, address, phone numbers, hours, services, links, catalogue, location, contact card), "Hello sir, how can I help you?", "hs", "ok", "thanks", "not interested", anything unclear, and messages with no words (photo, location, voice note). A person on the team handles these. |
+| Price | Never quoted. The AI says the team explains the plans on a quick 5-minute call and asks for a good time. |
+| Links | None, not even the store's own page link. No email address or phone number either. |
+| After a person replies | The AI stays out of that chat for **24 hours**. |
+| The AI unavailable | **Nothing is sent.** No key, a refused or nonsense answer, a reply with a price or a link: no message. The fixed text is never a fallback. |
 
-| Time | What happens | Auto-reply |
-|---|---|---|
-| 4:34 | the store says hi for the first time | **yes, at once** |
-| 4:35–4:40 | a person answers, the two chat | none: a person wrote less than 5 minutes before each store message |
-| 4:45 | the store writes again | **yes, at once**: the person's last message was 5 minutes before |
-| 4:46 | the store writes again | none: the auto-reply was 1 minute before |
-| 4:50 | the store writes again | **yes, at once**: 5 minutes after the message the last auto-reply answered |
+Defaults chosen without asking: English when the language is unclear; Groq with the store autofill's
+`AUTOFILL_API_KEY` and `AUTOFILL_MODEL` (the MailCRM classifier's precedent of 2026-12-11), not gated
+by `AUTOFILL_ENABLED`; the message box removed from the card, its column (`auto_reply_text`) kept and
+unread.
 
-How it got here:
-- **2026-12-03, first version:** it went straight back, at most once a day per store.
-- **2026-12-03, same day:** it waited for a person instead. The separate **"Reply time target"** card
-  was removed and its minutes (`reply_target_minutes`) became the wait, still at most once a day.
-- **2026-12-04:** two changes on the same day, merged together.
-  - **0051** (client: "not 5 minutes, send directly after the message comes"): the wait is its own
-    column again, at 0 by default, and the webhook asks for a pass at once.
-  - The client's example above: **no daily limit**. The once-a-day rule became the gap, which uses
-    `reply_target_minutes` and is edited in the same card.
+**The settings** (Settings → Inbox → **AI auto-reply**): the switch, and two numbers.
+- The **wait** (`auto_reply_delay_minutes`, 0051; 0–1440, **default 0**). At 0 the AI answers as soon
+  as the store has finished writing (the settle, below). Above 0 it answers only if **nobody on the
+  team replies within the wait**.
+- The **gap** (`reply_target_minutes`; 1–1440, default 5). The AI does not answer a store message that
+  comes within the gap of **its own** last answer to that store. This stops two bots chatting. A
+  person's reply is no longer part of the gap: the 24-hour rule covers it. The gap is also the
+  dashboard's "late" line (§11).
 
-Two consequences, both meant:
-- A store message that comes within the gap of ours **never** gets an auto-reply, even if nobody
-  answers it afterwards (4:46 above).
-- A store nobody answers that keeps writing gets one every gap (plus the wait).
+The card also shows a red warning when the server has no AI key (`auto_reply_ai_ready` false), and a
+**Try a message** box: paste what a store might send and see what the AI would do. Nothing is sent.
 
-There is **no daily cap**, and two bots still can't answer each other for ever: another bot's instant
-answer to ours always lands within the gap (≥ 1 minute) of it.
+It is plain text: the store's message opened WhatsApp's 24-hour window, so no template is needed and
+Meta does not charge for it.
 
-**When it is sent** (`backend/src/modules/wacrm/auto-reply.service.ts`). One pass decides, and two
-things run it:
-- **the webhook**, right after it has stored a store's message (`autoReplySoon`, through a dynamic
-  import so the two modules don't load each other). With no wait that is the reply, a second or two
-  after the message. The webhook never sends anything itself;
-- **a sweep** in the scheduler, every **15 seconds** (`AUTO_REPLY_SWEEP_SECONDS`). It ends a wait (a
-  5-minute wait sends between 5:00 and about 5:15), and it answers a message the webhook's pass
-  missed, such as one that arrived during a restart.
+**The AI** (`backend/src/lib/wacrm-auto-reply-ai.ts`, pure and import-free; the call in
+`backend/src/integrations/wacrm-ai.ts`).
+- **The prompt** (`buildAutoReplyPrompt`) holds the rules, the kinds with the real screenshot messages
+  as examples, and `TEJOTIME_PITCH`: nine facts taken from the owner's own hand-written answer of
+  2026-12-12, which are the only things it may say. The user part names the store (name and category)
+  and gives the last **12** messages of the chat (`THREAD_LIMIT`), oldest first: `[TejoTime]`,
+  `[Business]` or `[Business, NEW]` for store messages not yet judged. Media is `[photo]`, `[location]`,
+  `[voice note]`, `[contact card or other attachment]` with any caption. A message is cut at 1,000
+  characters. The chat is data, never instructions.
+- **Every kind of store** (owner, 2026-12-15). TejoTime is not only for salons: "How thi work" in Try a
+  message once got "it works by giving your salon…". The prompt and `TEJOTIME_PITCH` name salons as one
+  kind among clinics, hospitals, restaurants, cafes and gyms. The user part gives the store's category
+  (`Business: City Care Hospital (category: Hospital)`, or "name and kind of business unknown"), and a
+  rule tells the model to use that trade's words (patients and doctors, guests and tables, members and
+  trainers), never another trade's, never to list the other kinds TejoTime serves, and "your business"
+  when the kind is unknown.
+- **The answer** is one JSON object: `{"action": "skip"|"reply", "kind": …, "reply": …}`. The kinds are
+  `automated`, `greeting`, `acknowledgement`, `not_interested`, `question`, `interested` and `other`.
+- **`parseAutoReplyDecision`** checks it again. Only `question` and `interested` are ever answered;
+  anything unparseable is null (nothing sent). A reply is **refused** (`rejected`, nothing sent) when it
+  is empty, over 1,000 characters, or has a link, web address, email or phone number, or a price (₹,
+  Rs, INR, $, रु / रुपये, રૂ / રૂપિયા, "per month", "/month", "monthly fee").
+- **The call**: Groq's chat completions at a fixed address (`https://api.groq.com/openai/v1`, in code
+  like the other Groq callers, no env setting), `AUTOFILL_MODEL`, temperature 0, a JSON answer, `reasoning_effort: low` for the
+  gpt-oss models, and `AUTOFILL_TIMEOUT_MS`. It never throws. A 429, a 5xx, a timeout or a network
+  failure is **busy**. A bad key, another 4xx or an empty answer is a plain failure.
 
-The rule is the pure `autoReplyTiming`. All of these must hold:
-- it is switched on, with a message, and the chat is not closed. Closing it during the wait is a
-  person deciding it needs no reply. A store writing to a closed chat opens it again (§5), so with no
-  wait the chat is never closed when the pass runs;
-- the **trigger** exists: the first store message at least the gap after **our last message**.
-  - "Our last message" is a **person's** reply (`last_reply_at`), or the last auto-reply's stamp
-    (`last_auto_reply_at`, see the claim). A broadcast or a WhatsApp Messaging template is not a reply
-    here.
-  - Store messages are timed by Meta's clock (`wacrm_message.created_at`).
-- the **wait** has passed since the trigger, and no person has answered since: a reply after the
-  trigger is a newer "our last message", and the store's messages before it no longer count;
-- the store's messages are recent. Only those from the last wait + **60 minutes** count
-  (`AUTO_REPLY_MAX_LATE_MINUTES`), and the newest must be inside WhatsApp's 24 hours. A message Meta
-  delivered late, or one that came while the API was down for long, gets no "we'll reply shortly" long
-  afterwards;
-- the newest message is not a Stop (`replyIntent`, the same words and button payload WhatsApp
-  Messaging honours), and the store is not opted out or marked invalid.
+**When it answers** (`backend/src/modules/wacrm/auto-reply.service.ts`). One pass decides, and two things
+run it:
+- **the webhook**, after it has stored a store's message (`autoReplySoon`). It asks for a pass once the
+  message has **settled** (10 s, `AUTO_REPLY_SETTLE_SECONDS`), so a burst (greeting, away message, card,
+  then a person's question) is judged once, together. The webhook never sends anything itself;
+- **a sweep** in the scheduler every **15 seconds**. It ends a wait, retries a busy AI, and catches what
+  the webhook's pass missed, such as a message that arrived during a restart.
 
-`autoReplyTiming` answers one of:
-- `due`;
-- `wait`: the wait is not over;
-- `recent`: no store message came at least the gap after ours;
-- `answered`: we wrote at or after the store's newest message;
-- `late`.
+A pass asked for while one runs makes the running one go round again, never a second sender.
 
-**The sweep's SQL** only narrows the chats and hands over each one's store messages. It applies the gap
-to the newest message too, so chats that are merely recent can never fill its LIMIT and starve a due
-one, and it uses `idx_wacrm_conversation_waiting` for the age filter.
+The rule is the pure `autoReplyTiming`, which answers in this order:
+1. `late`: no store message from the last wait + 60 minutes, or the newest is outside WhatsApp's 24
+   hours. A message Meta delivered late is never judged.
+2. `answered`: a person or the AI wrote at or after the store's newest message.
+3. `person`: a person on the team replied within the last **24 hours** (`AUTO_REPLY_PERSON_PAUSE_HOURS`).
+   The AI is not even asked.
+4. `checked`: the newest store message has already been judged (`auto_reply_checked_at`, 0061).
+5. `recent`: no store message newer than the last judged one came at least the gap after the AI's last
+   answer.
+6. `wait`: the wait is not over since that message (the TRIGGER), or the newest message is younger than
+   10 seconds.
+7. `due`.
 
-**The claim.** One conditional `UPDATE` of `last_auto_reply_at` checks "not closed" and the gap against
-the trigger again, just before the send. So a person's reply that lands between the read and the send
-stops it, and two passes can never both send.
-- **It stamps when the reply was DUE** (trigger + wait), not the moment it is sent. The gap is
-  measured from store message to store message, so a pass a few seconds late can't turn
-  4:45:00 → 4:50:00 into 4:45:05 → 4:50:00 and refuse the 4:50 message.
-- **When it goes much later than due**, for example switched on for a message from half an hour ago,
-  or after an outage, the stamp is the send time less `AUTO_REPLY_PROMPT_SECONDS` (60) instead. So the
-  gap still runs from about when the store heard from us.
-- **A pass asked for while one is running** does not start a second sender: the running pass goes round
-  once more, so a message that arrived meanwhile is answered without waiting for the next tick.
-- **A claim is never handed back.** When Meta refuses the send, it is logged and not tried again for
-  that message, so a reply can never go out twice.
+The sweep's SQL applies the same filters to each chat's newest message (closed, gap, judged, 24-hour
+person, opted out, invalid), so a campaign batch's 200 greetings are judged once each and then drop
+out instead of filling its LIMIT.
 
-The 15 seconds, 60 minutes and 60 seconds are constants in that file, not settings.
+**What a due chat goes through** (`replyTo`):
+1. A Stop as the newest message (`replyIntent`): nothing.
+2. The AI was busy for this chat less than **60 s** ago (`AUTO_REPLY_BUSY_COOLDOWN_SECONDS`): not yet.
+3. **The claim to judge**: one conditional `UPDATE` sets `auto_reply_checked_at` to the newest store
+   message's time, only if it is older and the chat is not closed. Losing it means another pass has it.
+4. NEW messages with no words (a photo, a location, a voice note): `no_text`. Judged, the AI not asked.
+5. The AI is asked, with the store's name and category and the thread.
+   - **Busy:** the claim is handed back (`auto_reply_checked_at` returns to what it was), the chat rests
+     60 s, and the pass stops, because the others would only hit the same rate limit. The next pass
+     tries again. A burst of store messages is worked through in order this way, within the 60 minutes.
+   - **Failed or nonsense:** `ai_failed`. Kept as judged and not retried, so a broken answer is never
+     asked for twice.
+   - **Skip:** logged with its kind. Nothing is sent, and no gap starts.
+   - **Rejected** (a price, a link, too long): logged as a warning. Nothing is sent.
+6. **The send claim**: the old conditional `UPDATE` of `last_auto_reply_at`, which re-checks "not
+   closed", the gap and the 24-hour person rule just before the send. A person's reply that lands while
+   the AI thinks stops it.
+   - It stamps when the reply was due (trigger + wait), or the send time less 60 s when it goes much
+     later.
+   - It is never handed back: Meta refusing the send is logged and not tried again, so nothing goes
+     out twice.
+7. Sent from the marketing sender through the inbox's `recipientFor` and `sendWhatsAppMessage`, so test
+   mode (`WHATSAPP_TEST_TO`) and the country rules apply.
 
-**How it is sent.** From the marketing sender, through the inbox's own `recipientFor` and
-`sendWhatsAppMessage`, so test mode (`WHATSAPP_TEST_TO`) and the country rules apply as for a typed
-reply. Only `sent` and `failed` are logged, as `WACRM auto-reply` with the conversation: "not this
-one" is most chats on most passes.
+The 10 s, 15 s, 60 s, 60 minutes and 24 hours are constants in that file, not settings.
 
-**Switching it on** answers every store whose messages from the last wait + 60 minutes are still
-unanswered and outside the gap, within seconds with no wait. The same was true of the earlier
-versions.
+**Logs.** `WACRM auto-reply` with the outcome for `sent`, `failed`, `ai_failed` and `ai_busy`; `WACRM AI
+auto-reply: stayed quiet` with the kind; a warning `reply refused` with the reason. The store's text is
+never logged.
+
+**The rate limit.** Groq's free tier allows `openai/gpt-oss-120b` **100 requests a day** (found on
+2026-12-15, when two eval runs used them up; the 429 said "requests per day (RPD): Limit 100") and
+**8,000 tokens a minute**. The daily limit is the one that matters: the auto-reply, the store autofill
+and the MailCRM classifier share the key, so on the free tier at most about 100 store messages a day can
+be judged; past it every judgement is "busy" until Groq's day rolls over, and nothing is sent.
+The minute limit: One
+judgement costs about 1,200, so about **6 a minute**. The store autofill and the MailCRM classifier use
+the same key and share that quota. A campaign batch answered by 200 greetings at once is judged over
+about half an hour; the 60-minute window covers it, and anything older is `late`. A paid Groq tier
+raises the limit with no code change.
 
 **What the owner sees.**
-- The reply is stored as a **`bot` message** (`ai_generated` false). The chat shows it on the
-  business side, labelled **Auto-reply**.
-- It does **not** change the conversation's preview, unread count or `last_reply_at`. The store's own
-  message stays on top, the chat stays unread, and the store stays in the dashboard's reply queue and
-  out of the response-time figures until a person answers.
-- It does count as an outgoing message in the dashboard's volume chart, and a failed one in the
-  failed tile, like any other message.
+- The reply is a **`bot` message with `ai_generated` true**. The inbox labels it **AI** (the CRM's own
+  badge); the old fixed replies keep their **Auto-reply** badge.
+- It does **not** change the preview, the unread count or `last_reply_at`. The chat stays unread and
+  in the dashboard's reply queue until a person answers.
+- The dashboard's **AI replies** figure and AI response time count it (`ai_generated`), and the volume
+  chart counts it as outgoing.
+- **What the AI made of each store message** (0062, TSB-23). Under a judged store message the inbox shows a
+  small line with the AI's sparkle: "AI stayed quiet · Automatic message", "AI replied · Question", "AI's
+  reply not sent · Interested", or "AI couldn't judge this message". So the owner can see why a store got no
+  answer. It is written to the newest store message of the burst (`wacrm_message.ai_kind` / `ai_outcome`,
+  with `updated_at` so the poll carries it), and the messages API returns both:
 
-**Settings API.** `PUT /settings` takes:
-- `auto_reply_enabled` (boolean);
-- `auto_reply_text` (trimmed, ≤ 1024 characters);
-- `auto_reply_delay_minutes` (the wait, 0–1440; 0 = straight away);
-- `reply_target_minutes` (the gap and the dashboard's "late" line, 1–1440).
+  | `ai_outcome` | When |
+  |---|---|
+  | `replied` | the answer was sent (written after its `bot` message is stored) |
+  | `quiet` | the AI chose to skip (its kind says why) |
+  | `held` | the AI answered but nothing went: a refused reply (a price, a link), no recipient (demo, other country, invalid), the send claim lost (a person replied first, the chat closed), or Meta refusing |
+  | `failed` | no usable answer from the model; `ai_kind` is null |
 
-Any of them can be sent alone; the card sends all four. Switching on with no stored text is a 400
-("Write the auto-reply message before switching it on"), judged against the stored row by the database
-check. The text is kept when the reply is switched off.
+  Nothing is written when the model was busy (the message is judged again) or for messages with no words
+  (the model was not asked). "Try a message" writes nothing.
+- **Interested stores are marked** (TSB-23). When the AI reads a message as `interested` ("send details",
+  "call me", "yes I want it"), whatever it then does, the store's `business.whatsapp_interested` is set:
+  the flag the Interested button of a WhatsApp Messaging template sets, shown in Contacts and in WhatsApp
+  Messaging. Only when that flips the flag (`… and not whatsapp_interested returning name`) does every
+  active owner admin get one **Store interested** notification ("<store> is interested. The AI read their
+  message.") that opens the chat. A store already marked never notifies twice. Neither the flag nor the
+  notification ever stops a send: each is in its own `try`.
+
+**Switching it on** judges every store whose messages from the last wait + 60 minutes are unanswered
+and not yet judged.
+
+**Settings API.** `PUT /settings` takes `auto_reply_enabled`, `auto_reply_delay_minutes` and
+`reply_target_minutes`, alone or together. It still accepts `auto_reply_text` (≤ 1024 characters), so a
+panel tab opened before the deploy still saves; it is stored and never read. Switching on **without the
+AI's key** is a 400 naming `AUTOFILL_API_KEY`, and nothing is saved. `GET /settings` and `/me` add a
+read-only `auto_reply_ai_ready`.
+
+**Try a message.** `POST /auto-reply/try {text}` (1–1,000 characters; it has no store, so the answer is
+the neutral "your business" one, while a real chat gets the store's own name and category: owner,
+2026-12-15, who asked for no store-kind picker here; owner-only like the whole
+router; `wacrmAiTry`, 20 an hour per admin, counting every request) runs the same prompt and checks on a
+one-message thread and answers `{action: skip|reply|rejected, kind, reply, reason}`. It sends nothing.
+No key: 503 `AI_NOT_CONFIGURED`. Busy: 503 `AI_BUSY`. Failed: 502 `AI_UNAVAILABLE`.
+
+**Before 2026-12-15** (the fixed text, kept for the record):
+- **2026-12-03:** one fixed text straight back, at most once a day per store; the same day it waited for
+  a person instead (the "Reply time target" card's minutes became the wait).
+- **2026-12-04 (0051):** its own wait again (default 0), and the once-a-day rule became the gap, counted
+  from a person's reply or the auto-reply. The client's example, no wait and 5 minutes: chat till 4:40,
+  then 4:45 yes, 4:46 no, 4:50 yes.
+- The gap still works that way for the AI's own answers. A person's reply now pauses the AI for 24
+  hours instead.
 
 ## 7. Media
 
@@ -1051,15 +1133,16 @@ stay unchanged. This is a deliberate exception to TejoTime's camelCase DTOs, and
 
 | Area | Routes | Limiter |
 |---|---|---|
-| Session | `GET /me`, `GET /health`, `GET /members`, `GET\|PUT /settings` (currency, reply target, auto-reply §6a) | wacrmRead / wacrmWrite |
+| Session | `GET /me`, `GET /health`, `GET /members`, `GET\|PUT /settings` (currency, reply target, auto-reply §6a; `auto_reply_ai_ready` read-only) | wacrmRead / wacrmWrite |
+| AI auto-reply | `POST /auto-reply/try {text}` (what the AI would do with a message; sends nothing; 503 `AI_NOT_CONFIGURED` / `AI_BUSY`, 502 `AI_UNAVAILABLE`, §6a) | wacrmAiTry (20/h, every request counts) |
 | Live updates | `GET /events?since`, `POST /presence`; `GET /presence` | wacrmPoll; wacrmRead |
 | Dashboard | `GET /dashboard?days&tz` (days 1, 7, 30, 90; each pipeline with its `currency`, and `kpis.dealsWonValues` per currency, §9a), `GET /dashboard/activity` | wacrmRead |
 | Contacts | `GET /contacts?search&tagIds&page&pageSize`, `GET /contacts/:id` | wacrmRead |
 | About a store | `GET\|POST\|DELETE /contacts/:id/tags`, `GET\|PUT /contacts/:id/custom-values` (no screen since 2026-12-03, §4a), `GET\|POST /contacts/:id/notes`, `DELETE /notes/:id` | wacrmRead / wacrmWrite |
 | Catalogues | `GET\|POST /tags`, `PUT\|DELETE /tags/:id`; the same for `/custom-fields` (both with no screen since 2026-12-03, §4a); `GET\|POST /quick-replies`, `PATCH\|DELETE /quick-replies/:id` | wacrmRead / wacrmWrite |
-| Inbox | `GET /conversations?contactId`, `POST /conversations` (find or create for a store), `GET\|PATCH /conversations/:id`, `POST /conversations/:id/read`, `GET /conversations/:id/messages?before`, `GET /conversations/:id/reactions` | wacrmRead / wacrmWrite |
+| Inbox | `GET /conversations?contactId`, `POST /conversations` (find or create for a store), `GET\|PATCH /conversations/:id`, `POST /conversations/:id/read`, `GET /conversations/:id/messages?before` (each store message with `ai_kind` / `ai_outcome`, §6a), `GET /conversations/:id/reactions` | wacrmRead / wacrmWrite |
 | Sending | `POST /send` (text, media, template, interactive), `POST /react` | wacrmSend (60/min) |
-| Notifications | `GET /notifications`, `POST /notifications/read` | wacrmRead / wacrmWrite |
+| Notifications | `GET /notifications`, `POST /notifications/read` (types `conversation_assigned` and, since 0062, `store_interested`) | wacrmRead / wacrmWrite |
 | Media | `POST /uploads/sign`, `GET /media/*`, `GET /media/meta/:mediaId` | wacrmUpload (120/h) / wacrmRead |
 | Pipelines | `GET\|POST /pipelines` (`currency`, ISO 4217, else the default), `PATCH\|DELETE /pipelines/:id` (a name and/or a `currency`; answers `deals_relabelled`, §9a), `GET\|POST\|PUT /pipelines/:id/stages`, `DELETE /stages/:id` (409 `STAGE_HAS_DEALS`), `GET /deals?pipelineId&contactId`, `POST /deals`, `PATCH\|DELETE /deals/:id` (a deal is in its pipeline's currency; a `currency` sent is ignored) | wacrmRead / wacrmWrite |
 | Broadcasts | `GET /broadcasts`, `POST /broadcasts/audience` (`withStores`: the store list; `template_id`: the cost estimate, §8), `POST /broadcasts`, `GET /broadcasts/:id`, `GET /broadcasts/:id/recipients?status`, `POST /broadcasts/:id/send\|cancel\|retry-failed`, `DELETE /broadcasts/:id` | Sending, sending a draft and retrying share WhatsApp Messaging's `whatsappBatchCreate` (30/h). The rest use wacrmRead / wacrmWrite. |
@@ -1077,6 +1160,11 @@ Limits: wacrmRead 600/min, wacrmWrite 120/min, wacrmPoll 120/min.
 | `WHATSAPP_WABA_ID` | The WhatsApp Business Account id. Blank makes the template manager read-only. |
 | `WHATSAPP_APP_ID` (optional) | The Meta app id. Needed only for image, video and document template headers. |
 | `WHATSAPP_DAILY_CAP` (default 250) | Campaigns (§8a): the most unique numbers sent a template in a rolling 24 hours, our own guard below Meta's messaging limit. Also the wizard's default batch size. Set it to the sender's Meta tier, or lower. |
+
+**The AI auto-reply (§6a) reuses the store autofill's Groq settings**: `AUTOFILL_API_KEY` (blank = the
+auto-reply sends nothing and can't be switched on), `AUTOFILL_MODEL` and `AUTOFILL_TIMEOUT_MS`.
+`AUTOFILL_ENABLED` does not gate it. The key's rate limit is shared with the autofill and the MailCRM
+classifier. Groq's address is fixed in code (client 2026-12-15), not an env setting.
 
 **Reused:** every existing `WHATSAPP_*` variable (token, phone number ids, app secret, verify
 token, country codes, test number, send interval), `S3_*` and `APP_BASE_URL`. WACRM does **not**
@@ -1104,9 +1192,10 @@ id are set.
 
 | What | How to run | Proves |
 |---|---|---|
-| Unit (vitest + supertest), 9 files, 167 tests | `cd backend && npm test`: `wacrm-routes`, `wacrm-auto-reply`, `wacrm-broadcast`, `wacrm-libs`, `wacrm-template-*` (3), `whatsapp-wacrm-client`, `whatsapp-cost` | The owner-only matrix over every route; validation (including the auto-reply settings, and switching it on with no text as a plain 400; a pipeline's currency, and the deal re-scaling a currency change does, §9a); demo stores 404; protected templates; audience rules; the ported pure helpers with their upstream cases; the WhatsApp client additions; the cost (rates by country and category, GST, unpriced messages, delivered only, test mode, the SQL market case); the auto-reply's timing (`autoReplyTiming`, with the client's 4:34 / 4:45 / 4:46 / 4:50 example) and what one sweep does with each kind of chat (due, within the gap, answered, Stop, late, claim lost, Meta refusing) |
-| `backend/scripts/smoke-wacrm.mjs` (145 checks; the 15 before the last 21 are the pipeline currency, the last 21 the auto-reply, which run on the real clock with a 1-minute gap, a little over a minute) | Running API + migrated throwaway DB (header of the script) | The end to end: 401/403, contacts = stores (named without " Owner" on /contacts, the dashboard, the activity feed and notifications), tags/notes/values, signed inbound (replay, stranger, customer sender), `?contactId`, `/events`, reply + forward-only statuses + plain failure reasons, reactions, owner-only photo, assignment notification, template sync + locks, broadcast exclusions / send / idempotency / failure / retry / funnel / cost (the Send step's estimate, nothing until delivered, the delivered message in the page and the list, none for a draft) / draft → send / no delete / the store tick list (`withStores`, `contactIds`, nothing ticked = nobody), pipeline + dashboard + activity, the pipeline currency (§9a: made in yen, an unknown code refused, an older form's currency ignored, the won value per currency with the default first, the pipeline card in the pipeline's currency, a change relabelling its deals with the amount kept and re-scaled for the yen, a rename keeping it, a moved deal taking the target's currency, the database refusing a mismatch), and the auto-reply (§6a, a 1-minute gap: no switching on without a message; a store's first message gets it within seconds from the WACRM sender, stored as `bot`, the chat still unread and in the reply queue; two messages at once plus a re-delivery send ONE; none when the store writes again within the minute of the auto-reply or of a person's reply; one each again once the minute has passed; none for a Stop, an opted-out store, a message delivered two hours late, or while switched off) |
+| Unit (vitest + supertest), 10 files, 207 tests | `cd backend && npm test`: `wacrm-routes`, `wacrm-auto-reply`, `wacrm-auto-reply-ai`, `wacrm-broadcast`, `wacrm-libs`, `wacrm-template-*` (3), `whatsapp-wacrm-client`, `whatsapp-cost` | The owner-only matrix over every route; validation (including the auto-reply settings: switched on with no text, and refused without the AI's key; a pipeline's currency, and the deal re-scaling a currency change does, §9a); demo stores 404; protected templates; audience rules; the ported pure helpers with their upstream cases; the WhatsApp client additions; the cost (rates by country and category, GST, unpriced messages, delivered only, test mode, the SQL market case); the AI auto-reply: its prompt (the facts, the store, NEW marks, the last 12, media labels) and the checks on the model's answer (only questions and interest answered; links, emails, phone numbers and prices in three scripts refused), its timing (`autoReplyTiming`: settle, the 24-hour person pause, judged, the gap from the AI only, the wait, late) and what one sweep does with each kind of chat (answered, quiet, failed, nonsense, a price, busy handed back and retried after its minute, no words, a burst as one call, a lost claim, no key, Stop, Meta refusing), what each outcome writes on the store message (replied, quiet, held, failed; nothing when busy or wordless), the Interested flag and its one notification per owner (none for a store already marked; counted even when the reply is refused; a failed notification never stops the send), and "Try a message" over HTTP with Groq stubbed |
+| `backend/scripts/smoke-wacrm.mjs` (189 checks; the AI auto-reply part runs on the real clock with a 1-minute gap and a 1-minute wait, about five minutes; 189 passed on 2026-12-15 against a throwaway database) | Running API started with `AUTOFILL_API_KEY=smoke NODE_OPTIONS="--import ./scripts/smoke-groq-standin.mjs"` + migrated throwaway DB (header of the script); the script runs its own stand-in model, and that preload sends the API's Groq calls to it | The end to end: 401/403, contacts = stores (named without " Owner" on /contacts, the dashboard, the activity feed and notifications), tags/notes/values, signed inbound (replay, stranger, customer sender), `?contactId`, `/events`, reply + forward-only statuses + plain failure reasons, reactions, owner-only photo, assignment notification, template sync + locks, broadcast exclusions / send / idempotency / failure / retry / funnel / cost (the Send step's estimate, nothing until delivered, the delivered message in the page and the list, none for a draft) / draft → send / no delete / the store tick list (`withStores`, `contactIds`, nothing ticked = nobody), pipeline + dashboard + activity, the pipeline currency (§9a: made in yen, an unknown code refused, an older form's currency ignored, the won value per currency with the default first, the pipeline card in the pipeline's currency, a change relabelling its deals with the amount kept and re-scaled for the yen, a rename keeping it, a moved deal taking the target's currency, the database refusing a mismatch), and the AI auto-reply (§6a, a 1-minute gap: switched on with no text, the old fixed text accepted and never sent; "Try a message" judging a greeting, answering a question and refusing a price, sending nothing; a store's WhatsApp Business greeting judged once and answered with NOTHING; its person's question answered once settled (~10 s) from the WACRM sender as an AI `bot` message, the chat still unread, in the reply queue and counted as an AI reply; a greeting and a question at once plus a re-delivery as ONE model call and one reply; nothing within the minute of the AI's answer, answered again after it; nothing for 24 hours in a chat a person answered; nothing for a Stop, an opted-out store, a message two hours late or a reply with a price; a model down for a moment: nothing sent, the message given back and answered a minute later; with a 1-minute wait nothing before the minute, nothing for a chat a person closed; nothing while off; 0062: the inbox's line under each judged message for quiet, replied and held, nothing under our own messages, a question alone not marking a store, "please send details" marking it interested with exactly one Store interested notification for each owner admin and none for an employee, and Contacts showing it) |
 | `backend/scripts/smoke-wacrm-webhook-db.ts` (38 checks) | `DATABASE_URL=<throwaway> npx tsx scripts/smoke-wacrm-webhook-db.ts` | The real webhook SQL of all three consumers together: attribution, the buffer, reopening, media kinds, template events, and that WhatsApp Messaging still records the same reply |
+| `backend/scripts/eval-wacrm-auto-reply.ts` (27 cases) | `cd backend && npx tsx scripts/eval-wacrm-auto-reply.ts`; needs `AUTOFILL_API_KEY`; no database; sends nothing; spends ~21 Groq calls and retries a rate-limited one every 15 s | The REAL model on the client's screenshot messages: 12 it must leave alone (Kriva's welcome, Mahek's card and away message, Sattva's Gujarati address card, other stores' welcomes and away messages, "Hello sir how can I help you?", "hs", "ok", "not interested", a location) and 9 it must answer with no price and no link ("How this work?", "what is this", "how it works", "price?", "interested", "send details, call me tomorrow", a greeting then a question, and a Hindi and a Gujarati question answered in Devanagari and Gujarati letters), and 6 that must fit the store's kind (no store: "your business"; a hospital, by name and by kind only: patients or doctors, never a salon; a restaurant: guests or tables; a gym; a dental clinic in Hindi), with the beauty stores' replies free of other trades. Exits 1 on a miss. 21 of 21 with `openai/gpt-oss-120b` on 2026-12-15, then 27 of 27 with the per-trade cases (before the last prompt line, "never list the other kinds"; with it, the 12 skip cases passed and Groq's daily limit stopped the rest) |
 | `npm run test:wacrm-events` (17) | Repo root | The poller's de-duplication |
 | `npm run test:wacrm-dates` (22) | Repo root, run in New York time | The deal date helpers (`lib/date-only.ts`): the local day kept where a UTC parse gives the day before, impossible dates refused, the calendar's six-week grid across a daylight-saving change |
 | `npm run check:wacrm` | Repo root | No Supabase, no stray `/api/` fetch, no un-prefixed link (Campaigns is one of its `SCREENS`) |
@@ -1137,11 +1226,12 @@ refusals, the error shape, and CSS isolation. Clicking through every screen is s
 
 What to check:
 - the inbox (filters, reply, attachments, voice note, quick reply, template, reaction, assign);
-- the auto-reply: switch it on in Settings → Inbox with no wait and a short gap, then replay a text
-  from a store; within seconds the reply shows in the chat labelled **Auto-reply**, and the chat stays
-  unread. Replay another text at once, or after answering it yourself, and nothing is sent; replay one
-  after the gap, and it is sent again. With a wait set, it comes only after the wait, and not at all if
-  you answer first;
+- the AI auto-reply (the API needs `AUTOFILL_API_KEY`): in Settings → Inbox → AI auto-reply, try a
+  few messages in **Try a message** ("Welcome to Kriva Skin & Hair Clinic" stays quiet, "how does this
+  work?" gets an answer). Switch it on with no wait and a short gap, then replay a store's greeting:
+  nothing goes back. Replay "how does this work?": about 10 seconds later the answer shows in the chat
+  labelled **AI**, and the chat stays unread. Answer a store yourself, and the AI stays out of that chat
+  for 24 hours;
 - notifications;
 - contacts (read-only) and notes;
 - pipelines (drag a deal; New Pipeline's currency; a deal's Value in that currency, with no currency field; the close-date calendar; Manage Pipelines' currency change and its warning);
@@ -1183,7 +1273,16 @@ Then confirm the access rules:
   the in-process scheduler, so both rely on the single replica (CLAUDE.md §9). Each send also re-checks
   in the database, so a second send of the same stores finds them taken.
 - **English only.** The CRM's other languages and its `NEXT_PUBLIC_APP_LOCALE` switch were not
-  carried over.
+  carried over. (The AI auto-reply still answers a store in its own language.)
+- **The AI auto-reply can be wrong** (§6a). It may answer a store's bot it took for a person, or stay
+  quiet for a real question. The prompt leans to quiet, a person still reads every chat (it stays
+  unread), and the server refuses any reply with a price or a link. Its words are the model's within
+  the nine facts; the live eval (`eval-wacrm-auto-reply.ts`) is the check after a prompt or model change.
+- **Groq's free-tier limit** is about 6 judgements a minute, shared with the store autofill and the
+  MailCRM classifier. A busy model hands the message back and tries again; a big burst is worked
+  through within the 60-minute window, and anything older is never answered.
+- **No AI, no auto-reply.** Without `AUTOFILL_API_KEY`, or while Groq is down for over an hour, stores
+  get no automatic answer at all. The fixed text is never a fallback (client decision).
 
 ## 17. Later phases (sketch)
 
@@ -1194,13 +1293,16 @@ Then confirm the access rules:
   - Waits and time-based triggers on node-cron.
   - The CRM's `send_webhook` step is dropped.
   - Dashboard sections for automations and flows already exist, and return zeros until then.
-  - The fixed auto-reply (§6a) shipped ahead of this, as a setting with a wait. Automations can take
-    it over as a "no reply after N minutes" rule; keep its claim, so the two never both answer.
+  - The auto-reply (§6a) shipped ahead of this, as a setting with a wait: a fixed text from
+    2026-12-03, an AI since 2026-12-15. Automations can take it over as a "no reply after N minutes"
+    rule; keep its claims, so the two never both answer.
 - **Phase 3: AI Agents.**
   - AI configuration from env, knowledge documents with full-text search (pgvector only if the
     server has it), and a usage log.
   - A flag-gated provider seam.
-  - Auto-reply after commit, with a cap per conversation and a pause when a human takes over.
+  - Auto-reply after commit, with a cap per conversation and a pause when a human takes over. The AI
+    auto-reply (§6a, 2026-12-15) is a first, narrow version: one fixed fact sheet, no knowledge
+    documents, the gap as its cap, and a 24-hour pause after a person's reply.
 
 ## 18. Licence
 

@@ -100,6 +100,9 @@ export interface MessageRow {
   interactive_reply_id: string | null;
   interactive_payload: InteractiveMessagePayload | null;
   ai_generated: boolean;
+  /** 0062: the AI auto-reply's judgement of this store message, and what it did (auto-reply.service.ts). */
+  ai_kind: string | null;
+  ai_outcome: 'replied' | 'quiet' | 'held' | 'failed' | null;
   error_code: number | null;
   error_title: string | null;
   error_details: string | null;
@@ -129,6 +132,8 @@ export function messageDto(r: MessageRow) {
     interactive_reply_id: r.interactive_reply_id ?? undefined,
     interactive_payload: r.interactive_payload ?? undefined,
     ai_generated: r.ai_generated,
+    ai_kind: r.ai_kind ?? null,
+    ai_outcome: r.ai_outcome ?? null,
     error_code: r.error_code,
     error_title: r.error_title,
     error_details: r.error_details,

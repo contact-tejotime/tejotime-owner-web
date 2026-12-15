@@ -8,7 +8,8 @@ import { requestReserveLeads } from '../queue/requests';
 import { publishUnibox } from '../unibox/broker';
 import { onLeadReplyDetected } from '../unibox/inbound';
 import { credentialFingerprint, getSetting, setSetting, SETTING } from '../settings.service';
-import { chatCompletion, providerErrorText, providerOf, type AiCredentials, type ChatRequest } from './providers';
+import { isResting, restMsFrom, restProvider, type AiProviderId } from '../../../lib/ai-rest';
+import { AiProviderError, chatCompletion, providerErrorText, providerOf, type AiCredentials, type ChatRequest } from './providers';
 
 /**
  * AI features (Quickly's ai_classifier.py; docs/mailcrm.md §AI). There is one feature today: the
@@ -25,16 +26,44 @@ import { chatCompletion, providerErrorText, providerOf, type AiCredentials, type
  * was for other settings (the env changed since) or there was none. The settings that passed are
  * remembered as a keyed fingerprint, so a changed AUTOFILL_MODEL or key reads as "not tested" until
  * the next test.
+ *
+ * GOOGLE AI AS THE FALLBACK (owner, 2026-12-15; docs/mailcrm.md §5D.1). Groq's free tier allows 100
+ * requests a day, shared with WACRM's AI auto-reply and the store autofill. So the classifier asks
+ * Groq first and Gemini (GEMINI_API_KEY, GEMINI_MODEL; providers.ts's `gemini` kind) when Groq is
+ * limited (429), down (5xx), times out or can't be reached; Groq is then skipped until the wait it named
+ * has passed (lib/ai-rest.ts, shared with WACRM). A refusal (a bad key or model) doesn't fall through:
+ * it is recorded, as before. Either key alone is enough. The connection test tries each, and switching
+ * on needs one to work, so a Groq at its daily limit doesn't stop it.
  */
 
 /** Where the classifier's settings come from: shown in Settings, Health and the errors below. */
 export const AI_ENV = { provider: 'groq', keyVar: 'AUTOFILL_API_KEY', modelVar: 'AUTOFILL_MODEL' } as const;
+/** The fallback when Groq is limited (2026-12-15). */
+export const AI_FALLBACK_ENV = { provider: 'gemini', keyVar: 'GEMINI_API_KEY', modelVar: 'GEMINI_MODEL' } as const;
 
-/** The env's provider settings, or null while AUTOFILL_API_KEY (or the model) is blank. */
+/** The providers to ask, in order: Groq, then Gemini; each only when its key and model are set. */
+export function envAiChain(): AiCredentials[] {
+  const chain: AiCredentials[] = [];
+  const groqKey = env.AUTOFILL_API_KEY.trim();
+  const groqModel = env.AUTOFILL_MODEL.trim();
+  if (groqKey && groqModel) chain.push({ provider: AI_ENV.provider, model: groqModel, apiKey: groqKey, endpoint: '' });
+  const geminiKey = env.GEMINI_API_KEY.trim();
+  const geminiModel = env.GEMINI_MODEL.trim();
+  if (geminiKey && geminiModel) chain.push({ provider: AI_FALLBACK_ENV.provider, model: geminiModel, apiKey: geminiKey, endpoint: '' });
+  return chain;
+}
+
+/** The first provider to ask (Groq, else Gemini), or null while neither key is set. */
 export function envAiCredentials(): AiCredentials | null {
-  const apiKey = env.AUTOFILL_API_KEY.trim();
-  const model = env.AUTOFILL_MODEL.trim();
-  return apiKey && model ? { provider: AI_ENV.provider, model, apiKey, endpoint: '' } : null;
+  return envAiChain()[0] ?? null;
+}
+
+/** The rest map's name for a provider (lib/ai-rest.ts), shared with WACRM's auto-reply. */
+const restId = (c: AiCredentials): AiProviderId | null => (c.provider === 'groq' ? 'groq' : c.provider === 'gemini' ? 'gemini' : null);
+
+/** A refusal that means "limited or down, ask someone else": a rate limit, a 5xx, a timeout, no network. */
+function isLimitError(err: unknown): err is AiProviderError {
+  return err instanceof AiProviderError && ['RateLimitError', 'InternalServerError', 'APITimeoutError', 'APIConnectionError'].includes(err.name);
 }
 
 export const AI_FEATURES = [
@@ -81,14 +110,18 @@ async function readFeature(id: string): Promise<StoredAiFeature> {
 const writeFeature = (id: string, v: StoredAiFeature) =>
   setSetting(settingKey(id), { enabled: v.enabled === true, testedFp: v.testedFp ?? '', lastError: v.lastError ?? '', lastErrorAt: v.lastErrorAt ?? null });
 
-const fingerprint = (id: string, c: AiCredentials) => credentialFingerprint(['ai', id, c.provider, c.model, c.apiKey, c.endpoint]);
+/** Over every provider in the chain; with Groq alone it is the fingerprint stored before 2026-12-15. */
+const fingerprint = (id: string, chain: AiCredentials[]) =>
+  credentialFingerprint(['ai', id, ...chain.flatMap((c) => [c.provider, c.model, c.apiKey, c.endpoint])]);
 
 /** Whether the env's current settings are the ones that last passed a test. */
-async function envTested(id: string, s: StoredAiFeature, c: AiCredentials | null): Promise<boolean> {
-  return !!c && !!s.testedFp && s.testedFp === (await fingerprint(id, c));
+async function envTested(id: string, s: StoredAiFeature, chain: AiCredentials[]): Promise<boolean> {
+  return chain.length > 0 && !!s.testedFp && s.testedFp === (await fingerprint(id, chain));
 }
 
-const NO_KEY = `Set ${AI_ENV.keyVar} in the backend env and restart the backend: the AI provider (Groq) and its key come from there.`;
+const NO_KEY =
+  `Set ${AI_ENV.keyVar} (Groq) or ${AI_FALLBACK_ENV.keyVar} (Google AI) in the backend env and restart the backend: ` +
+  'the AI providers and their keys come from there.';
 
 // ---- Settings → AI ----
 
@@ -96,7 +129,7 @@ const NO_KEY = `Set ${AI_ENV.keyVar} in the backend env and restart the backend:
 export async function aiFeatureView(id: string) {
   const meta = featureMeta(id);
   const s = await readFeature(id);
-  const c = envAiCredentials();
+  const chain = envAiChain();
   return {
     id: meta.id,
     label: meta.label,
@@ -108,7 +141,16 @@ export async function aiFeatureView(id: string) {
     apiKeySet: env.AUTOFILL_API_KEY.trim() !== '',
     keyVar: AI_ENV.keyVar,
     modelVar: AI_ENV.modelVar,
-    connectionTested: await envTested(id, s, c),
+    /** Asked when Groq is limited or down (2026-12-15). */
+    fallback: {
+      provider: AI_FALLBACK_ENV.provider,
+      providerLabel: providerOf(AI_FALLBACK_ENV.provider)?.label ?? AI_FALLBACK_ENV.provider,
+      model: env.GEMINI_MODEL.trim(),
+      apiKeySet: env.GEMINI_API_KEY.trim() !== '',
+      keyVar: AI_FALLBACK_ENV.keyVar,
+      modelVar: AI_FALLBACK_ENV.modelVar,
+    },
+    connectionTested: await envTested(id, s, chain),
     lastError: s.lastError ?? '',
     lastErrorAt: s.lastErrorAt ?? null,
   };
@@ -118,15 +160,35 @@ export async function aiFeatureViews() {
   return Promise.all(AI_FEATURES.map((f) => aiFeatureView(f.id)));
 }
 
-/** One short prompt with the env settings: the text, or the provider's error with the key hidden. */
-async function probe(c: AiCredentials): Promise<{ ok: true } | { ok: false; error: string }> {
+export interface ProviderTest {
+  provider: string;
+  model: string;
+  ok: boolean;
+  error?: string;
+}
+
+/** One short prompt to one provider: ok, or its error with the key hidden. */
+async function probeOne(c: AiCredentials): Promise<ProviderTest> {
   let text: string;
   try {
     text = await chatCompletion(c, { user: "Say 'Hello'" }, 30_000);
   } catch (err) {
-    return { ok: false, error: providerErrorText(err, c.apiKey) };
+    return { provider: c.provider, model: c.model, ok: false, error: providerErrorText(err, c.apiKey) };
   }
-  return text.trim() ? { ok: true } : { ok: false, error: 'Empty response from model' };
+  return text.trim() ? { provider: c.provider, model: c.model, ok: true } : { provider: c.provider, model: c.model, ok: false, error: 'Empty response from model' };
+}
+
+/**
+ * Every provider in the chain, each with the short prompt. Passes when one works: Groq at its daily
+ * limit with Gemini working still classifies. The error names each provider when there are two.
+ */
+async function probe(chain: AiCredentials[]): Promise<{ ok: boolean; error?: string; providers: ProviderTest[] }> {
+  const providers: ProviderTest[] = [];
+  for (const c of chain) providers.push(await probeOne(c));
+  if (providers.some((p) => p.ok)) return { ok: true, providers };
+  const label = (p: ProviderTest) => providerOf(p.provider)?.label ?? p.provider;
+  const error = providers.length === 1 ? providers[0]!.error! : providers.map((p) => `${label(p)}: ${p.error}`).join('; ');
+  return { ok: false, error, providers };
 }
 
 /**
@@ -141,33 +203,35 @@ export async function saveAiFeature(id: string, input: { enabled: boolean }) {
     await writeFeature(id, { ...stored, enabled: false });
     return { ok: true, feature: await aiFeatureView(id) };
   }
-  const c = envAiCredentials();
-  if (!c) throw Errors.validation(NO_KEY, [{ field: 'enabled', message: `${AI_ENV.keyVar} is not set` }]);
+  const chain = envAiChain();
+  if (!chain.length) throw Errors.validation(NO_KEY, [{ field: 'enabled', message: `Neither ${AI_ENV.keyVar} nor ${AI_FALLBACK_ENV.keyVar} is set` }]);
   let testedFp = stored.testedFp;
-  if (!(await envTested(id, stored, c))) {
-    const r = await probe(c);
-    if (!r.ok) throw Errors.validation(`The connection test failed: ${r.error}`, [{ field: 'enabled', message: r.error }]);
-    testedFp = await fingerprint(id, c);
+  if (!(await envTested(id, stored, chain))) {
+    const r = await probe(chain);
+    if (!r.ok) throw Errors.validation(`The connection test failed: ${r.error}`, [{ field: 'enabled', message: r.error ?? '' }]);
+    testedFp = await fingerprint(id, chain);
   }
   await writeFeature(id, { ...stored, enabled: true, testedFp, lastError: '', lastErrorAt: null });
   return { ok: true, feature: await aiFeatureView(id) };
 }
 
-/** "Test connection": one short prompt with the env's provider, model and key. */
-export async function verifyAiFeature(id: string): Promise<{ ok: boolean; error?: string; connectionTested: boolean }> {
+/** "Test connection": one short prompt to each provider in the env (Groq, then Gemini). */
+export async function verifyAiFeature(
+  id: string,
+): Promise<{ ok: boolean; error?: string; connectionTested: boolean; providers: ProviderTest[] }> {
   featureMeta(id);
   const stored = await readFeature(id);
-  const c = envAiCredentials();
-  if (!c) return { ok: false, error: NO_KEY, connectionTested: false };
-  const r = await probe(c);
-  if (!r.ok) return { ok: false, error: r.error, connectionTested: await envTested(id, stored, c) };
-  await writeFeature(id, { ...stored, testedFp: await fingerprint(id, c), lastError: '', lastErrorAt: null });
-  return { ok: true, connectionTested: true };
+  const chain = envAiChain();
+  if (!chain.length) return { ok: false, error: NO_KEY, connectionTested: false, providers: [] };
+  const r = await probe(chain);
+  if (!r.ok) return { ok: false, error: r.error, connectionTested: await envTested(id, stored, chain), providers: r.providers };
+  await writeFeature(id, { ...stored, testedFp: await fingerprint(id, chain), lastError: '', lastErrorAt: null });
+  return { ok: true, connectionTested: true, providers: r.providers };
 }
 
 /** Health → AI features. */
 export async function aiHealth() {
-  const c = envAiCredentials();
+  const chain = envAiChain();
   return Promise.all(
     AI_FEATURES.map(async (f) => {
       const s = await readFeature(f.id);
@@ -176,7 +240,8 @@ export async function aiHealth() {
         label: f.label,
         enabled: s.enabled === true,
         apiKeySet: env.AUTOFILL_API_KEY.trim() !== '',
-        connectionTested: await envTested(f.id, s, c),
+        fallbackKeySet: env.GEMINI_API_KEY.trim() !== '',
+        connectionTested: await envTested(f.id, s, chain),
         lastError: s.lastError ?? '',
         lastErrorAt: s.lastErrorAt ?? null,
       };
@@ -184,10 +249,17 @@ export async function aiHealth() {
   );
 }
 
-/** The env settings to classify with, or null unless the feature is on and the env has a key. */
+/** The first provider to classify with, or null unless the feature is on and the env has a key. */
 export async function activeFeatureCredentials(id: AiFeatureId): Promise<AiCredentials | null> {
   const s = await readFeature(id);
   return s.enabled === true ? envAiCredentials() : null;
+}
+
+/** Every provider to classify with, in order, or null unless the feature is on and the env has a key. */
+export async function activeFeatureChain(id: AiFeatureId): Promise<AiCredentials[] | null> {
+  const s = await readFeature(id);
+  const chain = envAiChain();
+  return s.enabled === true && chain.length ? chain : null;
 }
 
 // ---- The call ----
@@ -392,23 +464,44 @@ export async function applyClassification(p: Pick<ClassifyPayload, 'leadId' | 'l
 }
 
 /**
- * One reply. A provider failure is recorded (last error, `feature.error`) and the job ends: the
- * reply itself was already handled, so there is nothing to retry. Quickly did the same.
+ * One reply. Groq first, Gemini when Groq is limited or down (a resting provider is skipped). When no
+ * provider answers, the failure is recorded (last error, `feature.error`) and the job ends: the reply
+ * itself was already handled, so there is nothing to retry. Quickly did the same.
  */
 export async function handleClassifyJob(p: ClassifyPayload): Promise<void> {
-  const c = await activeFeatureCredentials('reply_classifier');
-  if (!c) return;
+  const chain = await activeFeatureChain('reply_classifier');
+  if (!chain) return;
   const context = await classifierContext(p);
-  let raw: string;
-  try {
-    raw = await completeWithTemperatureRetry(c, { system: REPLY_CLASSIFIER_SYSTEM_PROMPT, user: buildClassifierInput({ ...context, replyText: p.replyText }), temperature: 0 });
-  } catch (err) {
-    const text = providerErrorText(err, c.apiKey);
-    logger.warn({ provider: c.provider, model: c.model, err: text }, 'MailCRM AI reply classification failed');
+  const req = { system: REPLY_CLASSIFIER_SYSTEM_PROMPT, user: buildClassifierInput({ ...context, replyText: p.replyText }), temperature: 0 };
+  let raw: string | null = null;
+  let used: AiCredentials | null = null;
+  const errors: string[] = [];
+  for (const c of chain) {
+    const rid = restId(c);
+    if (rid && isResting(rid)) {
+      errors.push(`${providerOf(c.provider)?.label ?? c.provider}: resting after its rate limit`);
+      continue;
+    }
+    try {
+      raw = await completeWithTemperatureRetry(c, req);
+      used = c;
+      break;
+    } catch (err) {
+      const text = providerErrorText(err, c.apiKey);
+      errors.push(chain.length > 1 ? `${providerOf(c.provider)?.label ?? c.provider}: ${text}` : text);
+      if (!isLimitError(err)) break;
+      if (rid) restProvider(rid, restMsFrom({ retryAfterHeader: err.retryAfter, message: err.message }));
+      logger.info({ provider: c.provider, model: c.model, err: text }, 'MailCRM AI reply classifier: provider limited or down, asking the next');
+    }
+  }
+  if (raw === null || !used) {
+    const text = errors.join('; ').slice(0, 500) || 'No AI provider is available';
+    logger.warn({ providers: chain.map((c) => c.provider), err: text }, 'MailCRM AI reply classification failed');
     await recordFeatureError('reply_classifier', text);
     await emitMailcrmEvent('feature.error', { feature: ERROR_FEATURE, label: featureMeta('reply_classifier').label, error: text });
     return;
   }
+  const c = used;
   const label = parseClassifierLabel(raw);
   if (!label) {
     logger.warn({ provider: c.provider, model: c.model, output: raw.slice(0, 80) }, 'MailCRM AI reply classifier returned an unexpected answer');
@@ -418,7 +511,7 @@ export async function handleClassifyJob(p: ClassifyPayload): Promise<void> {
   const s = await readFeature('reply_classifier');
   if (s.lastError) await writeFeature('reply_classifier', { ...s, lastError: '', lastErrorAt: null });
   publishUnibox({ type: 'unibox.thread.updated', threadId: p.threadId, mailboxId: p.mailboxId });
-  logger.info({ leadId: p.leadId, label }, 'MailCRM AI classified a reply');
+  logger.info({ leadId: p.leadId, label, provider: c.provider }, 'MailCRM AI classified a reply');
 }
 
 registerJob(AI_CLASSIFY_JOB, (payload: ClassifyPayload) => handleClassifyJob(payload), { maxAttempts: 2 });

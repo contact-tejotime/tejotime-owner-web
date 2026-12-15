@@ -393,6 +393,104 @@ describe('MailCRM routes', { timeout: 60_000 }, () => {
     expect(over.body.error).toMatchObject({ code: 'PAYLOAD_TOO_LARGE', message: 'Too big' });
   });
 
+  it('notifications split by type (owner, 2026-12-15): the list, its per-type counts and the bulk actions', async () => {
+    const sqlOf = (fn: typeof many | typeof exec) => fn.mock.calls.map((c) => [String(c[0]).replace(/\s+/g, ' '), c[1]] as const);
+
+    // The type narrows the list, but not the per-type counts: picking one type must not zero the others.
+    const list = await call('get', '/notifications?event=email.opened&unreadOnly=true');
+    expect(list.status, JSON.stringify(list.body)).toBe(200);
+    expect(list.body).toMatchObject({ items: [], matching: 0, byEvent: [] });
+    const [rows, facet] = sqlOf(many);
+    expect(rows[0]).toMatch(/where admin_id = \$1 and read_at is null and event = \$2 order by/);
+    expect(rows[1]).toEqual([ADMIN_ID, 'email.opened', 50, 0]);
+    expect(facet[0]).toMatch(/where admin_id = \$1 and read_at is null group by event/);
+    expect(facet[1]).toEqual([ADMIN_ID]);
+
+    many.mockClear();
+    expect((await call('get', '/notifications?event=email.nope')).status).toBe(400);
+    expect(many).not.toHaveBeenCalled();
+    // The groups still work for API keys and n8n.
+    expect((await call('get', '/notifications?category=email')).status).toBe(200);
+
+    // No body marks everything read, as before (n8n's "Mark All Read").
+    exec.mockClear();
+    const all = await call('post', '/notifications/read-all');
+    expect(all.status, JSON.stringify(all.body)).toBe(200);
+    expect(sqlOf(exec)[0]).toEqual(['update mailcrm_notification set read_at = now() where admin_id = $1 and read_at is null', [ADMIN_ID]]);
+
+    // "Mark these as read": only the picked type, within the search.
+    exec.mockClear();
+    exec.mockResolvedValueOnce(3);
+    const these = await call('post', '/notifications/read-all', { event: 'email.opened', q: 'spring' });
+    expect(these.body).toEqual({ ok: true, updated: 3 });
+    expect(sqlOf(exec)[0][0]).toMatch(/where admin_id = \$1 and read_at is null and \(title ilike \$2 .*\) and event = \$3$/);
+    expect(sqlOf(exec)[0][1]).toEqual([ADMIN_ID, '%spring%', 'email.opened']);
+
+    // "Delete these" needs a type: never a delete of the whole list.
+    exec.mockClear();
+    for (const body of [{}, { event: 'email.nope' }, { event: 'email.clicked', category: 'email' }]) {
+      expect((await call('post', '/notifications/bulk-delete', body)).status, JSON.stringify(body)).toBe(400);
+    }
+    expect(exec).not.toHaveBeenCalled();
+    exec.mockResolvedValueOnce(2);
+    const del = await call('post', '/notifications/bulk-delete', { event: 'email.clicked', unreadOnly: true });
+    expect(del.body).toEqual({ ok: true, deleted: 2 });
+    expect(sqlOf(exec)[0]).toEqual(['delete from mailcrm_notification where admin_id = $1 and read_at is null and event = $2', [ADMIN_ID, 'email.clicked']]);
+  });
+
+  it('Inbox "Needs reply" (TSB-24, 0063): the filter, its count, and "No reply needed" on lead threads only', async () => {
+    const THREAD = '77777777-7777-4777-8777-777777777777';
+    const flat = (sql: unknown) => String(sql).replace(/\s+/g, ' ');
+
+    // The filter: lead threads still waiting, and the count for the pill on every list read.
+    one.mockImplementation(async (sql: string) => (flat(sql).startsWith('select count(*) as n') ? { n: '4' } : null));
+    const list = await call('get', '/unibox?needsReply=true');
+    expect(list.status, JSON.stringify(list.body)).toBe(200);
+    expect(list.body).toMatchObject({ items: [], total: 4, needsReplyCount: 4 });
+    const counts = one.mock.calls.map(([sql]) => flat(sql)).filter((s) => s.startsWith('select count(*) as n'));
+    expect(counts[0]).toMatch(/where true and t\.is_lead_thread and t\.is_lead_thread and t\.needs_reply/);
+    // The pill's count ignores the other filters.
+    expect(counts[1]).toBe('select count(*) as n from mailcrm_thread t where t.is_lead_thread and t.needs_reply');
+    const rows = many.mock.calls.map(([sql]) => flat(sql)).find((s) => s.includes('from mailcrm_thread t join mailcrm_mailbox'));
+    expect(rows).toMatch(/\(t\.is_lead_thread and t\.needs_reply\) as needs_reply/);
+
+    // Without it the list is as before: no needs_reply condition in the where clause.
+    one.mockClear();
+    await call('get', '/unibox?leadsOnly=false');
+    expect(flat(one.mock.calls[0][0])).not.toMatch(/where true .*t\.needs_reply/);
+    expect((await call('get', '/unibox?needsReply=maybe')).status).toBe(400);
+
+    // "No reply needed": a strict body, and only a lead's conversation.
+    for (const body of [{}, { needsReply: 'no' }, { needsReply: false, extra: 1 }]) {
+      expect((await call('post', `/unibox/threads/${THREAD}/needs-reply`, body)).status, JSON.stringify(body)).toBe(400);
+    }
+    expect((await call('post', '/unibox/threads/not-a-uuid/needs-reply', { needsReply: false })).status).toBe(400);
+    one.mockImplementation(async () => null);
+    expect((await call('post', `/unibox/threads/${THREAD}/needs-reply`, { needsReply: false })).status).toBe(404);
+    one.mockImplementation(async (sql: string) => (flat(sql).startsWith('select is_lead_thread') ? { is_lead_thread: false, mailbox_id: 'm' } : null));
+    const other = await call('post', `/unibox/threads/${THREAD}/needs-reply`, { needsReply: false });
+    expect(other.status).toBe(400);
+    expect(other.body.error.message).toMatch(/lead/);
+
+    one.mockClear();
+    one.mockImplementation(async (sql: string) => {
+      const s = flat(sql);
+      if (s.startsWith('select is_lead_thread')) return { is_lead_thread: true, mailbox_id: 'm' };
+      if (s.startsWith('select count(*) as n')) return { n: '3' };
+      return { id: THREAD };
+    });
+    const done = await call('post', `/unibox/threads/${THREAD}/needs-reply`, { needsReply: false });
+    expect(done.status, JSON.stringify(done.body)).toBe(200);
+    expect(done.body).toEqual({ ok: true, threadId: THREAD, needsReply: false, needsReplyCount: 3 });
+    const update = one.mock.calls.find(([sql]) => flat(sql).startsWith('update mailcrm_thread set needs_reply'))!;
+    expect(flat(update[0])).toBe('update mailcrm_thread set needs_reply = $2, updated_at = now() where id = $1 and needs_reply <> $2 returning id');
+    expect(update[1]).toEqual([THREAD, false]);
+    // Undo puts it back.
+    const undo = await call('post', `/unibox/threads/${THREAD}/needs-reply`, { needsReply: true });
+    expect(undo.body.needsReply).toBe(true);
+    one.mockImplementation(async () => null);
+  });
+
   it('every queue rebuild a route can ask for has a job handler, so none fails for want of one', async () => {
     // What server.ts and app.ts load at startup (the admin router loads MailCRM on first use).
     process.env = { ...originalEnv, ...TEST_ENV };
