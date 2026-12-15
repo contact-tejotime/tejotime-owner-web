@@ -134,6 +134,25 @@ Launch the app *before* `openurl`, or SpringBoard shows an "Open in TejoTime?" c
 needs a tap. `simctl` cannot tap at all — driving the UI needs a tool holding Accessibility
 permission (System Settings → Privacy & Security → Accessibility).
 
+### Build fails in Xcode: what each error means (2026-12-15, Xcode 27.3)
+
+A device Archive failed with four groups of errors at once. They had three separate causes, and a
+fourth error appeared once those were fixed (last row):
+
+| Xcode shows | Cause | Fix |
+|---|---|---|
+| `ReactNativeDependencies` / `hermes-engine`: "Command PhaseScriptExecution failed"; `expo-dev-menu-interface`: "Build input files cannot be found: …/app/node_modules/…" | **`app/node_modules` was missing.** Their scripts run `node_modules/react-native/scripts/xcode/with-environment.sh` ("No such file or directory" in the full log) | `cd app && npm ci`, then `cd ios && pod install` |
+| `iZettleSDK`: `rsync` "mkpathat: Operation not permitted", "unexpected end of file" | **User script sandboxing.** Xcode's "Update to recommended settings" had been accepted on the **Pods** project: `ENABLE_USER_SCRIPT_SANDBOXING = YES` (with `LastUpgradeCheck = 2720`). The sandbox stops CocoaPods' `[CP] Copy XCFrameworks` script from writing the framework into the build folder | `pod install` regenerates `Pods.xcodeproj` without it. **Never accept "Update to recommended settings" for Pods**, or untick "User Script Sandboxing" if you do |
+| "The iOS deployment target 'IPHONEOS_DEPLOYMENT_TARGET' is set to 9.0 / 12.4, but the range of supported deployment target versions is 15.0 to 27.3.x" (`SDWebImage-SDWebImage`, `RNSVG-RNSVGFilters`) | **Xcode 27 made this warning an error.** Two resource bundles still declare old minimums in their podspecs | `plugins/with-pod-deployment-target.js` (in `app.json`) raises every pod target to the app's platform, 16.4, after `react_native_post_install`. To patch an existing `ios/` without a prebuild, run the one-liner at the end of that file, then `pod install` |
+| `ExpoModulesJSI` "[CP-User] Build ExpoModulesJSI xcframework" failed; `JavaScriptRuntime.swift:219: error: a C function pointer can only be formed from a reference to a 'func' or a literal closure` | **Xcode 27's Swift 6.4** rejects `set == nil ? nil : setter` in `expo-modules-jsi` 56.0.11. Expo fixed it in 56.0.13 ([expo#46736](https://github.com/expo/expo/pull/46736)) | `npm update expo-modules-jsi` (lock file only: `expo-modules-core` allows `~56.0.11`) → 56.0.14, then `rm -rf node_modules/expo-modules-jsi/apple/.DerivedData` and `pod install` |
+
+Verified afterwards with `xcodebuild -workspace TejoTime.xcworkspace -scheme TejoTime -configuration
+Release -sdk iphoneos -destination generic/platform=iOS CODE_SIGNING_ALLOWED=NO build`: BUILD
+SUCCEEDED, with `iZettleSDK`, `iZettlePayments`, `PPRiskMagnes` and `React` embedded.
+
+The first two only show which step failed; the real message is in the full log (Report navigator →
+the build → "All Messages", or `gunzip -c ~/Library/Developer/Xcode/DerivedData/TejoTime-*/Logs/Build/<id>.xcactivitylog | strings | grep -a "line 2:"`).
+
 ---
 
 ## Config notes

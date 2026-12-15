@@ -45,6 +45,7 @@
         }
       ],
       "./plugins/with-upload-signing.js",
+      "./plugins/with-pod-deployment-target.js",
       [
         "./modules/paypal-reader/app.plugin.js",
         {
