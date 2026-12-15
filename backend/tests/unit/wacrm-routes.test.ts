@@ -148,6 +148,7 @@ describe('WACRM routes', { timeout: 60_000 }, () => {
       'get /members',
       'get /settings',
       'put /settings',
+      'post /auto-reply/try',
       'get /tags',
       `post /contacts/${UUID}/notes`,
       'get /quick-replies',
@@ -198,6 +199,8 @@ describe('WACRM routes', { timeout: 60_000 }, () => {
         templatesReady: true,
         headerUploadsReady: false,
       });
+      // No AUTOFILL_API_KEY in the tests (vitest.config.mts): the AI auto-reply can't be asked.
+      expect(res.body.settings).toMatchObject({ reply_target_minutes: 5, auto_reply_ai_ready: false });
     });
 
     it('/members: the active owner admins, read-only', async () => {
@@ -272,23 +275,108 @@ describe('WACRM routes', { timeout: 60_000 }, () => {
       expect((await call('put', '/settings', { auto_reply_delay_minutes: 2.5 })).status).toBe(400);
     });
 
-    it('PUT /settings: the auto-reply, a switch and a trimmed text of at most 1024 characters', async () => {
-      one.mockResolvedValue({ default_currency: 'INR', reply_target_minutes: 5, auto_reply_enabled: true, auto_reply_text: 'Hello' });
-      const ok = await call('put', '/settings', { auto_reply_enabled: true, auto_reply_text: '  Hello  ' });
+    it('PUT /settings: the AI auto-reply switches on with no text when the backend has its key (0061)', async () => {
+      one.mockResolvedValue({ default_currency: 'INR', reply_target_minutes: 5, auto_reply_enabled: true, auto_reply_text: '' });
+      const ok = await call('put', '/settings', { auto_reply_enabled: true }, { AUTOFILL_API_KEY: 'test-groq-key' });
       expect(ok.status).toBe(200);
-      expect(ok.body).toMatchObject({ auto_reply_enabled: true, auto_reply_text: 'Hello' });
-      expect(one.mock.calls.at(-1)?.[1]).toEqual([null, null, true, 'Hello', null]);
+      expect(ok.body).toMatchObject({ auto_reply_enabled: true, auto_reply_ai_ready: true });
+      expect(one.mock.calls.at(-1)?.[1]).toEqual([null, null, true, null, null]);
+      // The retired text is still accepted (a panel tab opened before the deploy sends it), within 1024.
+      expect((await call('put', '/settings', { auto_reply_text: '  Hello  ' })).status).toBe(200);
+      expect(one.mock.calls.at(-1)?.[1]).toEqual([null, null, null, 'Hello', null]);
       expect((await call('put', '/settings', { auto_reply_enabled: 'yes' })).status).toBe(400);
       expect((await call('put', '/settings', { auto_reply_text: 'x'.repeat(1025) })).status).toBe(400);
     });
 
-    it('PUT /settings: switching the auto-reply on with no text is a 400 in plain words, not a 500', async () => {
-      one.mockRejectedValueOnce(
-        Object.assign(new Error('new row violates check constraint'), { code: '23514', constraint: 'ck_wacrm_settings_auto_reply_on' }),
-      );
-      const res = await call('put', '/settings', { auto_reply_enabled: true });
+    it('PUT /settings: switching the AI auto-reply on without AUTOFILL_API_KEY is a 400 in plain words, nothing saved', async () => {
+      const res = await call('put', '/settings', { auto_reply_enabled: true }, { AUTOFILL_API_KEY: '' });
       expect(res.status).toBe(400);
-      expect(res.body.error.message).toMatch(/auto-reply message/);
+      expect(res.body.error.message).toMatch(/AUTOFILL_API_KEY/);
+      expect(one).not.toHaveBeenCalled();
+      // Switching it off, or the other settings, never need the key.
+      one.mockResolvedValue({ default_currency: 'INR', reply_target_minutes: 5, auto_reply_enabled: false, auto_reply_text: '' });
+      const off = await call('put', '/settings', { auto_reply_enabled: false, reply_target_minutes: 7 });
+      expect(off.status).toBe(200);
+      expect(off.body.auto_reply_ai_ready).toBe(false);
+    });
+  });
+
+  describe('AI auto-reply: Try a message', () => {
+    const groq = (content: string | null, status = 200) =>
+      vi.fn(async () =>
+        new Response(JSON.stringify(status === 200 ? { choices: [{ message: { content } }] } : { error: { message: 'rate limited' } }), {
+          status,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+
+    it('says what the AI would do with a store message, sending and storing nothing', async () => {
+      const fetchMock = groq('{"action":"skip","kind":"automated","reply":""}');
+      vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+      const res = await call('post', '/auto-reply/try', { text: '  Welcome to Kriva Skin & Hair Clinic  ' }, {
+        AUTOFILL_API_KEY: 'test-groq-key',
+        AUTOFILL_MODEL: 'openai/gpt-oss-120b',
+      });
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ action: 'skip', kind: 'automated', reply: '', reason: null });
+      // Groq's chat completions, with the AUTOFILL key and model, asking for a JSON object.
+      const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+      expect(url).toBe('https://api.groq.com/openai/v1/chat/completions');
+      expect((init.headers as Record<string, string>).authorization).toBe('Bearer test-groq-key');
+      const body = JSON.parse(String(init.body));
+      expect(body).toMatchObject({ model: 'openai/gpt-oss-120b', temperature: 0, reasoning_effort: 'low', response_format: { type: 'json_object' } });
+      expect(body.messages[1].content).toContain('[Business, NEW] Welcome to Kriva Skin & Hair Clinic');
+      expect(many).not.toHaveBeenCalled();
+      expect(one).not.toHaveBeenCalled();
+      expect(exec).not.toHaveBeenCalled();
+    });
+
+    it('shows the reply it would send, and a refused one with its reason', async () => {
+      vi.stubGlobal('fetch', groq('{"action":"reply","kind":"question","reply":"TejoTime is an online booking system. When can we call you?"}') as unknown as typeof fetch);
+      const ok = await call('post', '/auto-reply/try', { text: 'how does this work?' }, { AUTOFILL_API_KEY: 'k' });
+      expect(ok.body).toEqual({
+        action: 'reply',
+        kind: 'question',
+        reply: 'TejoTime is an online booking system. When can we call you?',
+        reason: null,
+      });
+      vi.resetModules();
+      vi.stubGlobal('fetch', groq('{"action":"reply","kind":"question","reply":"Only Rs 499 a month"}') as unknown as typeof fetch);
+      const priced = await call('post', '/auto-reply/try', { text: 'price?' }, { AUTOFILL_API_KEY: 'k' });
+      expect(priced.body).toEqual({ action: 'rejected', kind: 'question', reply: '', reason: 'price' });
+    });
+
+    // Owner, 2026-12-15: no store-kind picker here. A try is always "any business"; a real chat gets the
+    // store's own name and category.
+    it('tries it as any business, never as a salon, and takes the text only', async () => {
+      const fetchMock = groq('{"action":"reply","kind":"question","reply":"Your customers book online. When can we call you?"}');
+      vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+      const res = await call('post', '/auto-reply/try', { text: 'How thi work' }, { AUTOFILL_API_KEY: 'k' });
+      expect(res.status).toBe(200);
+      const user = JSON.parse(String((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body)).messages[1].content as string;
+      expect(user).toContain('Business: (name and kind of business unknown)');
+      expect((await call('post', '/auto-reply/try', { text: 'hi', category: 'Hospital' })).status).toBe(400);
+    });
+
+    it('503 without AUTOFILL_API_KEY or while the model is rate-limited, 502 when it answers nothing usable, 400 for no text', async () => {
+      const fetchMock = groq(null, 429);
+      vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+      const none = await call('post', '/auto-reply/try', { text: 'hi' }, { AUTOFILL_API_KEY: '' });
+      expect(none.status).toBe(503);
+      expect(none.body.error.code).toBe('AI_NOT_CONFIGURED');
+      expect(fetchMock).not.toHaveBeenCalled();
+      vi.resetModules();
+      const busy = await call('post', '/auto-reply/try', { text: 'hi' }, { AUTOFILL_API_KEY: 'k' });
+      expect(busy.status).toBe(503);
+      expect(busy.body.error.code).toBe('AI_BUSY');
+      vi.resetModules();
+      vi.stubGlobal('fetch', groq('not json at all') as unknown as typeof fetch);
+      const nonsense = await call('post', '/auto-reply/try', { text: 'hi' }, { AUTOFILL_API_KEY: 'k' });
+      expect(nonsense.status).toBe(502);
+      expect(nonsense.body.error.code).toBe('AI_UNAVAILABLE');
+      expect((await call('post', '/auto-reply/try', { text: '   ' })).status).toBe(400);
+      expect((await call('post', '/auto-reply/try', { text: 'x'.repeat(1001) })).status).toBe(400);
+      expect((await call('post', '/auto-reply/try', { text: 'hi', send: true })).status).toBe(400);
     });
   });
 

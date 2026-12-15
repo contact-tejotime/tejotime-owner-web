@@ -15,12 +15,20 @@
 //     WHATSAPP_WABA_ID=smoke-waba WHATSAPP_APP_SECRET=smoke-app-secret WHATSAPP_WEBHOOK_VERIFY_TOKEN=smoke-verify \
 //     WHATSAPP_TEST_TO= WHATSAPP_MARKETING_SEND_INTERVAL_MS=50 \
 //     S3_ENDPOINT=http://127.0.0.1:9 S3_ACCESS_KEY_ID=smoke S3_SECRET_ACCESS_KEY=smoke S3_BUCKET=smoke \
+//     AUTOFILL_API_KEY=smoke NODE_OPTIONS="--import ./scripts/smoke-groq-standin.mjs" \
 //     npm run dev
 //   SMOKE_BASE_URL=http://localhost:8081/api/v1 SMOKE_DATABASE_URL=<the same throwaway> node scripts/smoke-wacrm.mjs
 //
 // S3 points nowhere on purpose: nothing may be written to a real bucket. So an inbound photo is NOT
 // copied to the bucket here; it is served from "Meta" on demand instead, which is what the panel does
 // until the copy lands (the copy itself needs a bucket and is not proven by this script).
+//
+// No prompt leaves the machine either: the AI auto-reply's model is a stand-in too (SMOKE_AI_STUB_PORT,
+// 8791). The API calls Groq at a fixed address, so scripts/smoke-groq-standin.mjs, preloaded through
+// NODE_OPTIONS, redirects that address to the stand-in inside the API's process. It answers the way the real model is told
+// to (a greeting is skipped, a question answered), so this proves the plumbing, not the model's
+// judgement: scripts/eval-wacrm-auto-reply.ts asks the real one. SMOKE_AI_KEY (smoke) must match the
+// API's AUTOFILL_API_KEY.
 //
 // SMOKE_WA_STUB_PORT (8790) and SMOKE_WA_APP_SECRET must match the API's WHATSAPP_API_BASE_URL /
 // WHATSAPP_APP_SECRET. SMOKE_DATABASE_URL is refused when it is the database backend/.env points at
@@ -63,14 +71,19 @@
 //     changing the currency relabels its deals with the written amount kept (re-scaled for the
 //     yen's missing decimals); a deal moved to a dollar pipeline is in dollars; the database itself
 //     refuses a deal in another currency than its pipeline;
-//   - the auto-reply (Settings → Inbox), with a 1-minute gap: no switching on without a message, no
-//     negative wait; with NO WAIT a store's message gets it within seconds (the webhook's own pass)
-//     from the WACRM sender, stored as a `bot` message, with the chat still unread and in the reply
-//     queue; two messages at once and a re-delivery send ONE; none when the store writes again within
-//     the minute of the auto-reply or of a person's reply, and one each again once the minute has
-//     passed; with a 1-MINUTE WAIT nothing before the minute, then one, and none for a chat a person
-//     closed; none for a Stop, an opted-out store, a message Meta delivered two hours late, or while it
-//     is switched off.
+//   - the AI auto-reply (Settings → Inbox; client 2026-12-15), with a 1-minute gap: switched on with no
+//     text, the retired fixed text accepted from an older panel and never sent; "Try a message" judges a
+//     greeting, answers a question and refuses a price, sending nothing; with NO WAIT a store's WhatsApp
+//     Business greeting is judged once and gets NOTHING (no gap started), and its person's question gets
+//     the model's answer once it has settled (~10 s), from the WACRM sender, stored as an AI `bot`
+//     message, the chat still unread and in the reply queue, and counted as an AI reply; the model saw
+//     the greeting as context and only the question as new; a greeting and a question at once, plus a
+//     re-delivery, make ONE model call and one reply; the store writing again within the minute of the AI's
+//     reply is not even judged, and is answered again once the minute has passed; a chat a person
+//     answered stays the person's (24 hours); nothing for a Stop, an opted-out store, a message delivered
+//     two hours late, or a reply with a price; a model that is down sends nothing and gives the message
+//     back, which is judged again a minute later and answered; with a 1-MINUTE WAIT nothing before the
+//     minute, then the answer, and nothing for a chat a person closed; nothing while it is switched off.
 import { createHmac, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -191,6 +204,42 @@ const stub = createServer((req, res) => {
   });
 });
 
+// ── The stand-in for the AI auto-reply's model (Groq's chat completions) ────────────────────────────
+// It judges the NEW lines of the prompt the way the real model is told to: a store's greeting is
+// "automated" and skipped, a question about TejoTime is answered, and "send details" is interest
+// (answered, and the store marked Interested: 0062). Two lines make it misbehave on purpose: "model
+// down" gets a 500 the first time for each store (down for a moment, as Groq's rate limit is), and
+// "price" gets a reply with a price, which the API must refuse.
+const AI_STUB_PORT = Number(process.env.SMOKE_AI_STUB_PORT ?? 8791);
+const AI_KEY = process.env.SMOKE_AI_KEY ?? 'smoke';
+const AI_ANSWER =
+  'TejoTime is an online booking and queue system for your salon. Customers see the live wait time and book online.\n\nWhen can we call you for a quick 5-minute demo?';
+const aiCalls = []; // every model call: { store, newLines, user, auth, format, at }
+const downOnce = new Set(); // stores the stand-in has already been "down" for
+const aiStub = createServer((req, res) => {
+  let raw = '';
+  req.on('data', (c) => { raw += c; });
+  req.on('end', () => {
+    const json = (status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
+    if (req.method !== 'POST' || !/\/chat\/completions$/.test(req.url ?? '')) return json(404, {});
+    const body = JSON.parse(raw || '{}');
+    const user = body.messages?.find((m) => m.role === 'user')?.content ?? '';
+    const store = /^Business: (.*?)(?: \(|$)/m.exec(user)?.[1] ?? '';
+    const newLines = user.split('\n').filter((l) => l.startsWith('[Business, NEW] ')).map((l) => l.slice('[Business, NEW] '.length));
+    aiCalls.push({ store, newLines, user, auth: req.headers.authorization, format: body.response_format?.type, at: Date.now() });
+    const said = newLines.join('\n').toLowerCase();
+    const answer = (o) => json(200, { choices: [{ message: { role: 'assistant', content: JSON.stringify(o) } }] });
+    if (said.includes('model down') && !downOnce.has(store)) {
+      downOnce.add(store);
+      return json(500, { error: { message: 'stand-in outage' } });
+    }
+    if (said.includes('price')) return answer({ action: 'reply', kind: 'question', reply: 'Only Rs 499 a month!' });
+    if (/send (me )?details/.test(said)) return answer({ action: 'reply', kind: 'interested', reply: AI_ANSWER });
+    if (/how does (this|it) work|what is this/.test(said)) return answer({ action: 'reply', kind: 'question', reply: AI_ANSWER });
+    return answer({ action: 'skip', kind: 'automated', reply: '' });
+  });
+});
+
 /** POSTs a webhook delivery the way Meta does: signed over the exact bytes. */
 async function webhook(value, { field = 'messages' } = {}) {
   const raw = JSON.stringify({ object: 'whatsapp_business_account', entry: [{ id: 'WABA', changes: [{ field, value }] }] });
@@ -231,6 +280,7 @@ async function waitFor(fn, ms = 20_000) {
 
 async function main() {
   await new Promise((r) => stub.listen(STUB_PORT, r));
+  await new Promise((r) => aiStub.listen(AI_STUB_PORT, r));
   await db.connect();
 
   console.log('SETUP');
@@ -239,7 +289,7 @@ async function main() {
   // earlier runs' conversations (this run's stores don't exist yet; the database is a throwaway).
   await q(`update wacrm_conversation c set status = 'closed', updated_at = now()
              from business b where b.id = c.business_id and b.name like 'WACRM %' and c.status <> 'closed'`);
-  // The auto-reply would answer every inbound message below; its own section switches it on.
+  // The auto-reply would judge every inbound message below; its own section switches it on.
   await q('update wacrm_settings set auto_reply_enabled = false');
   const login = await call('POST', '/admin/auth/login', { body: { mobile: ADMIN_MOBILE, password: ADMIN_PASSWORD } });
   ok(login.status === 200 && login.json.token, `the platform owner logs in (${login.status})`);
@@ -732,19 +782,24 @@ async function main() {
   ok(mismatch === '23503', `the database itself refuses a deal in another currency than its pipeline (${mismatch})`);
 
   console.log('AUTO-REPLY');
-  // Last on purpose: while it is on, every store we have not written to gets a message, which would add
-  // to the "sent" counts above. SETUP switches it off and the end of the run switches it off again.
-  // Two settings (docs/wacrm.md §6a): the WAIT (auto_reply_delay_minutes, 0051, default 0: the webhook
-  // asks for a pass as soon as it has stored the message; with a wait, the 15-second sweep ends it) and
-  // the GAP (reply_target_minutes: no auto-reply for a store message within that many minutes of ours,
-  // a person's reply or the auto-reply; the client's "4:45 yes, 4:46 no, 4:50 yes"). First with no
-  // wait, then with a 1-minute wait, both with a 1-minute gap on the real clock: about three minutes.
-  const AUTO = 'Hello, welcome to TejoTime! We will reply shortly.';
-  const autoTo = (s) => sent.filter((x) => x.body?.to === s.phone && x.body?.type === 'text' && x.body?.text?.body === AUTO);
+  // Last on purpose: while it is on, every store message is judged, and a question answered, which would
+  // add to the "sent" counts above. SETUP switches it off and the end of the run switches it off again.
+  // The AI auto-reply (docs/wacrm.md §6a, client 2026-12-15), against the stand-in model above. Its
+  // settings: the WAIT (auto_reply_delay_minutes, default 0: the webhook asks for a pass once the message
+  // has settled, 10 s; with a wait, the 15-second sweep ends it) and the GAP (reply_target_minutes: the
+  // AI does not judge a store message within that many minutes of its own last reply). First with no
+  // wait, then with a 1-minute wait, both with a 1-minute gap on the real clock: about four minutes.
+  const OLD_TEXT = 'Hello, welcome to Tejotime! We got your message and will reply shortly.';
+  const PERSON_TEXT = 'Hi, how can we help?';
+  const aiTo = (s) => sent.filter((x) => x.body?.to === s.phone && x.body?.type === 'text' && x.body?.text?.body === AI_ANSWER);
   const sentTo = (s) => sent.filter((x) => x.body?.to === s.phone);
+  const asked = (s) => aiCalls.filter((c) => c.store === s.name);
   const secondsAgo = (n) => String(Math.floor(Date.now() / 1000) - n);
+  const SETTLE = 10_000;
   const PASS = 16_000; // one 15-second sweep and a margin
   const convOf = async (s) => (await cr('GET', `/conversations?contactId=${s.id}`, { token: owner })).json.conversations?.[0];
+  const convRow = async (s) =>
+    (await q('select auto_reply_checked_at, last_auto_reply_at from wacrm_conversation where business_id = $1', [s.id]))[0];
 
   const E = await store('E', { national: inNational(5) });
   const F = await store('F', { national: inNational(6) });
@@ -753,118 +808,212 @@ async function main() {
   const I = await store('I', { national: inNational(8) });
   const J = await store('J', { national: inNational(9) });
   const K = await store('K', { national: inNational(0) });
-  ok([E, F, G, H, I, J, K].every((s) => s.status === 201 && s.id), 'seven more stores');
+  const L = await store('L', { national: inNational(10) }); // every digit is taken: run * 10 + 10
+  ok([E, F, G, H, I, J, K, L].every((s) => s.status === 201 && s.id), 'eight more stores');
 
   // Before it is switched on: store I writes and a person answers it.
   await inbound(I.phone, { id: `wamid.auto-${run}-i1`, type: 'text', text: { body: 'Hello?' } });
   const iConv = await convOf(I);
-  ok((await cr('POST', '/send', { token: owner, body: { conversation_id: iConv?.id, message_type: 'text', content_text: 'Hi, how can we help?' } })).status === 200, 'a person answers store I');
-  const personAt = Date.now();
+  ok((await cr('POST', '/send', { token: owner, body: { conversation_id: iConv?.id, message_type: 'text', content_text: PERSON_TEXT } })).status === 200, 'a person answers store I');
 
-  ok((await cr('PUT', '/settings', { token: owner, body: { auto_reply_enabled: true, auto_reply_text: '   ' } })).status === 400, 'switching it on with no message is a 400');
   ok((await cr('PUT', '/settings', { token: owner, body: { auto_reply_delay_minutes: -1 } })).status === 400, 'a negative wait is a 400');
+  // The old fixed text, as a panel tab opened before the deploy still sends it: kept, never sent.
   const on = await cr('PUT', '/settings', {
     token: owner,
-    body: { auto_reply_enabled: true, auto_reply_text: `  ${AUTO}  `, auto_reply_delay_minutes: 0, reply_target_minutes: 1 },
+    body: { auto_reply_enabled: true, auto_reply_text: OLD_TEXT, auto_reply_delay_minutes: 0, reply_target_minutes: 1 },
   });
   ok(
     on.status === 200 &&
       on.json.auto_reply_enabled === true &&
-      on.json.auto_reply_text === AUTO &&
+      on.json.auto_reply_ai_ready === true &&
       on.json.auto_reply_delay_minutes === 0 &&
       on.json.reply_target_minutes === 1,
-    `switched on with no wait and a 1-minute gap, its message trimmed (${on.status})`,
+    `switched on with no wait and a 1-minute gap; the AI is ready (${on.status})`,
   );
   const kept = (await cr('GET', '/settings', { token: owner })).json;
-  ok(kept.auto_reply_text === AUTO && kept.auto_reply_delay_minutes === 0 && kept.reply_target_minutes === 1, 'and kept');
+  ok(kept.auto_reply_enabled === true && kept.auto_reply_delay_minutes === 0 && kept.reply_target_minutes === 1, 'and kept');
 
-  // NO WAIT. J writes: the reply comes at once, not on the next 15-second sweep.
+  // Try a message: the same prompt and checks, nothing sent.
+  const sentBeforeTry = sent.length;
+  const tryQuiet = await cr('POST', '/auto-reply/try', { token: owner, body: { text: 'Welcome to Kriva Skin & Hair Clinic' } });
+  ok(tryQuiet.status === 200 && tryQuiet.json.action === 'skip' && tryQuiet.json.kind === 'automated', `Try a message: a greeting would get nothing (${tryQuiet.status} ${tryQuiet.json.action})`);
+  const tryAnswer = await cr('POST', '/auto-reply/try', { token: owner, body: { text: 'how does this work?' } });
+  ok(tryAnswer.status === 200 && tryAnswer.json.action === 'reply' && tryAnswer.json.reply === AI_ANSWER, 'a question would get the model’s answer');
+  const tryPrice = await cr('POST', '/auto-reply/try', { token: owner, body: { text: 'price?' } });
+  ok(tryPrice.status === 200 && tryPrice.json.action === 'rejected' && tryPrice.json.reason === 'price', 'a reply with a price would be refused');
+  ok(sent.length === sentBeforeTry, 'and trying sends nothing');
+  ok(aiCalls.at(-1)?.auth === `Bearer ${AI_KEY}` && aiCalls.at(-1)?.format === 'json_object', 'the model is asked with the AUTOFILL key, for a JSON answer');
+
+  // NO WAIT. J's WhatsApp Business greets us: judged once, and nothing goes back.
+  await inbound(J.phone, { id: `wamid.auto-${run}-j1`, type: 'text', text: { body: '🌸 Welcome to J Skin & Hair Clinic 🌸 How can we help you today?' } });
+  const jJudged = await waitFor(() => asked(J)[0], 30_000);
+  ok(!!jJudged && jJudged.newLines.join(' ').includes('Welcome to J Skin'), 'store J’s greeting is judged by the model, which is told the store’s name');
+  await sleep(2_000);
+  ok(sentTo(J).length === 0, 'and gets NO reply: a store’s bot is never answered by ours');
+  const jRow = await convRow(J);
+  ok(!!jRow?.auto_reply_checked_at && jRow.last_auto_reply_at === null, 'judged, and no gap started');
+
+  // J's person asks: answered once the message has settled, not on the next sweep.
   const jAt = Date.now();
-  await inbound(J.phone, { id: `wamid.auto-${run}-j1`, type: 'text', text: { body: 'Hi, are you open today?' } });
-  const jAuto = await waitFor(() => autoTo(J)[0], 20_000);
-  ok(!!jAuto && jAuto.at - jAt <= 5_000, `no wait: store J gets the auto-reply straight after its message (${jAuto ? ((jAuto.at - jAt) / 1000).toFixed(1) : '-'} s)`);
-  ok(!!jAuto && jAuto.url.includes(`/${WACRM_SENDER}/messages`), 'from the WACRM sender');
-  // I writes again at once: a person wrote to it less than a minute ago, they are chatting.
-  await inbound(I.phone, { id: `wamid.auto-${run}-i2`, type: 'text', text: { body: 'One more thing' } });
+  await inbound(J.phone, { id: `wamid.auto-${run}-j2`, type: 'text', text: { body: 'how does this work?' } });
+  const jAnswer = await waitFor(() => aiTo(J)[0], 30_000);
+  const jSecs = jAnswer ? (jAnswer.at - jAt) / 1000 : null;
+  ok(!!jAnswer && jSecs >= SETTLE / 1000 - 1 && jSecs <= SETTLE / 1000 + 8, `store J’s question gets the model’s answer once it has settled (${jSecs?.toFixed(1) ?? '-'} s)`);
+  ok(!!jAnswer && jAnswer.url.includes(`/${WACRM_SENDER}/messages`), 'from the WACRM sender');
+  ok(
+    asked(J).length === 2 &&
+      asked(J)[1].newLines.join('|') === 'how does this work?' &&
+      asked(J)[1].user.includes('[Business] 🌸 Welcome to J Skin'),
+    'the model saw the greeting as context and only the question as new',
+  );
+
+  // I writes again: a person answered it, so the chat is the person's.
+  await inbound(I.phone, { id: `wamid.auto-${run}-i2`, type: 'text', text: { body: 'how does this work?' } });
   // F says Stop, then Hello.
   await inbound(F.phone, { id: `wamid.auto-${run}-f1`, type: 'text', text: { body: 'STOP' } });
   await inbound(F.phone, { id: `wamid.auto-${run}-f2`, type: 'text', text: { body: 'Hello' } });
   // G: a message Meta delivered two hours late.
   const lateId = `wamid.auto-${run}-g1`;
-  await inbound(G.phone, { id: lateId, type: 'text', text: { body: 'From this morning' }, timestamp: secondsAgo(2 * 3600) });
-  // E writes for the first time: twice at once, and Meta re-delivers the first.
+  await inbound(G.phone, { id: lateId, type: 'text', text: { body: 'how does this work?' }, timestamp: secondsAgo(2 * 3600) });
+  // K: the model is down for a moment. H: the model writes a price.
+  await inbound(K.phone, { id: `wamid.auto-${run}-k1`, type: 'text', text: { body: 'model down? how does this work' } });
+  await inbound(H.phone, { id: `wamid.auto-${run}-h1`, type: 'text', text: { body: 'price?' } });
+  // E: its greeting and its person's question at once, and Meta re-delivers the greeting.
   const e1 = `wamid.auto-${run}-e1`;
   await Promise.all([
-    inbound(E.phone, { id: e1, type: 'text', text: { body: 'Hi, is anyone there?' } }),
-    inbound(E.phone, { id: `wamid.auto-${run}-e2`, type: 'text', text: { body: 'Hello?' } }),
+    inbound(E.phone, { id: e1, type: 'text', text: { body: 'Thank you for contacting E Salon! We will get back to you.' } }),
+    inbound(E.phone, { id: `wamid.auto-${run}-e2`, type: 'text', text: { body: 'what is this?' } }),
   ]);
-  await inbound(E.phone, { id: e1, type: 'text', text: { body: 'Hi, is anyone there?' } });
-  const firstAuto = await waitFor(() => autoTo(E)[0], 20_000);
-  ok(!!firstAuto, 'store E writes twice at once: the auto-reply reaches it');
-  // J writes again at once: the auto-reply answered it moments ago (the client's 4:46).
-  await inbound(J.phone, { id: `wamid.auto-${run}-j2`, type: 'text', text: { body: 'Hello?' } });
-  // One sweep more, which would send a second one if the claim or the gap let it.
-  await sleep(PASS);
-  ok(autoTo(E).length === 1, `two messages at once and a re-delivery: one auto-reply (${autoTo(E).length})`);
-  ok(autoTo(J).length === 1, `store J writes again within the minute of its auto-reply: none (${autoTo(J).length})`);
-  ok(autoTo(I).length === 0, 'store I, which a person wrote to under a minute ago, gets none');
+  await inbound(E.phone, { id: e1, type: 'text', text: { body: 'Thank you for contacting E Salon! We will get back to you.' } });
+  const eAnswer = await waitFor(() => aiTo(E)[0], 30_000);
+  ok(!!eAnswer, 'store E: a greeting and a question at once get the answer');
+  // K was judged first (the oldest), before E: its minute of rest is far from over.
+  ok(
+    asked(K).length === 1 && sentTo(K).length === 0 && (await convRow(K))?.auto_reply_checked_at === null,
+    'the model is down for store K: nothing sent, and its message is given back to be judged again',
+  );
+  // J writes again at once: within the minute of the AI's reply.
+  await inbound(J.phone, { id: `wamid.auto-${run}-j3`, type: 'text', text: { body: 'what is this?' } });
+  // One settle and one sweep more, which would ask or send again if a claim or the gap let it.
+  await sleep(SETTLE + PASS);
+  ok(aiTo(E).length === 1 && asked(E).length === 1 && asked(E)[0].newLines.length === 2, `one model call for the burst, one reply (${asked(E).length} calls, ${aiTo(E).length} replies)`);
+  ok(aiTo(J).length === 1 && asked(J).length === 2, `store J writes again within the minute of the AI’s reply: not even judged (${asked(J).length} calls)`);
+  ok(asked(I).length === 0 && sentTo(I).length === 1, 'store I, which a person answered, is left to the person: the model is not asked');
   const [fRow] = await q('select whatsapp_opted_out from business where id = $1', [F.id]);
-  ok(fRow?.whatsapp_opted_out === true && sentTo(F).length === 0, 'a Stop opts the store out, and nothing it writes gets an auto-reply');
+  ok(fRow?.whatsapp_opted_out === true && sentTo(F).length === 0 && asked(F).length === 0, 'a Stop opts the store out, and nothing it writes is judged or answered');
   const [late] = await q('select count(*)::int as n from wacrm_message where wamid = $1', [lateId]);
-  ok(late.n === 1 && sentTo(G).length === 0, 'a message delivered two hours late is stored but gets no auto-reply');
+  ok(late.n === 1 && sentTo(G).length === 0 && asked(G).length === 0, 'a message delivered two hours late is stored, not judged');
+  ok(asked(H).length === 1 && sentTo(H).length === 0, 'the model writes a price: refused, nothing sent');
 
-  const botRow = await waitFor(async () => (await q('select sender_type, content_text, status from wacrm_message where wamid = $1', [firstAuto?.id]))[0], 5_000);
-  ok(botRow?.sender_type === 'bot' && botRow?.content_text === AUTO && botRow?.status === 'sent', 'it is stored in the chat as the auto-reply (sender bot)');
+  // What the AI made of each judged message is shown under it in the inbox (0062).
+  const jMsgs = (await cr('GET', `/conversations/${(await convOf(J))?.id}/messages`, { token: owner })).json.messages ?? [];
+  const jGreeting = jMsgs.find((m) => m.message_id === `wamid.auto-${run}-j1`);
+  ok(jGreeting?.ai_kind === 'automated' && jGreeting?.ai_outcome === 'quiet', `the inbox shows J’s greeting as "AI stayed quiet · Automatic message" (${jGreeting?.ai_kind}/${jGreeting?.ai_outcome})`);
+  const jQuestion = jMsgs.find((m) => m.message_id === `wamid.auto-${run}-j2`);
+  ok(jQuestion?.ai_kind === 'question' && jQuestion?.ai_outcome === 'replied', `and J’s question as "AI replied · Question" (${jQuestion?.ai_kind}/${jQuestion?.ai_outcome})`);
+  const [hPrice] = await q('select ai_kind, ai_outcome from wacrm_message where wamid = $1', [`wamid.auto-${run}-h1`]);
+  ok(hPrice?.ai_kind === 'question' && hPrice?.ai_outcome === 'held', `H’s price question as "AI's reply not sent" (${hPrice?.ai_kind}/${hPrice?.ai_outcome})`);
+  const [agentRows] = await q(
+    `select count(*)::int as n from wacrm_message m join wacrm_conversation c on c.id = m.conversation_id
+      where c.business_id = any($1::uuid[]) and m.sender_type <> 'customer' and (m.ai_kind is not null or m.ai_outcome is not null)`,
+    [[E.id, J.id, H.id, K.id, I.id]],
+  );
+  ok(agentRows.n === 0, 'only store messages carry a judgement, never ours');
+  const [noIFlag] = await q('select whatsapp_interested from business where id = $1', [J.id]);
+  ok(noIFlag?.whatsapp_interested === false, 'a question alone does not mark a store interested');
+
+  const botRow = await waitFor(
+    async () => (await q('select sender_type, content_text, status, ai_generated from wacrm_message where wamid = $1', [eAnswer?.id]))[0],
+    5_000,
+  );
+  ok(
+    botRow?.sender_type === 'bot' && botRow?.content_text === AI_ANSWER && botRow?.status === 'sent' && botRow?.ai_generated === true,
+    'it is stored in the chat as an AI reply (sender bot, ai_generated)',
+  );
   const eConv = await convOf(E);
   const eMsgs = (await cr('GET', `/conversations/${eConv?.id}/messages`, { token: owner })).json.messages ?? [];
-  ok(eMsgs.some((m) => m.message_id === firstAuto?.id && m.sender_type === 'bot' && m.ai_generated === false), 'the inbox lists it, not as an AI reply');
-  ok(
-    eConv?.unread_count === 2 && ['Hi, is anyone there?', 'Hello?'].includes(eConv?.last_message_text) && eConv?.last_reply_at === null,
-    `the chat stays unread (${eConv?.unread_count}), shows the store's message, and has no reply from a person`,
-  );
+  ok(eMsgs.some((m) => m.message_id === eAnswer?.id && m.sender_type === 'bot' && m.ai_generated === true), 'the inbox lists it with the AI badge');
+  ok(eConv?.unread_count === 2 && eConv?.last_reply_at === null, `the chat stays unread (${eConv?.unread_count}) and has no reply from a person`);
+  // The reply queue lists only the 6 longest-waiting chats, and this run alone leaves 8 waiting by now,
+  // so E (7th) fell off it on a fresh database (first run, 2026-12-15). A, F and G are done with: close them.
+  for (const s of [A, F, G]) {
+    const c = await convOf(s);
+    if (c) await cr('PATCH', `/conversations/${c.id}`, { token: owner, body: { status: 'closed' } });
+  }
   const dashE = (await cr('GET', '/dashboard?days=7&tz=Asia/Kolkata', { token: owner })).json;
   ok(dashE.attention?.queue?.some((x) => x.conversationId === eConv?.id), 'so the store stays in the reply queue, waiting for a person');
+  ok((dashE.replies?.ai?.replies ?? 0) >= 2, `the dashboard counts the AI replies (${dashE.replies?.ai?.replies})`);
 
-  // A minute on, on the real clock: the gap runs from when E's auto-reply was due (its stamp), and from
-  // the person's reply to I (the client's 4:50).
-  const [{ anchor }] = await q('select last_auto_reply_at as anchor from wacrm_conversation where id = $1', [eConv?.id]);
-  const resumeAt = Math.max(new Date(anchor).getTime(), personAt) + 61_000;
+  // A minute on, on the real clock: the gap runs from when J's AI reply was due (its stamp).
+  const { last_auto_reply_at: anchor } = await convRow(J);
+  const resumeAt = new Date(anchor).getTime() + 61_000;
   if (resumeAt > Date.now()) await sleep(resumeAt - Date.now());
-  const e3At = Date.now();
-  await inbound(E.phone, { id: `wamid.auto-${run}-e3`, type: 'text', text: { body: 'Still there?' } });
-  await inbound(I.phone, { id: `wamid.auto-${run}-i3`, type: 'text', text: { body: 'Are you there?' } });
-  const secondAuto = await waitFor(() => autoTo(E)[1], 20_000);
-  ok(!!secondAuto && secondAuto.at - e3At <= 5_000, 'store E writes a minute after its auto-reply: another one, at once');
-  ok(!!(await waitFor(() => autoTo(I)[0], 20_000)), 'store I writes a minute after the person’s reply: it gets one now');
+  await inbound(J.phone, { id: `wamid.auto-${run}-j4`, type: 'text', text: { body: 'how does it work exactly?' } });
+  await inbound(I.phone, { id: `wamid.auto-${run}-i3`, type: 'text', text: { body: 'what is this?' } });
+  ok(!!(await waitFor(() => aiTo(J)[1], 30_000)), 'store J asks again a minute after the AI’s reply: answered again');
+  ok(asked(J).at(-1)?.newLines.length === 2, 'with the message from within the minute judged alongside');
+  await sleep(PASS);
+  ok(asked(I).length === 0 && sentTo(I).length === 1, 'store I still gets nothing a minute later: the AI stays out of a person’s chat for 24 hours');
+  // K's minute of rest (AUTO_REPLY_BUSY_COOLDOWN_SECONDS) is over: its message is judged again.
+  const kAnswer = await waitFor(() => aiTo(K)[0], 60_000);
+  const kRest = asked(K).length === 2 ? (asked(K)[1].at - asked(K)[0].at) / 1000 : null;
+  ok(!!kAnswer && kRest !== null && kRest >= 59, `store K is asked again a minute after the model was down, and answered (${kRest?.toFixed(0) ?? '-'} s later)`);
 
-  // A 1-MINUTE WAIT: it goes only once nobody has answered within the minute.
+  // INTERESTED (0062): E, a gap after its AI reply, asks for details. The AI answers and marks E Interested
+  // (the flag the Interested button sets); each owner admin hears about it once.
+  const ownerNotes = async (token) => ((await cr('GET', '/notifications', { token })).json.notifications ?? []).filter((n) => n.type === 'store_interested');
+  const [eFlagBefore] = await q('select whatsapp_interested from business where id = $1', [E.id]);
+  const notesBefore = (await ownerNotes(owner)).length;
+  const notes2Before = (await ownerNotes(owner2)).length;
+  const { last_auto_reply_at: eAnchor } = await convRow(E);
+  const eResume = new Date(eAnchor).getTime() + 61_000;
+  if (eResume > Date.now()) await sleep(eResume - Date.now());
+  await inbound(E.phone, { id: `wamid.auto-${run}-e3`, type: 'text', text: { body: 'ok please send details' } });
+  ok(!!(await waitFor(() => aiTo(E)[1], 30_000)), 'store E asks for details: the AI answers');
+  const [eFlag] = await q('select whatsapp_interested from business where id = $1', [E.id]);
+  ok(eFlagBefore?.whatsapp_interested === false && eFlag?.whatsapp_interested === true, 'and ticks E’s Interested flag (it was off)');
+  const eNotes = (await ownerNotes(owner)).filter((n) => n.conversation_id === eConv?.id);
+  ok(
+    (await ownerNotes(owner)).length === notesBefore + 1 && eNotes.length === 1 && String(eNotes[0]?.body).includes(E.name),
+    `the owner gets one "Store interested" notification naming the store, opening its chat ("${eNotes[0]?.body}")`,
+  );
+  ok((await ownerNotes(owner2)).length === notes2Before + 1, 'and so does the other owner admin');
+  const [empNotes] = await q("select count(*)::int as n from wacrm_notification where admin_id = $1 and type = 'store_interested'", [emp.id]);
+  ok(empNotes.n === 0, 'an employee admin gets none (WACRM is owner-only)');
+  const eMsgs2 = (await cr('GET', `/conversations/${eConv?.id}/messages`, { token: owner })).json.messages ?? [];
+  const eAsk = eMsgs2.find((m) => m.message_id === `wamid.auto-${run}-e3`);
+  ok(eAsk?.ai_kind === 'interested' && eAsk?.ai_outcome === 'replied', `the inbox shows "AI replied · Interested" under it (${eAsk?.ai_kind}/${eAsk?.ai_outcome})`);
+  const eContact = (await cr('GET', `/contacts?search=${encodeURIComponent(E.name)}`, { token: owner })).json;
+  const eContactRow = (eContact.contacts ?? []).find((c) => c.id === E.id);
+  ok(eContactRow?.store?.interested === true, `Contacts show it as interested (${eContactRow?.store?.interested})`);
+
+  // A 1-MINUTE WAIT: the answer goes only once nobody has answered within the minute.
   const wait1 = await cr('PUT', '/settings', { token: owner, body: { auto_reply_delay_minutes: 1 } });
-  ok(
-    wait1.status === 200 && wait1.json.auto_reply_delay_minutes === 1 && wait1.json.auto_reply_text === AUTO && wait1.json.reply_target_minutes === 1,
-    `now a 1-minute wait, the message and the gap kept (${wait1.status})`,
-  );
+  ok(wait1.status === 200 && wait1.json.auto_reply_delay_minutes === 1 && wait1.json.reply_target_minutes === 1, `now a 1-minute wait, the gap kept (${wait1.status})`);
   const hAt = Date.now();
-  await inbound(H.phone, { id: `wamid.auto-${run}-h1`, type: 'text', text: { body: 'Hi there' } });
-  // K writes now, and a person closes the chat without a reply before its minute is over.
-  await inbound(K.phone, { id: `wamid.auto-${run}-k1`, type: 'text', text: { body: 'Ok thanks' } });
-  ok((await cr('PATCH', `/conversations/${(await convOf(K))?.id}`, { token: owner, body: { status: 'closed' } })).status === 200, 'a person closes store K’s chat');
+  await inbound(H.phone, { id: `wamid.auto-${run}-h2`, type: 'text', text: { body: 'how does this work?' } });
+  // L asks now, and a person closes the chat without a reply before its minute is over.
+  await inbound(L.phone, { id: `wamid.auto-${run}-l1`, type: 'text', text: { body: 'how does this work?' } });
+  ok((await cr('PATCH', `/conversations/${(await convOf(L))?.id}`, { token: owner, body: { status: 'closed' } })).status === 200, 'a person closes store L’s chat');
+  await sleep(SETTLE + PASS);
+  ok(aiTo(H).length === 0, 'store H asked less than a minute ago: nothing yet');
+  const hAnswer = await waitFor(() => aiTo(H)[0], 75_000);
+  ok(!!hAnswer && hAnswer.at - hAt >= 60_000, `store H gets the answer once its minute is over, not before (${hAnswer ? Math.round((hAnswer.at - hAt) / 1000) : '-'} s)`);
   await sleep(PASS);
-  ok(sentTo(H).length === 0, 'store H wrote less than a minute ago: nothing yet');
-  const hAuto = await waitFor(() => autoTo(H)[0], 75_000);
-  ok(!!hAuto && hAuto.at - hAt >= 60_000, `store H gets it once its minute is over, not before (${hAuto ? Math.round((hAuto.at - hAt) / 1000) : '-'} s)`);
-  await sleep(PASS);
-  ok(sentTo(K).length === 0, 'store K, whose chat a person closed, gets none though its minute is over');
+  ok(sentTo(L).length === 0 && asked(L).length === 0, 'store L, whose chat a person closed, gets nothing, and the model is not asked');
   ok(
-    autoTo(E).length === 2 && autoTo(I).length === 1 && autoTo(J).length === 1 && autoTo(H).length === 1,
-    `one each, not more (E ${autoTo(E).length}, I ${autoTo(I).length}, J ${autoTo(J).length}, H ${autoTo(H).length})`,
+    aiTo(E).length === 2 && aiTo(J).length === 2 && aiTo(H).length === 1 && aiTo(K).length === 1 && aiTo(I).length === 0,
+    `one each, not more (E ${aiTo(E).length}, J ${aiTo(J).length}, H ${aiTo(H).length}, K ${aiTo(K).length}, I ${aiTo(I).length})`,
   );
 
-  // Off, with no wait again, so a message would be answered at once if it were on.
+  // Off, with no wait again, so a question would be answered once settled if it were on.
   const off = await cr('PUT', '/settings', { token: owner, body: { auto_reply_enabled: false, auto_reply_delay_minutes: 0 } });
-  ok(off.status === 200 && off.json.auto_reply_enabled === false && off.json.auto_reply_text === AUTO, 'switched off, its message kept');
-  await inbound(J.phone, { id: `wamid.auto-${run}-j3`, type: 'text', text: { body: 'Hello again' } });
-  await sleep(PASS);
-  ok(autoTo(J).length === 1, 'switched off: no auto-reply');
+  ok(off.status === 200 && off.json.auto_reply_enabled === false, 'switched off');
+  const calls = asked(J).length;
+  await inbound(J.phone, { id: `wamid.auto-${run}-j5`, type: 'text', text: { body: 'what is this?' } });
+  await sleep(SETTLE + PASS);
+  ok(aiTo(J).length === 2 && asked(J).length === calls, 'switched off: the model is not asked, nothing sent');
+  ok(sent.every((x) => x.body?.text?.body !== OLD_TEXT), 'and the old fixed text never went to anyone');
 }
 
 main()
@@ -878,5 +1027,6 @@ main()
     await db.query('update wacrm_settings set auto_reply_enabled = false, auto_reply_delay_minutes = 0, reply_target_minutes = 5').catch(() => undefined);
     await db.end().catch(() => undefined);
     stub.close();
+    aiStub.close();
     process.exit(fail ? 1 : 0);
   });

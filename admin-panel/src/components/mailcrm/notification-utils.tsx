@@ -1,14 +1,46 @@
 import type { ReactNode } from "react";
 import { t } from "@/i18n";
-import type { McNotification, NotificationCategory } from "./types";
+import type { McNotification, NotificationEventCount } from "./types";
 
 /**
- * Notification helpers for the notification centre: the kinds it filters by, each event's label and
+ * Notification helpers for the notification centre: the types it filters by, each event's label and
  * icon, where a notification leads, and the light markdown of a message.
  */
 
-/** The backend's groups (notifications.service.ts), in the order the filter lists them. */
-export const CATEGORY_ORDER: NotificationCategory[] = ["email", "lead", "system"];
+/**
+ * The type pills, most-used first (owner, 2026-12-15: a campaign of 1,000 emails buried the replies
+ * under the opens, so the page is split by what happened, each with its count). They replaced the
+ * Email / Leads / System pills. "Email sent" is last: only notifications from before 2026-12-11 have it.
+ */
+export const EVENT_FILTER_ORDER = [
+  "email.opened",
+  "email.clicked",
+  "lead.replied",
+  "email.bounced",
+  "lead.unsubscribed",
+  "lead.interested",
+  "lead.not_interested",
+  "lead.out_of_office",
+  "lead.auto_reply",
+  "lead.wrong_person",
+  "lead.status_changed",
+  "lead.verification_changed",
+  "token_expired",
+  "inbox.send_failing",
+  "daily_limit",
+  "rate_limit",
+  "feature.error",
+  "email.sent",
+];
+
+/** The server's per-type counts in pill order; a type this list doesn't know goes last, so it still gets a pill. */
+export function orderedEventCounts(byEvent: NotificationEventCount[]): NotificationEventCount[] {
+  const rank = (e: string) => {
+    const i = EVENT_FILTER_ORDER.indexOf(e);
+    return i === -1 ? EVENT_FILTER_ORDER.length : i;
+  };
+  return [...byEvent].sort((a, b) => rank(a.event) - rank(b.event) || a.event.localeCompare(b.event));
+}
 
 /**
  * The page's tabs, kept in ?tab= (here, not in the client component, so the server page can read it).

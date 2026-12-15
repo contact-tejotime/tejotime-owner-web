@@ -225,7 +225,8 @@ export interface Conversation {
 // Notifications (migration 027)
 // ============================================================
 
-export type NotificationType = 'conversation_assigned';
+/** `store_interested` (WACRM 0062): the AI auto-reply found a store interested and ticked its flag. */
+export type NotificationType = 'conversation_assigned' | 'store_interested';
 
 export interface Notification {
   id: string;
@@ -244,6 +245,11 @@ export interface Notification {
 }
 
 export type SenderType = 'customer' | 'agent' | 'bot';
+
+/** The AI auto-reply's kinds (backend lib/wacrm-auto-reply-ai.ts AUTO_REPLY_KINDS). */
+export type AiKind = 'automated' | 'greeting' | 'acknowledgement' | 'not_interested' | 'question' | 'interested' | 'other';
+/** replied: sent · quiet: chose not to answer · held: wrote an answer that was not sent · failed: no usable answer. */
+export type AiOutcome = 'replied' | 'quiet' | 'held' | 'failed';
 export type ContentType =
   | 'text'
   | 'image'
@@ -296,6 +302,13 @@ export interface Message {
    * badge in the inbox. Migration 033.
    */
   ai_generated?: boolean;
+  /**
+   * WACRM (0062): on a store's message the AI auto-reply judged, what it made of it
+   * (`automated`, `greeting`, `acknowledgement`, `not_interested`, `question`, `interested`, `other`;
+   * null when its answer was unusable) and what it did. Null on messages it never judged.
+   */
+  ai_kind?: AiKind | null;
+  ai_outcome?: AiOutcome | null;
   /**
    * Meta's reason for a failed send, from the `failed` status webhook's
    * `errors[0]` (code / title / error_data.details). Only set when

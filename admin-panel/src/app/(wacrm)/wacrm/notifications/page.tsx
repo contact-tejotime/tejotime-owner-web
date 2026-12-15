@@ -12,7 +12,7 @@ type NotificationRow = Notification & {
   actor_name?: string | null;
   contact?: { id: string; name?: string | null; phone?: string | null } | null;
 };
-import { Bell, CheckCheck, Loader2, UserPlus } from "lucide-react";
+import { Bell, CheckCheck, Loader2, Sparkles, UserPlus } from "lucide-react";
 import { formatDistanceToNow } from "date-fns";
 import { Button } from "@wacrm/components/ui/button";
 import { cn } from "@wacrm/lib/utils";
@@ -21,10 +21,10 @@ import { useLocale, useTranslations } from "next-intl";
 import { getDateLocale } from "@wacrm/i18n/date-locale";
 import { notificationText } from "@wacrm/lib/notifications/notification-text";
 
-// Icon per notification type. Only one type exists today
-// (conversation_assigned) but this keeps future types a one-line add.
+// Icon per notification type. store_interested (0062): the AI auto-reply found a store interested.
 const TYPE_ICON: Record<Notification["type"], typeof Bell> = {
   conversation_assigned: UserPlus,
+  store_interested: Sparkles,
 };
 
 export default function NotificationsPage() {

@@ -1,6 +1,6 @@
 # Current work
 
-**Last updated:** 2026-12-14 · branch `paypal`.
+**Last updated:** 2026-12-15 · branch `paypal`.
 
 This is the living document. Update it when the state of play changes; the other five docs describe
 the system as designed, this one describes where it actually is.
@@ -8,6 +8,117 @@ the system as designed, this one describes where it actually is.
 ---
 
 ## 1. What is in flight
+
+### TSB-23 extras and TSB-24: the AI's decision in the WACRM inbox, interested stores, MailCRM "Needs reply" (2026-12-15, on `paypal`)
+
+- **Jira:** TSB-23 "Enhance WhatsApp CRM – AI auto-reply based on the store's message" (built by the
+  entry below; these are extras) and TSB-24 "Enhance Email CRM (MailCRM)". The user picked the extras on
+  2026-12-15 and asked for **no commit and no Jira change**: everything is uncommitted on `paypal`.
+- **Built, WACRM** (0062, [docs/wacrm.md](../../docs/wacrm.md) §6a):
+  - `auto-reply.service.ts`: each judged store message gets `ai_kind` + `ai_outcome` (replied / quiet /
+    held / failed; none for busy or no words). A message read as `interested` sets
+    `business.whatsapp_interested`, and only that flip notifies each active owner admin once
+    (`store_interested`).
+  - `inbox.service.ts` returns the two fields. In the panel, a line under the message
+    (`message-bubble.tsx`), the notification's text and icon, and strings in `wacrm/messages/en.json`.
+- **Built, MailCRM** (0063, docs/mailcrm.md §5B.3):
+  - `mailcrm_thread.needs_reply`: on with each lead reply (`inbound.ts`), off when answered from the Inbox
+    (`sendFromUnibox`) or by `POST /unibox/threads/:id/needs-reply`.
+  - `needsReply` filter and `needsReplyCount` on `GET /unibox`.
+  - The panel: a "Needs reply · N" pill, a row chip, and "No reply needed" / "Needs a reply" beside Reply
+    (`UniboxView.tsx`).
+- **Tests (run 2026-12-15, throwaway Docker Postgres `postgres:18` + API on 8081, all 63 migrations):**
+  - backend `npm test`: 94 files / 1448 tests, all passing (WACRM files 207, MailCRM files 279). Backend
+    `tsc`: only the 4 known TS2493 errors;
+  - `smoke-wacrm.mjs`: 189/189 (fix above);
+  - new `smoke-mailcrm-needs-reply.ts`: 31/31; `smoke-mailcrm-notifications.mjs` again: 30/30;
+  - admin panel `tsc`, lint (0 errors; the 33 warnings are in files not touched), `npm run build`;
+    `check:wacrm` clean.
+  - a browser check (headless Chrome over CDP from a scratch script, the production build of the panel
+    on 3011 against the same API): the MailCRM pill "Needs reply · 1", the row on that filter, "No reply
+    needed" beside Reply and, after a click, "Needs a reply" with the pill at 0; the WACRM chat's lines
+    "AI replied · Question" / "AI replied · Interested" with the store's Interested chip; a "Store
+    interested" notification.
+  - **Not verified:** the 0063 backfill ran only on an empty database; "AI stayed quiet" and "AI's reply
+    not sent" were checked through the API (smoke), not seen on screen.
+- **Deploy:** run 0062 and 0063 (both re-runnable), then the backend, then the admin panel. No env change.
+- **Later the same day (owner): "not salon-specific, answer according to the store".** The prompt and
+  `TEJOTIME_PITCH` no longer assume a salon. The store's category is in the prompt ("name and kind of
+  business unknown" when absent), with a rule to use that trade's words, never list other kinds, and say
+  "your business" when unknown. "Try a message" stays neutral ("your business"): a store-kind picker was added and then removed at the
+  owner's request; real chats get the store's own category.
+  - Verified: backend 94 files / 1450 tests; tsc (4 known); panel tsc, lint, build, `check:wacrm`.
+  - The eval with 6 new per-trade cases: 27/27 on the real model before the last prompt line ("never
+    list the other kinds", added because a beauty store's reply listed "stylists and trainers"). With it,
+    the 12 skip cases pass, and the 15 reply cases are **not verified**: Groq's free tier allows 100
+    requests a day and the two runs used them. Re-run `npx tsx scripts/eval-wacrm-auto-reply.ts` tomorrow.
+  - **Risk to raise:** 100 requests a day is shared by the auto-reply, autofill and the MailCRM
+    classifier, so a busy day of store replies goes unjudged past it. A paid Groq tier lifts it.
+
+### WACRM: the auto-reply is an AI that stays quiet for stores' own bots (2026-12-15, on `paypal`)
+
+- **Why (client, with screenshots):** the fixed "Hello, welcome to Tejotime! We got your message and will
+  reply shortly." answered stores' WhatsApp Business greetings, away messages and address cards: our bot
+  answering theirs. The client wants an AI to answer only real questions ("how does this work?") and
+  stay quiet otherwise.
+- **Client decisions:** answer questions and interest only; never a price (the team explains plans on a
+  5-minute call); no link; the AI steps back for 24 hours after a person replies. Mine: the store's
+  language and script; Groq with `AUTOFILL_API_KEY`/`AUTOFILL_MODEL`; nothing sent when the AI is
+  unavailable; the message box removed.
+- **Built** ([docs/wacrm.md](../../docs/wacrm.md) §6a):
+  - migration **0061** (`auto_reply_checked_at`; the text check dropped; `auto_reply_text` retired);
+  - `lib/wacrm-auto-reply-ai.ts` (prompt, fact sheet, answer checks), `integrations/wacrm-ai.ts`
+    (Groq call, busy vs failed);
+  - `auto-reply.service.ts` rewritten: settle 10 s, 24-hour person pause, the claim to judge, a busy
+    model handed back with a 60 s rest;
+  - `PUT /settings` refuses switching on without the key; `auto_reply_ai_ready`; `POST /auto-reply/try`
+    (`wacrmAiTry` 20/h);
+  - the admin panel's card: "AI auto-reply", no message box, a warning without the key, "Try a message";
+  - no new env variable: Groq's address is fixed in code (client, 2026-12-15). The smoke run redirects
+    it with a test-only preload, `scripts/smoke-groq-standin.mjs`. `vitest.config.mts` blanks the AI key.
+- **Verified:**
+  - backend `vitest`: 94 files, 1444 tests pass (the WACRM files: 10 files, 204 tests; new
+    `wacrm-auto-reply-ai.test.ts` 11, `wacrm-auto-reply.test.ts` rewritten, 23);
+  - backend `tsc --noEmit`: only the 4 known TS2493 errors;
+  - admin panel `lint` (0 errors) and `build`; `check:wacrm` clean;
+  - **live eval** (`scripts/eval-wacrm-auto-reply.ts`, real Groq): 21 of 21. The first runs found that
+    Groq's free tier (8,000 tokens a minute, ~6 judgements) rate-limited most calls, which is why a busy
+    model now hands the message back instead of marking it judged; and a Devanagari question answered in
+    Latin-letter Hindi, which is why the prompt now names the script.
+- **Smoke, run later the same day** (by the TSB-23/24 work below, throwaway Docker Postgres + API on
+  8081): `smoke-wacrm.mjs` first gave 176 passed / 1 failed. "the store stays in the reply queue" failed
+  because the dashboard's queue shows 6 chats and the run leaves 8 waiting. The script now closes three
+  chats it no longer needs before that check; with the 0062 checks added, 189/189.
+- **To deploy:** run 0061 first (re-runnable). Set `AUTOFILL_API_KEY` (and `AUTOFILL_MODEL`) on the
+  backend. Production has the auto-reply switched on, so the AI takes over at deploy; without the key
+  nothing is sent at all. Consider a paid Groq tier if campaign replies arrive in bursts.
+
+### MailCRM: notifications split by type (2026-12-15, on `paypal`)
+
+- **What (owner, 2026-12-15):** a campaign of 1,000 emails made hundreds of "Email opened" notifications,
+  and the replies were lost among them. The owner asked for the page to be split by what happened, at
+  the top, so nobody has to open them one by one.
+- **Owner choices:**
+  - one pill per type with its count, in place of Email / Leads / System;
+  - per-type bulk actions: Mark these as read, and Delete these (asked first).
+- **Built** (docs/mailcrm.md §5C.2):
+  - backend: `event` on `GET /notifications`, plus `byEvent` (each type's count and unread count, under
+    the tab and search but not the type); `read-all` takes an optional `{ event, q, category }`; the new
+    `POST /notifications/bulk-delete` requires `event`. One filter builder (`matchSql`) for all of them;
+  - panel: `NotificationsView.tsx` with `FilterPill` pills, the two actions and `McConfirm`;
+    `EVENT_FILTER_ORDER` / `orderedEventCounts` in `notification-utils.tsx`; strings in `en.json`.
+  - The API still takes `category`, for API keys and n8n. n8n's bodiless "Mark All Read" still marks
+    everything.
+- **Tests (run 2026-12-15, throwaway Docker Postgres + API on 8081):**
+  - backend `npm test`: 94 files / 1444 tests, all passing. That run included the WACRM AI auto-reply
+    work being written alongside in the same checkout (its own test file and migration 0061). This
+    change adds one case to `mailcrm-routes.test.ts`, for the SQL each route builds and the 400s. The
+    401/403 sweep covers `bulk-delete` automatically;
+  - new smoke `smoke-mailcrm-notifications.mjs`: 30/30, twice in a row, with nothing left behind;
+  - admin panel `tsc`, lint (0 errors) and `npm run build`;
+  - a browser check (headless Chrome, production build of the panel): 30/30.
+  - **Not run:** the n8n tests (the node is unchanged, and the new field is additive).
+- **Deploy:** backend first, then the admin panel. No migration, no env change.
 
 ### MailCRM: campaigns send in batches, each with its own time or Manual (2026-12-14, on `paypal`)
 

@@ -7,6 +7,13 @@ export function notificationText(
   names: { actor?: string | null; contact?: string | null },
   t: Translate
 ): { title: string; body: string | undefined } {
+  if (notification.type === 'store_interested') {
+    // The stored body names the store as it was then; the contact's current name wins when known.
+    return {
+      title: t('interestedTitle'),
+      body: names.contact ? t('interestedBody', { contact: names.contact }) : notification.body,
+    };
+  }
   if (notification.type !== 'conversation_assigned') {
     return { title: notification.title, body: notification.body };
   }

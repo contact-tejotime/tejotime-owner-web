@@ -388,28 +388,63 @@ export async function unreadCount(adminId: string): Promise<number> {
   return (await one<{ n: number }>('select count(*)::int as n from mailcrm_notification where admin_id = $1 and read_at is null', [adminId]))?.n ?? 0;
 }
 
+/** What the list, the per-type counts and the bulk actions narrow the owner's notifications to. */
+export interface NotificationFilters {
+  unreadOnly?: boolean;
+  /** Search in the title and message. */
+  q?: string;
+  category?: NotificationCategory;
+  /** One event, e.g. `email.opened`: the page's type pills (owner, 2026-12-15). */
+  event?: MailcrmEvent;
+}
+
 /**
- * One page of the owner's notifications, newest first. Search and category run on the server (fix:
- * Quickly filtered only the rows already loaded). `total` and `unread` are the owner's whole counts,
- * for the tab labels; `matching` counts what the filters let through, for paging.
+ * The WHERE clause for one owner's notifications under `f`, with its parameters ($1 is the owner).
+ * The list, mark-read and bulk delete all build it here, so a bulk action on "these" touches exactly
+ * the rows the list shows.
+ */
+function matchSql(adminId: string, f: NotificationFilters): { where: string; params: unknown[] } {
+  const conds = ['admin_id = $1'];
+  const params: unknown[] = [adminId];
+  if (f.unreadOnly) conds.push('read_at is null');
+  if (f.q?.trim()) {
+    params.push(likePattern(f.q.trim()));
+    conds.push(`(title ilike $${params.length} escape '\\' or message ilike $${params.length} escape '\\')`);
+  }
+  if (f.category) {
+    params.push([...NOTIFICATION_CATEGORIES[f.category]]);
+    conds.push(`event = any($${params.length}::text[])`);
+  }
+  if (f.event) {
+    params.push(f.event);
+    conds.push(`event = $${params.length}`);
+  }
+  return { where: conds.join(' and '), params };
+}
+
+/** One type's figures for the page's type pills: `count` under the tab and search, `unread` of those. */
+export interface NotificationEventCount {
+  event: string;
+  count: number;
+  unread: number;
+}
+
+/**
+ * One page of the owner's notifications, newest first. Search, category and type run on the server
+ * (fix: Quickly filtered only the rows already loaded). `total` and `unread` are the owner's whole
+ * counts, for the tab labels; `matching` counts what the filters let through, for paging.
+ *
+ * `byEvent` is each type's count for the type pills (owner, 2026-12-15: a campaign of 1,000 emails
+ * buried the replies under the opens). It applies the tab and the search but NOT the type or category
+ * filter, or picking one type would zero every other pill and the owner could not switch to it.
  */
 export async function listNotifications(
   adminId: string,
-  q: { unreadOnly?: boolean; limit: number; offset: number; q?: string; category?: NotificationCategory },
-): Promise<{ items: NotificationDto[]; total: number; unread: number; matching: number }> {
-  const conds = ['admin_id = $1'];
-  const params: unknown[] = [adminId];
-  if (q.unreadOnly) conds.push('read_at is null');
-  if (q.q?.trim()) {
-    params.push(likePattern(q.q.trim()));
-    conds.push(`(title ilike $${params.length} escape '\\' or message ilike $${params.length} escape '\\')`);
-  }
-  if (q.category) {
-    params.push([...NOTIFICATION_CATEGORIES[q.category]]);
-    conds.push(`event = any($${params.length}::text[])`);
-  }
-  const where = conds.join(' and ');
-  const [rows, counts, matching] = await Promise.all([
+  q: NotificationFilters & { limit: number; offset: number },
+): Promise<{ items: NotificationDto[]; total: number; unread: number; matching: number; byEvent: NotificationEventCount[] }> {
+  const { where, params } = matchSql(adminId, q);
+  const facet = matchSql(adminId, { unreadOnly: q.unreadOnly, q: q.q });
+  const [rows, counts, matching, byEvent] = await Promise.all([
     many<NotificationRow>(
       `select id, event, title, message, lead_id, campaign_id, mailbox_id, read_at, created_at
          from mailcrm_notification where ${where}
@@ -421,8 +456,14 @@ export async function listNotifications(
       [adminId],
     ),
     one<{ n: number }>(`select count(*)::int as n from mailcrm_notification where ${where}`, params),
+    many<NotificationEventCount>(
+      `select event, count(*)::int as count, count(*) filter (where read_at is null)::int as unread
+         from mailcrm_notification where ${facet.where}
+        group by event order by event`,
+      facet.params,
+    ),
   ]);
-  return { items: rows.map(toDto), total: counts?.total ?? 0, unread: counts?.unread ?? 0, matching: matching?.n ?? 0 };
+  return { items: rows.map(toDto), total: counts?.total ?? 0, unread: counts?.unread ?? 0, matching: matching?.n ?? 0, byEvent };
 }
 
 export async function markRead(adminId: string, id: string): Promise<{ ok: true }> {
@@ -434,8 +475,10 @@ export async function markRead(adminId: string, id: string): Promise<{ ok: true 
   return { ok: true };
 }
 
-export async function markAllRead(adminId: string): Promise<{ ok: true; updated: number }> {
-  const updated = await exec('update mailcrm_notification set read_at = now() where admin_id = $1 and read_at is null', [adminId]);
+/** Marks read every unread notification the filters match; no filters = all of them, as before. */
+export async function markAllRead(adminId: string, f: Omit<NotificationFilters, 'unreadOnly'> = {}): Promise<{ ok: true; updated: number }> {
+  const { where, params } = matchSql(adminId, { ...f, unreadOnly: true });
+  const updated = await exec(`update mailcrm_notification set read_at = now() where ${where}`, params);
   return { ok: true, updated };
 }
 
@@ -443,6 +486,20 @@ export async function deleteNotification(adminId: string, id: string): Promise<{
   const n = await exec('delete from mailcrm_notification where id = $1 and admin_id = $2', [id, adminId]);
   if (!n) throw Errors.notFound('Notification not found');
   return { ok: true };
+}
+
+/**
+ * Deletes every notification of one type the filters match: the page's "Delete these" (owner,
+ * 2026-12-15). The type is required here and in the route, so no request can wipe the whole list.
+ */
+export async function deleteNotifications(
+  adminId: string,
+  f: Omit<NotificationFilters, 'category'> & { event: MailcrmEvent },
+): Promise<{ ok: true; deleted: number }> {
+  if (!f.event) throw Errors.validation('Choose the type of notifications to delete');
+  const { where, params } = matchSql(adminId, f);
+  const deleted = await exec(`delete from mailcrm_notification where ${where}`, params);
+  return { ok: true, deleted };
 }
 
 // ---- Preferences (the e-mail channel) ----

@@ -44,6 +44,8 @@ export interface UniboxItem {
   timestamp: string | null;
   isLeadThread: boolean;
   unreadLeadReply: boolean;
+  /** 0063: a lead's reply nobody has answered yet (read or not). */
+  needsReply: boolean;
   leadId: string | null;
   leadEmail: string | null;
   leadName: string | null;
@@ -71,14 +73,24 @@ function statusCondition(status: LeadStatusFilter | undefined, params: unknown[]
   return INTERESTS.has(status) ? `and mp.interest_status = $${params.length}` : `and mp.enrollment_status = $${params.length}`;
 }
 
+/** "Needs reply" (0063): a lead thread whose reply nobody has answered or set aside. */
+const NEEDS_REPLY = 't.is_lead_thread and t.needs_reply';
+
+/** How many lead replies wait for an answer: the Inbox's "Needs reply" pill, whatever else is filtered. */
+export async function needsReplyCount(): Promise<number> {
+  return Number((await one<{ n: string }>(`select count(*) as n from mailcrm_thread t where ${NEEDS_REPLY}`))?.n ?? 0);
+}
+
 export async function listConversations(q: {
   page: number;
   pageSize: number;
   leadsOnly: boolean;
   leadStatus?: LeadStatusFilter;
-}): Promise<{ items: UniboxItem[]; page: number; pageSize: number; total: number }> {
+  /** Only the lead replies waiting for an answer (0063). */
+  needsReply?: boolean;
+}): Promise<{ items: UniboxItem[]; page: number; pageSize: number; total: number; needsReplyCount: number }> {
   const params: unknown[] = [];
-  const where = `where true ${q.leadsOnly ? 'and t.is_lead_thread' : ''} ${statusCondition(q.leadStatus, params)}`;
+  const where = `where true ${q.leadsOnly ? 'and t.is_lead_thread' : ''} ${q.needsReply ? `and ${NEEDS_REPLY}` : ''} ${statusCondition(q.leadStatus, params)}`;
   const total = Number(
     (await one<{ n: string }>(`select count(*) as n from mailcrm_thread t ${MAPPING_JOIN} ${where}`, params))?.n ?? 0,
   );
@@ -89,6 +101,7 @@ export async function listConversations(q: {
     subject: string;
     is_lead_thread: boolean;
     unread_lead_reply: boolean;
+    needs_reply: boolean;
     last_message_at: Date | null;
     lead_id: string | null;
     lead_email: string | null;
@@ -99,7 +112,8 @@ export async function listConversations(q: {
     snippet: string | null;
     last_from: string | null;
   }>(
-    `select t.id, t.mailbox_id, mb.email as mailbox_email, t.subject, t.is_lead_thread, t.unread_lead_reply, t.last_message_at,
+    `select t.id, t.mailbox_id, mb.email as mailbox_email, t.subject, t.is_lead_thread, t.unread_lead_reply,
+            (${NEEDS_REPLY}) as needs_reply, t.last_message_at,
             l.id as lead_id, l.email as lead_email, l.name as lead_name, mp.enrollment_status, mp.interest_status, mp.campaign_id,
             lm.snippet, lm.from_address as last_from
        from mailcrm_thread t
@@ -125,6 +139,7 @@ export async function listConversations(q: {
       timestamp: r.last_message_at ? new Date(r.last_message_at).toISOString() : null,
       isLeadThread: r.is_lead_thread,
       unreadLeadReply: r.unread_lead_reply,
+      needsReply: r.needs_reply,
       leadId: r.lead_id,
       leadEmail: r.lead_email,
       leadName: r.lead_name,
@@ -135,6 +150,7 @@ export async function listConversations(q: {
     page: q.page,
     pageSize: q.pageSize,
     total,
+    needsReplyCount: await needsReplyCount(),
   };
 }
 
@@ -161,6 +177,8 @@ export interface ThreadView {
   subject: string;
   lastMessageTimestamp: string | null;
   unreadLeadReply: boolean;
+  /** 0063: a lead's reply nobody has answered yet. */
+  needsReply: boolean;
   lead: { id: string; email: string; name: string; status: string | null; interest: string | null; campaignId: string | null } | null;
   messages: ThreadMessage[];
   hasMore: boolean;
@@ -174,6 +192,7 @@ export async function getThread(threadId: string): Promise<ThreadView> {
     subject: string;
     last_message_at: Date | null;
     unread_lead_reply: boolean;
+    needs_reply: boolean;
     lead_id: string | null;
     lead_email: string | null;
     lead_name: string | null;
@@ -182,7 +201,7 @@ export async function getThread(threadId: string): Promise<ThreadView> {
     campaign_id: string | null;
   }>(
     `select t.id, t.mailbox_id, mb.email as mailbox_email, t.subject, t.last_message_at, t.unread_lead_reply,
-            l.id as lead_id, l.email as lead_email, l.name as lead_name, mp.enrollment_status, mp.interest_status, mp.campaign_id
+            (${NEEDS_REPLY}) as needs_reply, l.id as lead_id, l.email as lead_email, l.name as lead_name, mp.enrollment_status, mp.interest_status, mp.campaign_id
        from mailcrm_thread t join mailcrm_mailbox mb on mb.id = t.mailbox_id
        ${MAPPING_JOIN}
        left join mailcrm_lead l on l.id = coalesce(mp.lead_id, t.lead_id)
@@ -223,6 +242,7 @@ export async function getThread(threadId: string): Promise<ThreadView> {
     subject: t.subject || page.find((m) => m.subject)?.subject || '(no subject)',
     lastMessageTimestamp: t.last_message_at ? new Date(t.last_message_at).toISOString() : null,
     unreadLeadReply: t.unread_lead_reply,
+    needsReply: t.needs_reply,
     lead: t.lead_id
       ? { id: t.lead_id, email: t.lead_email!, name: t.lead_name ?? '', status: t.enrollment_status, interest: t.interest_status, campaignId: t.campaign_id }
       : null,
@@ -257,6 +277,19 @@ export async function markThreadRead(threadId: string): Promise<{ ok: true; thre
   if (!r) throw Errors.notFound('Thread not found');
   if (r.was_unread) publishUnibox({ type: 'unibox.notification.count', count: await unreadLeadThreads() });
   return { ok: true, threadId };
+}
+
+/**
+ * "No reply needed" (false) and its Undo (true), docs/mailcrm.md §5B.3. Only a lead's conversation
+ * can wait for a reply: other mail never does.
+ */
+export async function setNeedsReply(threadId: string, needsReply: boolean): Promise<{ ok: true; threadId: string; needsReply: boolean; needsReplyCount: number }> {
+  const t = await one<{ is_lead_thread: boolean; mailbox_id: string }>('select is_lead_thread, mailbox_id from mailcrm_thread where id = $1', [threadId]);
+  if (!t) throw Errors.notFound('Thread not found');
+  if (!t.is_lead_thread) throw Errors.validation('Only a lead’s conversation can need a reply');
+  await one('update mailcrm_thread set needs_reply = $2, updated_at = now() where id = $1 and needs_reply <> $2 returning id', [threadId, needsReply]);
+  publishUnibox({ type: 'unibox.thread.updated', threadId, mailboxId: t.mailbox_id });
+  return { ok: true, threadId, needsReply, needsReplyCount: await needsReplyCount() };
 }
 
 export interface SendInput {
@@ -321,6 +354,9 @@ export async function sendFromUnibox(input: SendInput): Promise<{ ok: true; thre
       at: new Date(),
     }),
   );
+  // Answered from the Inbox: no longer waiting (0063). mirrorSent itself leaves it, so a campaign's own
+  // follow-up in the thread never counts as an answer.
+  await one('update mailcrm_thread set needs_reply = false, updated_at = now() where id = $1 and needs_reply returning id', [threadId]);
   publishUnibox({ type: 'unibox.thread.updated', threadId, mailboxId: mailbox.id });
   return { ok: true, threadId, messageId: sent.messageId };
 }

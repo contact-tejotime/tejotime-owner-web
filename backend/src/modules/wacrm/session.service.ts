@@ -7,6 +7,7 @@ import {
   whatsappPhoneHealth,
   whatsappTemplatesReady,
 } from '../../integrations/whatsapp';
+import { wacrmAi } from '../../integrations/wacrm-ai';
 import { createTtlCache } from '../../lib/ttl-cache';
 import { parseMessagingLimit, parseQualityRating, type PhoneHealth } from '../../lib/wacrm-phone-health';
 
@@ -24,52 +25,64 @@ const WACRM_ACCOUNT_NAME = 'TejoTime';
 export interface WacrmSettings {
   default_currency: string;
   reply_target_minutes: number;
-  /** The auto-reply (auto-reply.service.ts): sent to a store that writes in, when switched on. */
+  /** The AI auto-reply (auto-reply.service.ts): a store that writes in is judged, and answered when it asks. */
   auto_reply_enabled: boolean;
+  /**
+   * Retired 2026-12-15 (0061): the fixed text the auto-reply sent before the AI. Still stored and
+   * returned, so a panel tab opened before the deploy saves without a 400; nothing reads it.
+   */
   auto_reply_text: string;
-  /** Minutes to wait for a person before the auto-reply goes; 0 = right after the store's message. */
+  /** Minutes to wait for a person before the AI answers; 0 = right after the store's message. */
   auto_reply_delay_minutes: number;
+  /** Read-only: AUTOFILL_API_KEY (Groq) or GEMINI_API_KEY (Google AI) is set, so the AI can be asked. Without both nothing is sent. */
+  auto_reply_ai_ready: boolean;
 }
+
+export type WacrmSettingsPatch = Partial<Omit<WacrmSettings, 'auto_reply_ai_ready'>>;
 
 const SETTINGS_COLUMNS = 'default_currency, reply_target_minutes, auto_reply_enabled, auto_reply_text, auto_reply_delay_minutes';
 
+type StoredSettings = Omit<WacrmSettings, 'auto_reply_ai_ready'>;
+const withAiState = (row: StoredSettings): WacrmSettings => ({ ...row, auto_reply_ai_ready: wacrmAi.configured });
+
+/** Plain words for switching the AI auto-reply on while the backend has no key for it. */
+export const AI_NOT_CONFIGURED_MESSAGE =
+  'The AI auto-reply needs AUTOFILL_API_KEY (the Groq key) or GEMINI_API_KEY (the Google AI key) in the backend env. Set one and restart the backend, then switch it on.';
+
 export async function getSettings(): Promise<WacrmSettings> {
-  const row = await one<WacrmSettings>(`select ${SETTINGS_COLUMNS} from wacrm_settings where id`);
+  const row = await one<StoredSettings>(`select ${SETTINGS_COLUMNS} from wacrm_settings where id`);
   // The migration seeds the row; this only guards a database migrated by hand.
-  return row ?? { default_currency: 'INR', reply_target_minutes: 5, auto_reply_enabled: false, auto_reply_text: '', auto_reply_delay_minutes: 0 };
+  return withAiState(
+    row ?? { default_currency: 'INR', reply_target_minutes: 5, auto_reply_enabled: false, auto_reply_text: '', auto_reply_delay_minutes: 0 },
+  );
 }
 
-export async function updateSettings(patch: Partial<WacrmSettings>): Promise<WacrmSettings> {
-  try {
-    const row = await one<WacrmSettings>(
-      `insert into wacrm_settings
-         (id, default_currency, reply_target_minutes, auto_reply_enabled, auto_reply_text, auto_reply_delay_minutes, updated_at)
-       values (true, coalesce($1, 'INR'), coalesce($2, 5), coalesce($3, false), coalesce($4, ''), coalesce($5, 0), now())
-       on conflict (id) do update set
-         default_currency = coalesce($1, wacrm_settings.default_currency),
-         reply_target_minutes = coalesce($2, wacrm_settings.reply_target_minutes),
-         auto_reply_enabled = coalesce($3, wacrm_settings.auto_reply_enabled),
-         auto_reply_text = coalesce($4, wacrm_settings.auto_reply_text),
-         auto_reply_delay_minutes = coalesce($5, wacrm_settings.auto_reply_delay_minutes),
-         updated_at = now()
-       returning ${SETTINGS_COLUMNS}`,
-      [
-        patch.default_currency ?? null,
-        patch.reply_target_minutes ?? null,
-        patch.auto_reply_enabled ?? null,
-        patch.auto_reply_text ?? null,
-        patch.auto_reply_delay_minutes ?? null,
-      ],
-    );
-    return row!;
-  } catch (err) {
-    // Switching on with no text (or clearing the text while on): a partial PUT can only be judged
-    // against the stored row, so the database's check is the rule and this is its plain words.
-    if ((err as { code?: string; constraint?: string }).constraint === 'ck_wacrm_settings_auto_reply_on') {
-      throw Errors.validation('Write the auto-reply message before switching it on');
-    }
-    throw err;
+export async function updateSettings(patch: WacrmSettingsPatch): Promise<WacrmSettings> {
+  // Switched on with no model, it would answer nobody while the card said it was on.
+  if (patch.auto_reply_enabled === true && !wacrmAi.configured) {
+    throw Errors.validation(AI_NOT_CONFIGURED_MESSAGE, [{ field: 'auto_reply_enabled', message: 'Neither AUTOFILL_API_KEY nor GEMINI_API_KEY is set' }]);
   }
+  const row = await one<StoredSettings>(
+    `insert into wacrm_settings
+       (id, default_currency, reply_target_minutes, auto_reply_enabled, auto_reply_text, auto_reply_delay_minutes, updated_at)
+     values (true, coalesce($1, 'INR'), coalesce($2, 5), coalesce($3, false), coalesce($4, ''), coalesce($5, 0), now())
+     on conflict (id) do update set
+       default_currency = coalesce($1, wacrm_settings.default_currency),
+       reply_target_minutes = coalesce($2, wacrm_settings.reply_target_minutes),
+       auto_reply_enabled = coalesce($3, wacrm_settings.auto_reply_enabled),
+       auto_reply_text = coalesce($4, wacrm_settings.auto_reply_text),
+       auto_reply_delay_minutes = coalesce($5, wacrm_settings.auto_reply_delay_minutes),
+       updated_at = now()
+     returning ${SETTINGS_COLUMNS}`,
+    [
+      patch.default_currency ?? null,
+      patch.reply_target_minutes ?? null,
+      patch.auto_reply_enabled ?? null,
+      patch.auto_reply_text ?? null,
+      patch.auto_reply_delay_minutes ?? null,
+    ],
+  );
+  return withAiState(row!);
 }
 
 /** What the sender can do right now, from env alone (there is no connect screen any more). */
