@@ -205,7 +205,9 @@ export async function processInbound(mailbox: { id: string; email: string }, p: 
     }
     if (lead) {
       await db.query(
-        `update mailcrm_thread set is_lead_thread = true, unread_lead_reply = true, lead_id = coalesce(lead_id, $2), updated_at = now() where id = $1`,
+        // needs_reply (0063): stays on after the thread is read, until it is answered or someone says
+        // no reply is needed. Only here: a bounce report or other mail never asks for a reply.
+        `update mailcrm_thread set is_lead_thread = true, unread_lead_reply = true, needs_reply = true, lead_id = coalesce(lead_id, $2), updated_at = now() where id = $1`,
         [threadId, lead.id],
       );
       if (!campaignIds) {

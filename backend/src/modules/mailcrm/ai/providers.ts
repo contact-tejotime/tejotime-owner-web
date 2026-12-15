@@ -92,6 +92,8 @@ export class AiProviderError extends Error {
     name: string,
     message: string,
     readonly status?: number,
+    /** The provider's `retry-after` header on a refusal, for how long to leave it alone (lib/ai-rest.ts). */
+    readonly retryAfter?: string | null,
   ) {
     super(message);
     this.name = name;
@@ -192,7 +194,7 @@ async function call(url: string, opts: { headers: Record<string, string>; body?:
     throw new AiProviderError('APIConnectionError', 'Could not reach the provider');
   }
   const text = await readCapped(res, MAX_ANSWER_BYTES);
-  if (!res.ok) throw new AiProviderError(errorName(res.status), `Error code: ${res.status} - ${providerErrorDetail(text)}`, res.status);
+  if (!res.ok) throw new AiProviderError(errorName(res.status), `Error code: ${res.status} - ${providerErrorDetail(text)}`, res.status, res.headers.get('retry-after'));
   try {
     return JSON.parse(text);
   } catch {

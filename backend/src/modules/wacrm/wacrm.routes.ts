@@ -3,6 +3,9 @@ import { z } from 'zod';
 import { asyncHandler } from '../../http/async-handler';
 import { validate } from '../../middleware/validate';
 import { limiters } from '../../middleware/rate-limit';
+import { AppError } from '../../domain/errors';
+import { wacrmAi } from '../../integrations/wacrm-ai';
+import { tryAutoReply } from './auto-reply.service';
 import * as session from './session.service';
 
 /**
@@ -64,8 +67,9 @@ const settingsSchema = z
       .optional(),
     reply_target_minutes: z.coerce.number().int().min(1).max(1440).optional(),
     auto_reply_enabled: z.boolean().optional(),
+    // Retired with the fixed text (0061): still accepted from a panel tab opened before the deploy.
     auto_reply_text: z.string().trim().max(1024).optional(),
-    // 0 = the auto-reply goes right after the store's message (client 2026-12-04).
+    // 0 = the AI answers right after the store's message (client 2026-12-04).
     auto_reply_delay_minutes: z.coerce.number().int().min(0).max(1440).optional(),
   })
   .strict();
@@ -76,5 +80,29 @@ wacrmRouter.put(
   validate({ body: settingsSchema }),
   asyncHandler(async (req: Request, res: Response) => {
     res.json(await session.updateSettings(req.body));
+  }),
+);
+
+const tryAutoReplySchema = z.object({ text: z.string().trim().min(1).max(1000) }).strict();
+
+/**
+ * Settings → Inbox → "Try a message" (docs/wacrm.md §6a): what the AI auto-reply would do with one
+ * store message. Sends nothing and stores nothing; each try is a model call, hence its own limiter.
+ */
+wacrmRouter.post(
+  '/auto-reply/try',
+  limiters.wacrmAiTry,
+  validate({ body: tryAutoReplySchema }),
+  asyncHandler(async (req: Request, res: Response) => {
+    if (!wacrmAi.configured) throw new AppError(503, 'AI_NOT_CONFIGURED', session.AI_NOT_CONFIGURED_MESSAGE);
+    const decision = await tryAutoReply(req.body.text);
+    if (decision === 'busy') throw new AppError(503, 'AI_BUSY', 'The AI is busy right now (its rate limit). Try again in a minute.');
+    if (!decision) throw new AppError(502, 'AI_UNAVAILABLE', 'The AI did not give a usable answer. Try again.');
+    res.json({
+      action: decision.action,
+      kind: decision.kind,
+      reply: decision.action === 'reply' ? decision.text : '',
+      reason: decision.action === 'rejected' ? decision.reason : null,
+    });
   }),
 );

@@ -11,8 +11,13 @@ export const listQuery = z
     pageSize: z.coerce.number().int().min(1).max(200).default(25),
     leadsOnly: bool.default(true),
     leadStatus: z.enum(LEAD_STATUS_FILTERS).optional(),
+    /** Only lead replies waiting for an answer (0063). */
+    needsReply: bool.default(false),
   })
   .strict();
+
+/** "No reply needed" (false) and its Undo (true). */
+export const needsReplyBody = z.object({ needsReply: z.boolean() }).strict();
 
 export const threadParam = z.object({ id: z.string().uuid() });
 

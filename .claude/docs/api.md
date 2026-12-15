@@ -73,6 +73,7 @@ In-memory, single-instance only (`middleware/rate-limit.ts`):
 | `wacrmPoll` | 120/min per admin — WACRM's `GET /events` and presence beat, apart so a busy page never starves live updates |
 | `wacrmSend` | 60/min per admin — WACRM inbox sends and reactions (billed Meta messages) |
 | `wacrmTemplateWrite` / `wacrmUpload` | 30/hr / 120/hr per admin — Meta template sync/create/edit/delete; attachment upload signing |
+| `wacrmAiTry` | 20/hr per admin, every request counts — WACRM's `POST /auto-reply/try` ("Try a message" for the AI auto-reply, one Groq call each; 2026-12-15) |
 
 The `(IP, phone)` key exists so colleagues on one shop Wi-Fi cannot lock each other out.
 
@@ -437,7 +438,7 @@ in the admin panel.
   with every bucket keyed per admin.
 - **Areas:** session (`/me`, `/health`, `/members`, `/settings`), live updates (`/events`,
   `/presence`), dashboard, contacts (**the stores, read-only**; a demo store is 404), tags / custom
-  fields / notes / quick replies, inbox (`/conversations…`, `/send`, `/react`, `/notifications`),
+  fields / notes / quick replies, inbox (`/conversations…`, whose store messages carry the AI auto-reply's `ai_kind` / `ai_outcome` since 0062; `/send`, `/react`, `/notifications`, which also carry `store_interested`),
   media (`/uploads/sign`, `/media/*`, `/media/meta/:mediaId`), pipelines / stages / deals,
   broadcasts, Meta templates, and **campaigns** (`/campaigns…`, 2026-12-11, §8a there: batches of N
   sent one at a time within `WHATSAPP_DAILY_CAP`, each at its own date and time or by hand, set on

@@ -14,6 +14,11 @@ import { defineConfig } from 'vitest/config';
 // - MAILCRM_MAILTESTER_API_KEY / _URL: email verification's tests set a key of their own and stub the
 //   network. A developer's real Mailtester key must never reach a test, and a stand-in URL left in
 //   .env would change the address the tests expect.
+// - AUTOFILL_API_KEY: WACRM's AI auto-reply is "configured" by that key alone, so
+//   a developer's real Groq key would switch it on in the unit tests and send prompts to Groq. A test
+//   about the AI sets a stand-in key of its own and stubs the provider.
+// - GEMINI_API_KEY: the same for Google AI, the AI's fallback (2026-12-15): either key switches the
+//   auto-reply on, and a real one in backend/.env would send test prompts to Google.
 //
 // setupFiles: tests/setup/loopback-servers.ts keeps every server a test starts on 127.0.0.1, where
 // one can never share a port with another test file's 127.0.0.1 stand-in (the stray 404s of parallel
@@ -34,6 +39,8 @@ export default defineConfig({
       MAILCRM_PANEL_URL: '',
       MAILCRM_MAILTESTER_API_KEY: '',
       MAILCRM_MAILTESTER_URL: '',
+      AUTOFILL_API_KEY: '',
+      GEMINI_API_KEY: '',
     },
     setupFiles: ['tests/setup/loopback-servers.ts'],
   },

@@ -672,6 +672,8 @@ export interface UniboxItem {
   timestamp: string | null;
   isLeadThread: boolean;
   unreadLeadReply: boolean;
+  /** 0063: a lead's reply nobody has answered yet, read or not. */
+  needsReply: boolean;
   leadId: string | null;
   leadEmail: string | null;
   leadName: string | null;
@@ -685,6 +687,8 @@ export interface UniboxList {
   page: number;
   pageSize: number;
   total: number;
+  /** Lead replies waiting for an answer, whatever the list's filters (the "Needs reply" pill). */
+  needsReplyCount: number;
 }
 
 export interface UniboxMessage {
@@ -710,6 +714,7 @@ export interface UniboxThread {
   subject: string;
   lastMessageTimestamp: string | null;
   unreadLeadReply: boolean;
+  needsReply: boolean;
   lead: { id: string; email: string; name: string; status: EnrollmentStatus | null; interest: LeadInterest | null; campaignId: string | null } | null;
   messages: UniboxMessage[];
   hasMore: boolean;
@@ -855,8 +860,19 @@ export interface NotificationList {
   /** Every notification, and the unread ones: the tab counts. */
   total: number;
   unread: number;
-  /** After the search, category and unread filters: for "Load more". */
+  /** After the search, type and unread filters: for "Load more". */
   matching: number;
+  /**
+   * Each type's count for the type pills, under the tab and the search but not the picked type, so
+   * the other pills keep their numbers. `unread` is the unread ones among them.
+   */
+  byEvent: NotificationEventCount[];
+}
+
+export interface NotificationEventCount {
+  event: string;
+  count: number;
+  unread: number;
 }
 
 // ---- Health (docs/mailcrm.md §Health) ----

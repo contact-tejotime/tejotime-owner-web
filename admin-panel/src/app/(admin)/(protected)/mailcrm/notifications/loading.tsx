@@ -1,7 +1,7 @@
 import Skeleton from "@/components/ui/skeletons/Skeleton";
 import { CardSkeleton } from "@/components/ui/skeletons/CardSkeletons";
 
-/** /mailcrm/notifications: the tabs, the search and kinds, then the list. */
+/** /mailcrm/notifications: the tabs, the search and types, then the list. */
 export default function NotificationsLoading() {
   return (
     <>

@@ -471,6 +471,19 @@ export function MessageBubble({
           {t("notDelivered")}: {failure}
         </p>
       )}
+      {/* WACRM (0062): what the AI auto-reply made of this store message, and what it did, so the
+          team sees why a store got an answer or none. */}
+      {!isAgent && message.ai_outcome && (
+        <p
+          className="mt-0.5 flex items-center gap-1 px-1 text-[10px] leading-tight text-muted-foreground"
+          title={t("aiJudgementTitle")}
+        >
+          <Sparkles className="h-2.5 w-2.5 shrink-0" aria-hidden />
+          {message.ai_outcome === "failed" || !message.ai_kind
+            ? t("aiJudgement.failed")
+            : `${t(`aiJudgement.${message.ai_outcome}`)} · ${t(`aiKind.${message.ai_kind}`)}`}
+        </p>
+      )}
       {reactions && reactions.length > 0 && onToggleReaction && (
         <MessageReactions
           reactions={reactions}

@@ -354,11 +354,21 @@ describe('AI settings: provider, model and key from env (owner, 2026-12-11)', ()
     expect(err).toMatchObject({ httpStatus: 400, message: 'The connection test failed: AuthenticationError: Error code: 401 - Invalid API Key: ***' });
     expect((await aiFeatureView(FEATURE)).enabled).toBe(false);
     answer = () => ({ status: 200, body: { choices: [{ message: { content: '  ' } }] } });
-    expect(await verifyAiFeature(FEATURE)).toEqual({ ok: false, error: 'Empty response from model', connectionTested: false });
+    // Since the Gemini fallback (2026-12-15) the test also reports each provider it asked; Groq alone here.
+    expect(await verifyAiFeature(FEATURE)).toEqual({
+      ok: false,
+      error: 'Empty response from model',
+      connectionTested: false,
+      providers: [{ provider: 'groq', model: 'openai/gpt-oss-120b', ok: false, error: 'Empty response from model' }],
+    });
   });
 
   it('a changed AUTOFILL_MODEL reads as not tested until the next test', async () => {
-    expect(await verifyAiFeature(FEATURE)).toEqual({ ok: true, connectionTested: true });
+    expect(await verifyAiFeature(FEATURE)).toEqual({
+      ok: true,
+      connectionTested: true,
+      providers: [{ provider: 'groq', model: 'openai/gpt-oss-120b', ok: true }],
+    });
     env.AUTOFILL_MODEL = 'llama-3.3-70b-versatile';
     expect((await aiFeatureView(FEATURE)).connectionTested).toBe(false);
     await saveAiFeature(FEATURE, { enabled: true });

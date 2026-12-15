@@ -52,6 +52,7 @@ the admin sidebar directly under WACRM.
 | Settings screens | **Five left out (2026-12-11):** Webhooks, MCP, the Dev tab (test mode and the time offset), Backups (with its encryption card) and Known IPs. The owner chose **screens only**: their routes, the API keys' scopes, the n8n operations and the jobs all stay. Test mode is turned off from its banner, and known IPs are still learned and skipped. Preprod had no webhook, backup schedule or time offset to strand (§5D.3, §5D.4, §5E.2, §5E.5, §8). |
 | AI, verification, notification emails | **Off the panel (2026-12-11, later the same day), screens only as above.** Gone: Settings' whole **Features** tab (the AI reply classifier, the notification-email card, email verification), the Notifications page's **Preferences** tab, Health's AI and email-verification checks, and verification on the leads screens (Verify all, "Verify emails after adding", the Verified filter, each lead's result badge). The routes, scopes, n8n operations, jobs and data stay, and all three stay off unless switched on through the API; preprod has all three off and no lead checked. The panel never asks for an address check now, and a feature error's notification opens nothing. The API-key form's Settings area still names AI and email verification, as it names Webhooks and Known IPs: it says what a key can reach, and a key still reaches them (§5C.2, §5C.3, §5D.1, §5D.2, §8). |
 | "Email sent" notifications | **None (2026-12-11):** a sent email makes no notification, in the app or by email, because 50 sends made 50 of them. Webhooks still get `email.sent` (§5C.2). |
+| Notifications by type | **Split by type (2026-12-15).** A campaign of 1,000 emails buried the replies under hundreds of opens. The Notifications page has one pill per type ("Email opened", "Link clicked", "Lead replied", …), each with its count, in place of Email / Leads / System. A picked type has **Mark these as read** and **Delete these** (asked first). The API keeps `category` (§5C.2). |
 | Leads | **CSV import and manual entry only.** |
 | Start | **A campaign sends only after Start (2026-12-11).** The panel creates a campaign paused, shown as "Not started": leads added then wait, with no queue slot and no email, until Start (`paused: false`) queues them. Since 2026-12-14 Start queues each batch at its time (the row below), not every lead at once. A duplicate is created not started too. The API's own default for a new campaign stays unpaused, as in Quickly, for API-key, MCP and n8n clients (§8). |
 | Batches | **Every campaign sends in batches (2026-12-14), like WACRM Campaigns.** Leads are cut into batches of the campaign's batch size (**500** by default, 1–10,000, editable per campaign) in the order they were added. Each batch has a **date and time**, by default the campaign's window start, one batch per **sending day**; or none, **Manual**: it waits for **Send now**. A batch's time is when its leads may get their first email; they then go at the mailbox's pace. There is no switch: a campaign that had leads before became one batch that has already gone. WACRM's "By hand" was renamed **Manual** the same day (§5A.7). |
@@ -562,7 +563,7 @@ Each new message, in Quickly's order:
    planned sends are dropped. `email.bounced` and `lead.status_changed` fire with the real old
    status (fix). A bounce never counts as a reply (fix).
 3. **From a lead** (by address, else the one lead and campaign the thread belongs to): the thread is
-   flagged as an unread lead reply, and a reply is recorded once per campaign (active → contacted,
+   flagged as an unread lead reply and as **needing a reply** (`needs_reply`, 0063, TSB-24), and a reply is recorded once per campaign (active → contacted,
    planned sends dropped). `lead.replied` fires per campaign with its id (fix), the Inbox updates
    live, and the reply hooks run (AI classification comes in Phase 6).
 4. **Otherwise** a message to a lead still marks the thread as a lead thread.
@@ -580,6 +581,21 @@ Mail MailCRM sends (campaign steps and Inbox replies) is written to the mirror a
   marks it read.
 - **Replying** goes out from the conversation's mailbox, threaded (In-Reply-To and References found
   automatically), and is mirrored at once.
+- **Needs reply** (0063, TSB-24, 2026-12-15). Opening a conversation clears its unread dot, so a lead's
+  reply that nobody answered used to disappear among the read threads. `mailcrm_thread.needs_reply`
+  keeps it:
+  - **On** when a lead's reply arrives (§5B.2 step 3), and again on every newer reply. Never for a bounce
+    report or for mail that is not from a lead.
+  - **Off** when someone replies from the Inbox (`sendFromUnibox`), or says **No reply needed**
+    (`POST /unibox/threads/:id/needs-reply {needsReply:false}`); `{needsReply:true}` puts it back. Only a
+    lead's conversation can need a reply (400 otherwise).
+  - A campaign's own follow-up in the thread does **not** clear it (`mirrorSent` leaves the flag), and
+    neither does reading the thread.
+  - The list takes `needsReply=true` (lead threads waiting, newest first), every row carries
+    `needsReply`, and the list always returns `needsReplyCount`: every lead thread waiting, whatever the
+    other filters. A conversation returns `needsReply`.
+  - 0063 backfills once: a lead thread whose newest message from the lead's own address has nothing
+    sent after it.
 - **Live updates** (Server-Sent Events, `GET /unibox/events`, through the panel's BFF):
   `unibox.thread.updated`, `unibox.notification` (a lead replied), `unibox.notification.count` (the
   unread count) and `unibox.sync` (a mailbox sync started or finished).
@@ -690,10 +706,29 @@ A **campaign's Analytics tab** has the same range picker and chart, plus:
   - opens and clicks named the lead by its id instead of its address.
 - **Categories:** Email (4 events, `email.sent` only for rows made before 2026-12-11), Leads (9,
   including `lead.verification_changed`) and System (5, including `feature.error`). Quickly couldn't pick those last two events in its preferences.
+  The API still filters by them (`category`), for API keys and n8n. The page doesn't since 2026-12-15:
+  it is split by type (below).
 - **The Notifications page** (All · Unread, kept in `?tab=`; Preferences went on 2026-12-11, and an
   old `?tab=preferences` opens All):
-  - search, the category pills, 50 at a time with "Load more", and a refresh every 30 s while the
+  - search, the type pills, 50 at a time with "Load more", and a refresh every 30 s while the
     tab is visible;
+  - **split by type** (owner, 2026-12-15). A campaign of 1,000 emails made hundreds of "Email opened"
+    notifications, and the replies were lost among them.
+    - **The pills:** one per type ("Email opened", "Link clicked", "Lead replied", "Mailbox connection
+      failed", …), each with its count, after "All". They replaced the Email / Leads / System pills.
+      A type with none has no pill. The order is fixed, most-used first (`EVENT_FILTER_ORDER` in
+      `notification-utils.tsx`); a type it doesn't know goes last.
+    - **The counts** (`byEvent` on `GET /notifications`) follow the tab and the search, but not the
+      picked type: picking one never zeroes the others. On Unread they count unread ones.
+    - **"Mark these as read"**, shown while the picked type has unread ones, marks that type read
+      within the search (`POST /notifications/read-all` with `event` and `q`).
+    - **"Delete these"** asks first ("4 "Link clicked" notifications will be deleted…"), then deletes
+      what the list shows: that type, within the search, and on Unread only the unread ones
+      (`POST /notifications/bulk-delete`). The page then goes back to All. The API refuses a bulk
+      delete without a type, so no request can empty the whole list.
+    - With no type picked, "Mark all as read" marks everything read, as before.
+    - Both act on exactly what the list shows, because the list, the counts and both actions build
+      their filter in one place (`matchSql` in `notifications.service.ts`).
   - clicking one marks it read and opens its lead, campaign or mailbox (fix: Quickly's link went
     to a page that doesn't exist). A feature error opened Settings → AI or Settings → Email
     verification (Phase 6); since those went (2026-12-11) it opens nothing, and the notification
@@ -1170,7 +1205,7 @@ it.
 
 ## 6. Data and secrets
 
-### 6.1 Tables (0053, 0055, 0056, 0057, 0060)
+### 6.1 Tables (0053, 0055, 0056, 0057, 0060, 0063)
 
 | Area | Tables |
 |---|---|
@@ -1179,7 +1214,7 @@ it.
 | Leads and campaigns | `mailcrm_lead`, `mailcrm_campaign`, `mailcrm_campaign_mailbox`, `mailcrm_step`, `mailcrm_step_variant`, `mailcrm_campaign_lead`, `mailcrm_custom_email` |
 | Queue and sending | `mailcrm_queue_slot`, `mailcrm_email_log`, `mailcrm_job`, `mailcrm_queue_incident` |
 | Tracking | `mailcrm_tracked_link`, `mailcrm_email_open`, `mailcrm_email_click`, `mailcrm_unsub_token`, `mailcrm_known_ip`; `mailcrm_tracking_domain_pending` is unused since 2026-12-11 (§5E.3) |
-| Replies and Inbox | `mailcrm_lead_reply`, `mailcrm_thread` (`thread_key`), `mailcrm_message` (`message_key`: `{folder}:{uidvalidity}:{uid}`, or `local-{sha1}` for sent mail mirrored locally), `mailcrm_attachment` (`part_id`) |
+| Replies and Inbox | `mailcrm_lead_reply`, `mailcrm_thread` (`thread_key`; `needs_reply`, 0063, with a partial index on `last_message_at` where it is on), `mailcrm_message` (`message_key`: `{folder}:{uidvalidity}:{uid}`, or `local-{sha1}` for sent mail mirrored locally), `mailcrm_attachment` (`part_id`) |
 | Integrations | `mailcrm_webhook`, `mailcrm_notification`, `mailcrm_notification_config`, `mailcrm_api_key` |
 | CSV import (0055) | `mailcrm_import_file`: a background import's file, kept in the database while its job runs (the API hosts wipe their disk on deploy), deleted when it finishes, swept after 48 hours |
 | Inbox indexes (0056) | GIN indexes on `mailcrm_message.to_addresses` and `cc_addresses`, for a lead page's mail |
@@ -1187,8 +1222,8 @@ it.
 | Beacon (0057) | `mailcrm_mailbox.beacon_inbox_id` (unique, from the sequence `mailcrm_beacon_inbox_seq`): the number a Beacon relay knows the mailbox by, since relays number their mailboxes; and an index on when a pending tracking domain expires. The other Beacon columns, the pending-domain table and `mailcrm_api_key` were already in 0053. **Unused since 2026-12-11**, with the other Beacon and tracking-domain columns (§5E.3) |
 
 0053 created every phase's tables at once. The later migrations only add what building a phase
-showed was missing: the staged import files, two indexes, the Beacon mailbox number and (0060) the
-batches. Every
+showed was missing: the staged import files, two indexes, the Beacon mailbox number, (0060) the
+batches and (0063) the Inbox's "Needs reply" flag. Every
 write sets `updated_at` itself; there are no triggers. 0053 was edited in place for the Zoho
 change (provider, OAuth and stored-credential tables and columns removed), which was safe because
 it had not been applied to any shared database.
@@ -1291,10 +1326,11 @@ Test, Diagnose and test send give 409 `MAILBOX_NOT_IN_ENV` for a detached mailbo
 
 | Method and path | What it does |
 |---|---|
-| `GET /unibox` | Conversations (`page`, `pageSize` ≤ 200, default 25; `leadsOnly`, default true; `leadStatus`) |
+| `GET /unibox` | Conversations (`page`, `pageSize` ≤ 200, default 25; `leadsOnly`, default true; `leadStatus`; `needsReply`, default false, §5B.3). Each item has `needsReply`; the answer has `needsReplyCount` |
 | `GET /unibox/status` · `GET /unibox/notifications` | IMAP on or off, sync interval, first sync in progress, each mailbox's last sync and error; `{ count }` of unread lead replies |
 | `GET /unibox/events` | The live stream (SSE) |
-| `GET /unibox/threads/:id` · `POST …/mark-read` | A conversation's latest 200 messages and its lead; mark it read |
+| `GET /unibox/threads/:id` · `POST …/mark-read` | A conversation's latest 200 messages, its lead and `needsReply`; mark it read |
+| `POST /unibox/threads/:id/needs-reply` | `{ needsReply }` (strict): "No reply needed" (false) or putting it back (true). 400 for a thread that is not a lead's, 404 for an unknown one. Answers `{ ok, threadId, needsReply, needsReplyCount }` (0063, §5B.3; API-key scope `unibox`) |
 | `POST /unibox/sync` · `POST /unibox/load-more` | 202: sync now (`{ mailboxId? }`); read older mail (`{ mailboxId?, windowDays }`, 1–60, default 7). 404 for an unknown mailbox |
 | `POST /unibox/send` | Reply or write from a mailbox (`{ mailboxId, toEmail, subject, body, isHtml, threadId?, inReplyTo?, references? }`) |
 | `GET` / `PUT /settings/unibox` | `{ syncIntervalMinutes }`, 1–60 |
@@ -1322,9 +1358,10 @@ summary and leads).
 | `GET /analytics/campaigns` | The campaign table (`page`, `pageSize` ≤ 200, `search`, `sort` sent \| replies \| clicks \| name): `{ items, total, page, pageSize }`, each row with all-time sent and pending sends |
 | `GET /campaigns/:id/analytics/steps` | Per step and per variant: sent, opened, clicked, replied, opportunities |
 | `GET /campaigns/:id/sent` · `GET …/sent/page` | The campaign's sent emails: a plain list, or a page (`page`, `pageSize` ≤ 500, `leadEmail`, `filter` of §5C.1) as `{ items, total, page, pageSize, hasMore }` |
-| `GET /notifications` | `unreadOnly`, `limit` ≤ 200, `offset`, `q`, `category` email \| lead \| system: `{ items, total, unread, matching }` |
+| `GET /notifications` | `unreadOnly`, `limit` ≤ 200, `offset`, `q`, `category` email \| lead \| system, `event` (one of the 18; 2026-12-15): `{ items, total, unread, matching, byEvent }`. `byEvent` is `[{ event, count, unread }]` under the tab and search, not the type or category |
 | `GET /notifications/unread-count` | `{ unread }` |
-| `PATCH /notifications/:id/read` · `DELETE /notifications/:id` · `POST /notifications/read-all` | Mark one read; delete one (404 for another admin's); mark all read (`{ updated }`) |
+| `PATCH /notifications/:id/read` · `DELETE /notifications/:id` · `POST /notifications/read-all` | Mark one read; delete one (404 for another admin's); mark read every unread one the optional body `{ event?, q?, category? }` matches, all of them with no body (`{ updated }`) |
+| `POST /notifications/bulk-delete` | `{ event, q?, unreadOnly? }`, `event` required (400 without): deletes the caller's notifications of that type the filters match (`{ deleted }`; 2026-12-15) |
 | `GET` / `PUT /notifications/config` | `{ enabled, notificationEmail, events, rateLimitPerHour, senderMailboxId }`. On needs an address; `events` `[]` = all; the rate is 1–100; `senderMailboxId` null = the first mailbox that can send |
 | `GET /settings/webhooks/events` | `{ events }`: the 18 event names notifications and (Phase 6) webhooks choose from |
 | `GET /health` | The health snapshot (§5C.3); `?refresh=true` skips the 15-second cache |
@@ -1591,16 +1628,20 @@ API keys add their own limits (§5E.1).
   fields, and the interactions: each row opens to its channel, campaign, time, Message-ID and
   snippet, with "Open in Inbox".
 - **Inbox** (`/mailcrm/inbox`, `?thread=` opens one; the old `/mailcrm/unibox` address redirects here, with its query):
-  - The list: the total, Leads / All mail, the lead-status filter, "Sync now", "Show older" (7 days),
-    notices for IMAP off, the first sync and a mailbox's sync error, and infinite scroll by 25. Each
-    row: mailbox, status chip, unread dot, subject, lead and snippet, time.
+  - The list: the total, Leads / All mail / **Needs reply · N** (2026-12-15, TSB-24: the lead replies
+    nobody has answered; "Every reply has an answer." when there are none), the lead-status filter,
+    "Sync now", "Show older" (7 days), notices for IMAP off, the first sync and a mailbox's sync error,
+    and infinite scroll by 25. Each row: mailbox, status chip, an amber "Needs reply" chip, unread dot,
+    subject, lead and snippet, time.
   - An empty Inbox syncs once by itself; while the first sync runs, the page re-reads every 2 s.
   - The conversation: each message in a sandboxed frame sized to its content. Scripts, forms and
     frames are removed, MailCRM's own pixel and click links are taken out (reading a thread must not
     count as an open), and quoted text folds behind "⋯". Attachments are listed.
   - Reply: To is whoever wrote last from the other side, the subject gets "Re:", and the newest
     received email can be quoted Gmail-style underneath (on by default; it then goes as HTML).
-    Ctrl+Enter sends, Escape closes.
+    Ctrl+Enter sends, Escape closes. Sending takes the conversation off "Needs reply".
+  - Beside Reply, a waiting conversation has **No reply needed** (off the list, with a toast); one that
+    is not waiting has **Needs a reply**, which puts it back (the undo).
   - Live: the event stream refreshes the list and the open conversation (bursts folded into one
     refresh a second later), with a once-a-minute re-read in case the stream drops.
 - **Notifications** (`/mailcrm/notifications`, `?tab=all|unread`): §5C.2. The Preferences tab went
@@ -1717,6 +1758,9 @@ The admin panel needs nothing new (`BACKEND_API_BASE_URL` as before).
       app once);
     - the mailbox list, connected and detached flags, and Zoho settings without a password;
     - validation, and a mailbox still in env refused for delete (409);
+    - (2026-12-15, TSB-24) the Inbox's "Needs reply": the list's `needsReply` filter and `needsReplyCount`, a
+      bad value 400, `POST /unibox/threads/:id/needs-reply` strict (400), 404, 400 for a thread that is not a
+      lead's, the update and its undo;
     - a detached mailbox refused for tests (409), and its delete releasing its leads;
     - every queue rebuild a route can request has a job handler;
     - the public router: no OAuth pages, and `htmlPage` escapes its title;
@@ -2267,6 +2311,57 @@ The admin panel needs nothing new (`BACKEND_API_BASE_URL` as before).
   The other smokes now release batches where they used to rely on an added lead being queued at
   once (`releaseBatches` in `smoke-mailcrm-lib.mjs`: Send now on every batch of a running
   campaign). The campaigns smoke's "not started" section was rewritten for batches.
+- **Notifications smoke** (`scripts/smoke-mailcrm-notifications.mjs`, 2026-12-15, §5C.2): a running
+  API and a migrated throwaway database it also writes (no SMTP stand-in needed); seconds, one admin
+  login, re-runnable. It writes tagged notifications straight into the table (5 opens, 3 unread; 2
+  clicks; a reply; a read sync failure), plus one outside the search and one for a temporary second
+  admin, and proves:
+  - `?event=` lists one type; `byEvent` counts every type, the same whichever is picked, and unread
+    ones on the Unread tab; an unknown type is 400; `category` still works;
+  - "Mark these as read" marks only that type within the search: the other types, the one outside
+    the search and the other admin's stay unread;
+  - "Delete these" without a type (or with a bad one, or with `category`) is 400 and deletes nothing;
+    with one it deletes only that type within the search, and on the Unread tab only unread ones;
+  - `read-all` with no body still marks all of the caller's, and none of the other admin's.
+
+  Last run on 2026-12-15 (throwaway Docker Postgres, its own API on port 8081): 30/30, twice in a row,
+  with nothing left behind.
+- **Needs reply smoke** (`scripts/smoke-mailcrm-needs-reply.ts`, 2026-12-15, TSB-24, §5B.3): run with
+  `DATABASE_URL=<throwaway> SMOKE_BASE_URL=… npx tsx scripts/smoke-mailcrm-needs-reply.ts` against an
+  API on the same throwaway database with the smoke mailbox (smoke-mailcrm.mjs's header). It starts the
+  SMTP stand-in itself and feeds mail through the REAL `processInbound` (the code the IMAP sync calls),
+  everything else over HTTP; seconds, one admin login, re-runnable, and it deletes its threads, messages
+  and lead. It proves:
+  - a lead's reply is on `?needsReply=true`, `needsReplyCount` goes up by one, and the row and the
+    conversation say `needsReply`; reading it (mark-read) keeps it waiting;
+  - a bounce report and mail from someone who is not a lead are not listed and leave the count alone;
+    "Needs a reply" on such a thread is 400 and the flag stays off;
+  - "No reply needed" takes it off (count back), putting it back works, the same value twice changes
+    nothing; a newer reply after "No reply needed" puts it back;
+  - a reply sent through `POST /unibox/send` reaches the SMTP stand-in and takes it off;
+  - no token is 401 on the list and the button; an unknown body field is 400, an unknown thread 404.
+
+  Last run on 2026-12-15 (throwaway Docker Postgres, its own API on port 8081): 31/31. The notifications
+  smoke ran again after it: 30/30. A headless Chrome check of the production build the same day showed
+  the "Needs reply · 1" pill, the row on it, "No reply needed" beside Reply, and after a click "Needs a
+  reply" with the pill at 0.
+- **Browser check, notifications split by type** (2026-12-15, headless Chrome and a scratch script,
+  the production build of the panel against the same API, 19 notifications written in: 12 opens,
+  4 clicks, 2 replies, a sync failure; 14 unread):
+  - the pills read All 19 · Email opened 12 · Link clicked 4 · Lead replied 2 · Mailbox connection
+    failed 1, with no Email / Leads / System pills and no pill for a type with none;
+  - picking Email opened lists the 12, the other pills keep their numbers, and the actions become
+    Mark these as read and Delete these;
+  - Mark these as read: the toast says 8, Unread drops to 6, the sidebar badge follows, and the button
+    goes;
+  - the Unread tab's pills count unread ones; a search narrows the pills (All 3, one of each);
+  - Delete these: Cancel deletes nothing; the question names 4 "Link clicked"; after it, back on All
+    with 15 and no Link clicked pill;
+  - Mark all as read with no type picked clears everything and the badge; a reload agrees;
+  - no console errors and no failed MailCRM calls.
+
+  30/30. The first runs failed only in the check itself: the login's country picker starts on +1, and
+  in a fresh browser the first-visit tour sits over the page and caught the clicks (Esc closes it).
 - **Browser check, Phase 7** (2026-12-11, the same setup, plus a stand-in Beacon relay; its
   mailbox-tracking part checked screens removed later that day, §5E.3):
   - **the tour:** opening on the first visit, keys, focus kept in the card, not again after a

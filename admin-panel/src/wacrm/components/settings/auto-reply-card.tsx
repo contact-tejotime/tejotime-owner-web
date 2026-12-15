@@ -2,12 +2,13 @@
 
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { Loader2, Zap } from "lucide-react";
+import { AlertTriangle, Loader2, Sparkles } from "lucide-react";
 import { useTranslations } from "next-intl";
 
 import { wacrmFetch } from "@wacrm/data/client";
 import { useAuth } from "@wacrm/hooks/use-auth";
 import { AUTO_REPLY_DELAY_MIN, parseReplyTarget, REPLY_TARGET_MAX, REPLY_TARGET_MIN } from "@wacrm/lib/settings/reply-target";
+import { Alert, AlertDescription } from "@wacrm/components/ui/alert";
 import { Button } from "@wacrm/components/ui/button";
 import { Input } from "@wacrm/components/ui/input";
 import { Label } from "@wacrm/components/ui/label";
@@ -21,38 +22,66 @@ import {
   CardTitle,
 } from "@wacrm/components/ui/card";
 
-/** The API's limit (wacrm.routes.ts settingsSchema, and the 0049 check). */
-const MAX_LENGTH = 1024;
+/** The try route's limit (wacrm.routes.ts `/auto-reply/try`). */
+const TRY_MAX_LENGTH = 1000;
 
 interface AutoReplySettings {
   auto_reply_enabled: boolean;
-  auto_reply_text: string;
-  /** Minutes to wait for a person before it goes (0051); 0 = right after the store's message. */
+  /** Minutes to wait for a person before it goes (0051); 0 = once the store's message has settled. */
   auto_reply_delay_minutes: number;
   /**
-   * The gap: no auto-reply to a store we wrote to (a person or the auto-reply) within these minutes.
-   * Also the dashboard's "late" line, so it is saved even while off.
+   * The gap: the AI doesn't answer a store message within these minutes of its own last reply to that
+   * store. Also the dashboard's "late" line, so it is saved even while off.
    */
   reply_target_minutes: number;
+  /** Read-only: the server has an AI key (AUTOFILL_API_KEY for Groq, or GEMINI_API_KEY for Google AI). Without one nothing is sent. */
+  auto_reply_ai_ready: boolean;
+}
+
+/** What `POST /auto-reply/try` answers: what the AI would do with the message. Nothing is sent. */
+interface TryResult {
+  action: "skip" | "reply" | "rejected";
+  kind: string;
+  reply: string;
+  reason: "empty" | "length" | "link" | "price" | null;
 }
 
 /**
- * WACRM (docs/wacrm.md §6a): the fixed text sent to a store that messages the WACRM number, right away
- * by default or once nobody has replied within the wait (0051), unless we wrote to that store within
- * the gap (client 2026-12-04: chat till 4:40, then 4:45 yes, 4:46 no, 4:50 yes). The switch, the wait,
- * the gap and the text are saved together, by Save. The server decides when it is sent; this card only
- * says so.
+ * WACRM (docs/wacrm.md §6a, client 2026-12-15): the AI auto-reply. The AI reads what a store wrote and
+ * answers only questions about TejoTime and interest, briefly, in the store's language, with no price
+ * and no link. It stays quiet for a store's own WhatsApp Business messages, greetings and anything
+ * unclear. The fixed text it replaced is gone from this card (the column stays, unread). The switch,
+ * the wait and the gap are saved together, by Save; the server decides when anything is sent.
  */
 export function AutoReplyCard({ className }: { className?: string }) {
   // `refreshProfile` re-reads /me, whose settings carry the gap (the dashboard's "late" line) too.
   const { accountId, canEditSettings, profileLoading, refreshProfile } = useAuth();
   const t = useTranslations("Settings.inbox");
-  const [saved, setSaved] = useState<AutoReplySettings | null>(null);
+  const [saved, setSaved] = useState<Omit<AutoReplySettings, "auto_reply_ai_ready"> | null>(null);
+  const [ready, setReady] = useState(true);
   const [enabled, setEnabled] = useState(false);
-  const [text, setText] = useState("");
   const [wait, setWait] = useState("");
   const [gap, setGap] = useState("");
   const [saving, setSaving] = useState(false);
+
+  const [tryText, setTryText] = useState("");
+  const [trying, setTrying] = useState(false);
+  const [tryResult, setTryResult] = useState<TryResult | null>(null);
+  const [tryError, setTryError] = useState<string | null>(null);
+
+  function apply(data: AutoReplySettings) {
+    const next = {
+      auto_reply_enabled: Boolean(data.auto_reply_enabled),
+      auto_reply_delay_minutes: data.auto_reply_delay_minutes ?? 0,
+      reply_target_minutes: data.reply_target_minutes,
+    };
+    setSaved(next);
+    setReady(data.auto_reply_ai_ready !== false);
+    setEnabled(next.auto_reply_enabled);
+    setWait(String(next.auto_reply_delay_minutes));
+    setGap(String(next.reply_target_minutes));
+    return next;
+  }
 
   useEffect(() => {
     if (!accountId) return;
@@ -63,44 +92,33 @@ export function AutoReplyCard({ className }: { className?: string }) {
         toast.error(t("loadFailed"));
         return;
       }
-      const loaded = {
-        auto_reply_enabled: Boolean(data.auto_reply_enabled),
-        auto_reply_text: data.auto_reply_text ?? "",
-        auto_reply_delay_minutes: data.auto_reply_delay_minutes ?? 0,
-        reply_target_minutes: data.reply_target_minutes,
-      };
-      setSaved(loaded);
-      setEnabled(loaded.auto_reply_enabled);
-      setText(loaded.auto_reply_text);
-      setWait(String(loaded.auto_reply_delay_minutes));
-      setGap(String(loaded.reply_target_minutes));
+      apply(data);
     });
     return () => {
       cancelled = true;
     };
+    // `apply` only calls state setters, so it is left out of the dependencies.
   }, [accountId, t]);
 
-  const trimmed = text.trim();
-  const needsText = enabled && trimmed === "";
   const minutes = parseReplyTarget(wait, AUTO_REPLY_DELAY_MIN);
   const badWait = minutes === null;
   const gapMinutes = parseReplyTarget(gap, REPLY_TARGET_MIN);
   const badGap = gapMinutes === null;
+  // The server refuses to switch it on without the AI's key; switching it off always works.
+  const cannotSwitchOn = !ready && enabled && saved?.auto_reply_enabled !== true;
   const dirty =
     saved !== null &&
     (enabled !== saved.auto_reply_enabled ||
-      trimmed !== saved.auto_reply_text ||
       minutes !== saved.auto_reply_delay_minutes ||
       gapMinutes !== saved.reply_target_minutes);
 
   async function handleSave() {
-    if (!accountId || !dirty || needsText || minutes === null || gapMinutes === null) return;
+    if (!accountId || !dirty || cannotSwitchOn || minutes === null || gapMinutes === null) return;
     setSaving(true);
     const { data, error } = await wacrmFetch<AutoReplySettings>("/settings", {
       method: "PUT",
       body: {
         auto_reply_enabled: enabled,
-        auto_reply_text: trimmed,
         auto_reply_delay_minutes: minutes,
         reply_target_minutes: gapMinutes,
       },
@@ -110,20 +128,34 @@ export function AutoReplyCard({ className }: { className?: string }) {
       toast.error(error?.code === "VALIDATION_ERROR" ? error.message : t("autoReplySaveFailed"));
       return;
     }
-    const next = {
-      auto_reply_enabled: data.auto_reply_enabled,
-      auto_reply_text: data.auto_reply_text,
-      auto_reply_delay_minutes: data.auto_reply_delay_minutes ?? 0,
-      reply_target_minutes: data.reply_target_minutes,
-    };
-    const gapChanged = saved?.reply_target_minutes !== next.reply_target_minutes;
-    setSaved(next);
-    setEnabled(next.auto_reply_enabled);
-    setText(next.auto_reply_text);
-    setWait(String(next.auto_reply_delay_minutes));
-    setGap(String(next.reply_target_minutes));
+    const gapChanged = saved?.reply_target_minutes !== data.reply_target_minutes;
+    apply(data);
     toast.success(t("autoReplySaved"));
     if (gapChanged) void refreshProfile();
+  }
+
+  async function handleTry() {
+    const text = tryText.trim();
+    if (!text || trying) return;
+    setTrying(true);
+    setTryResult(null);
+    setTryError(null);
+    const { data, error } = await wacrmFetch<TryResult>("/auto-reply/try", { method: "POST", body: { text } });
+    setTrying(false);
+    if (data) {
+      setTryResult(data);
+      return;
+    }
+    if (error?.code === "AI_NOT_CONFIGURED") setReady(false);
+    setTryError(
+      error?.code === "AI_NOT_CONFIGURED"
+        ? t("aiNotReady")
+        : error?.code === "AI_BUSY"
+          ? t("tryBusy")
+          : error?.status === 429
+            ? t("tryLimit")
+            : t("tryFailed"),
+    );
   }
 
   const disabled = !canEditSettings || profileLoading || saved === null;
@@ -132,7 +164,7 @@ export function AutoReplyCard({ className }: { className?: string }) {
     <Card className={className}>
       <CardHeader>
         <CardTitle className="flex items-center gap-2 text-foreground">
-          <Zap className="size-4 text-primary" />
+          <Sparkles className="size-4 text-primary" />
           {t("autoReply")}
         </CardTitle>
         <CardDescription className="text-muted-foreground">
@@ -140,6 +172,13 @@ export function AutoReplyCard({ className }: { className?: string }) {
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
+        {!ready && (
+          <Alert variant="destructive">
+            <AlertTriangle />
+            <AlertDescription>{t("aiNotReady")}</AlertDescription>
+          </Alert>
+        )}
+
         <div className="flex items-center justify-between gap-4">
           <Label htmlFor="auto-reply-switch" className="text-foreground">
             {t("autoReplyToggle")}
@@ -148,7 +187,7 @@ export function AutoReplyCard({ className }: { className?: string }) {
             id="auto-reply-switch"
             checked={enabled}
             onCheckedChange={(next) => setEnabled(next)}
-            disabled={disabled}
+            disabled={disabled || (!ready && !enabled)}
             aria-label={t("autoReplyToggle")}
           />
         </div>
@@ -197,37 +236,12 @@ export function AutoReplyCard({ className }: { className?: string }) {
           </p>
         </div>
 
-        <div className="grid gap-2">
-          <Label htmlFor="auto-reply-text" className="text-muted-foreground">
-            {t("autoReplyTextLabel")}
-          </Label>
-          <Textarea
-            id="auto-reply-text"
-            rows={4}
-            maxLength={MAX_LENGTH}
-            value={text}
-            placeholder={t("autoReplyPlaceholder")}
-            onChange={(e) => setText(e.target.value)}
-            disabled={disabled}
-            aria-invalid={needsText}
-            aria-describedby="auto-reply-hint"
-          />
-          <div className="flex items-start justify-between gap-4">
-            <p id="auto-reply-hint" className="text-xs text-muted-foreground">
-              {needsText
-                ? t("autoReplyNeedsText")
-                : canEditSettings
-                  ? t("autoReplyRules")
-                  : t("autoReplyAdminOnly")}
-            </p>
-            <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-              {t("autoReplyCount", { count: text.length, max: MAX_LENGTH })}
-            </span>
-          </div>
-        </div>
+        <p className="text-xs text-muted-foreground">
+          {canEditSettings ? t("autoReplyRules") : t("autoReplyAdminOnly")}
+        </p>
 
         {canEditSettings && (
-          <Button onClick={handleSave} disabled={saving || !dirty || needsText || badWait || badGap}>
+          <Button onClick={handleSave} disabled={saving || !dirty || cannotSwitchOn || badWait || badGap}>
             {saving ? (
               <>
                 <Loader2 className="size-4 animate-spin" />
@@ -238,6 +252,51 @@ export function AutoReplyCard({ className }: { className?: string }) {
             )}
           </Button>
         )}
+
+        <div className="grid gap-2 border-t border-border pt-4">
+          <Label htmlFor="auto-reply-try" className="text-foreground">
+            {t("tryTitle")}
+          </Label>
+          <p className="text-xs text-muted-foreground">{t("tryHint")}</p>
+          <Textarea
+            id="auto-reply-try"
+            rows={3}
+            maxLength={TRY_MAX_LENGTH}
+            value={tryText}
+            placeholder={t("tryPlaceholder")}
+            onChange={(e) => setTryText(e.target.value)}
+            disabled={!ready || trying}
+          />
+          <div>
+            <Button variant="outline" onClick={handleTry} disabled={!ready || trying || tryText.trim() === ""}>
+              {trying ? (
+                <>
+                  <Loader2 className="size-4 animate-spin" />
+                  {t("trying")}
+                </>
+              ) : (
+                t("tryButton")
+              )}
+            </Button>
+          </div>
+          <div aria-live="polite">
+            {tryError && <p className="text-sm text-destructive">{tryError}</p>}
+            {tryResult?.action === "skip" && (
+              <p className="text-sm text-foreground">{t("tryQuiet", { kind: tryResult.kind })}</p>
+            )}
+            {tryResult?.action === "rejected" && (
+              <p className="text-sm text-destructive">{t("tryRejected", { reason: tryResult.reason ?? "empty" })}</p>
+            )}
+            {tryResult?.action === "reply" && (
+              <div className="grid gap-1">
+                <p className="text-sm text-foreground">{t("tryReply")}</p>
+                <p className="whitespace-pre-wrap rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm text-foreground">
+                  {tryResult.reply}
+                </p>
+              </div>
+            )}
+          </div>
+        </div>
       </CardContent>
     </Card>
   );

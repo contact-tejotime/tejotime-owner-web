@@ -223,12 +223,31 @@ const schema = z.object({
    * MailCRM's AI reply classifier uses this key and model too (owner, 2026-12-11; docs/mailcrm.md
    * §5D.1): it has no provider settings of its own. Its on switch is in MailCRM → Settings →
    * Features; AUTOFILL_ENABLED does not gate it, and it does not turn the autofill on.
+   *
+   * So does WACRM's AI auto-reply (client 2026-12-15; docs/wacrm.md §6a), the same way: its switch is
+   * WACRM → Settings → Inbox, and AUTOFILL_ENABLED does not gate it. With no key it sends nothing.
    */
   AUTOFILL_ENABLED: boolish(false),
   AUTOFILL_API_KEY: z.string().default(''),
   AUTOFILL_MODEL: z.string().default('openai/gpt-oss-120b'),
   /** Page fetch is capped separately (10s in safe-fetch); this bounds the model call. */
   AUTOFILL_TIMEOUT_MS: z.coerce.number().int().positive().default(20_000),
+
+  /**
+   * Google AI Studio (Gemini), the fallback when Groq is limited (owner, 2026-12-15; docs/wacrm.md §6a,
+   * docs/mailcrm.md §5D.1). WACRM's AI auto-reply and MailCRM's reply classifier ask Groq (AUTOFILL_*)
+   * first; when Groq answers 429 (its free tier allows 100 requests a day), 5xx or times out, the same
+   * request goes to Gemini, and Groq is skipped until the wait it named has passed (lib/ai-rest.ts).
+   * Either key alone is enough. The store autofill stays on Groq only.
+   *
+   * Native generateContent endpoint, the key in the x-goog-api-key header (AI Studio's new "AQ." keys
+   * are refused by the OpenAI-compatible one). A Flash-Lite model: the free tier gives Flash about 20
+   * requests a day and Flash-Lite about 500 (developers' readings, Oct 2026; Google no longer publishes
+   * them, see AI Studio → Rate limit). gemini-2.5-flash-lite is "no longer available to new users".
+   * Free (unpaid) use may be read by Google to improve its products; a billing account makes it paid.
+   */
+  GEMINI_API_KEY: z.string().default(''),
+  GEMINI_MODEL: z.string().default('gemini-3.5-flash-lite'),
 
   /**
    * Admin-panel "autofill store from a business NAME" (docs/store-autofill-from-name.md). Shares the
