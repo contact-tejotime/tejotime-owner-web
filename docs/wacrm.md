@@ -456,6 +456,26 @@ raises the limit with no code change.
   message.") that opens the chat. A store already marked never notifies twice. Neither the flag nor the
   notification ever stops a send: each is in its own `try`.
 
+- **A Yes / No template's buttons** (client 2026-12-16). A template with **exactly two quick-reply buttons**
+  is a Yes / No question, so a send (campaign, broadcast or inbox) marks them with payloads: the first
+  `INTERESTED`, the second `NOT_INTERESTED` (`yesNoPayload`, `lib/wacrm-templates.ts`). One or three quick
+  replies get none, and an explicit `buttonParams` value wins. The webhook reads a tap **payload first**
+  (`INTERESTED` / `NOT_INTERESTED`, and WhatsApp Messaging's `WA_INTERESTED` / `WA_STOP`), then falls back
+  to the label (`replyIntent`, `marketing-webhook.ts`), because Meta's own payload for a button sent with
+  none is not ours. The label lists include the Hindi template's "हाँ, रुचि है" and "नहीं, धन्यवाद".
+  - **Yes:** the store's Interested flag, one **Store interested** notification per owner admin on the
+    flip ("<store> is interested. They tapped Yes on our message."; a repeat tap rings nothing), and the
+    fixed thank-you `YES_TAP_THANKS` (`lib/wacrm-auto-reply-ai.ts`): sent by the auto-reply pass with **no
+    model call**, stored as a `bot` message **without** the AI badge. It is the one fixed text the auto-reply
+    sends, and only for a tap of our own button, never a fallback for a failed model. It keeps every
+    rule of the pass: auto-reply on, the gap, a person's 24 hours, the claims. Switched off, the flag and the
+    notification still happen; only the thank-you is skipped. A typed "yes" has no payload and still goes to
+    the model.
+  - **No:** the store is **opted out** like a Stop (`business.whatsapp_opted_out`, so later campaigns leave
+    it out), the label is kept as the reply text, and nothing is sent back.
+  - Which payload Meta delivers for a button sent with none, and that it accepts a payload on a `hi` template,
+    are proven only by a real send to the test number, not by the stand-in.
+
 **Switching it on** judges every store whose messages from the last wait + 60 minutes are unanswered
 and not yet judged.
 

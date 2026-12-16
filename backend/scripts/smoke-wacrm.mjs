@@ -84,6 +84,11 @@
 //     two hours late, or a reply with a price; a model that is down sends nothing and gives the message
 //     back, which is judged again a minute later and answered; with a 1-MINUTE WAIT nothing before the
 //     minute, then the answer, and nothing for a chat a person closed; nothing while it is switched off.
+//   - a two-button Yes / No template (client 2026-12-16): the send marks the buttons INTERESTED / NOT_INTERESTED;
+//     a Yes tap ticks Interested, rings each owner admin once (a repeat tap rings nothing) and gets the
+//     fixed thank-you with no model call, stored as a bot message without the AI badge; a No tap (Meta's own
+//     "No-Button-Payload", so the label decides) opts the store out, gets nothing back and leaves it out of a
+//     later campaign; both campaign rows read "replied" with their labels.
 import { createHmac, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -986,6 +991,111 @@ async function main() {
   const eContact = (await cr('GET', `/contacts?search=${encodeURIComponent(E.name)}`, { token: owner })).json;
   const eContactRow = (eContact.contacts ?? []).find((c) => c.id === E.id);
   ok(eContactRow?.store?.interested === true, `Contacts show it as interested (${eContactRow?.store?.interested})`);
+
+  // YES / NO TEMPLATE (client 2026-12-16, docs/wacrm.md §6a): a Hindi template with two quick replies.
+  // The send marks them INTERESTED / NOT_INTERESTED; a Yes tap ticks Interested, rings every owner
+  // admin once and gets the fixed thank-you with no model call; a No tap opts the store out.
+  const THANKS = 'धन्यवाद! 🙏 हमारी टीम जल्द ही आपको कॉल करेगी और TejoTime शुरू करने में आपकी मदद करेगी।';
+  const YN_TEMPLATE = `wacrm_yn_${run}`;
+  const M = await store('M', { national: inNational(11) });
+  const N = await store('N', { national: inNational(12) });
+  ok(M.status === 201 && N.status === 201, 'two more stores, for the Yes / No template');
+  await q(
+    `insert into wacrm_template (name, language, category, body_text, buttons, status, meta_template_id)
+     values ($1, 'hi', 'Marketing', $2, $3::jsonb, 'APPROVED', $4)`,
+    [
+      YN_TEMPLATE,
+      'नमस्ते {{1}} 🙏 क्या आप अपनी दुकान के लिए TejoTime शुरू करना चाहेंगे?',
+      JSON.stringify([{ type: 'QUICK_REPLY', text: 'हाँ, रुचि है' }, { type: 'QUICK_REPLY', text: 'नहीं, धन्यवाद' }]),
+      `meta-${YN_TEMPLATE}`,
+    ],
+  );
+  const ynTpl = ((await cr('GET', '/templates', { token: owner })).json.templates ?? []).find((t) => t.name === YN_TEMPLATE);
+  ok(ynTpl?.status === 'APPROVED', 'the Yes / No template is listed');
+  const ynBefore = sent.length;
+  const ynBc = await cr('POST', '/broadcasts', {
+    token: owner,
+    body: {
+      mode: 'send',
+      name: `YesNo ${run}`,
+      template_id: ynTpl?.id,
+      audience: { type: 'all', contactIds: [M.id, N.id] },
+      variables: { 1: { type: 'field', value: 'company' } },
+      requestId: randomUUID(),
+    },
+  });
+  ok(ynBc.status === 201 && ynBc.json.broadcast?.total_recipients === 2, `sent to the two stores (${ynBc.status})`);
+  await waitFor(async () => {
+    const b = (await cr('GET', `/broadcasts/${ynBc.json.broadcast?.id}`, { token: owner })).json.broadcast;
+    return b && b.status !== 'sending' ? b : null;
+  });
+  const ynSent = (s) => sent.slice(ynBefore).find((x) => x.body?.to === s.phone && x.body?.type === 'template');
+  const buttonsOf = (s) => (ynSent(s)?.body?.template?.components ?? []).filter((c) => c.type === 'button');
+  const payloads = (s) => buttonsOf(s).map((b) => `${b.sub_type}:${b.index}:${b.parameters?.[0]?.payload}`).join(' ');
+  ok(
+    payloads(M) === 'quick_reply:0:INTERESTED quick_reply:1:NOT_INTERESTED' && payloads(N) === payloads(M),
+    `the send marks the two buttons INTERESTED and NOT_INTERESTED (${payloads(M)})`,
+  );
+
+  const yesNotesBefore = (await ownerNotes(owner)).length;
+  const yes2NotesBefore = (await ownerNotes(owner2)).length;
+  await inbound(M.phone, {
+    id: `wamid.yn-${run}-m1`,
+    type: 'button',
+    context: { id: ynSent(M)?.id },
+    button: { text: 'हाँ, रुचि है', payload: 'INTERESTED' },
+  });
+  // N taps No; Meta's own payload for a button sent with none: the label decides.
+  await inbound(N.phone, {
+    id: `wamid.yn-${run}-n1`,
+    type: 'button',
+    context: { id: ynSent(N)?.id },
+    button: { text: 'नहीं, धन्यवाद', payload: 'No-Button-Payload' },
+  });
+  const [mFlag] = await q('select whatsapp_interested, whatsapp_opted_out from business where id = $1', [M.id]);
+  ok(mFlag?.whatsapp_interested === true && mFlag?.whatsapp_opted_out === false, 'a Yes tap ticks the store Interested, and does not opt it out');
+  ok(
+    (await ownerNotes(owner)).length === yesNotesBefore + 1 && (await ownerNotes(owner2)).length === yes2NotesBefore + 1,
+    'and each owner admin gets one "Store interested" notification',
+  );
+  const mNote = (await ownerNotes(owner)).find((n) => n.business_id === M.id || String(n.body).includes(M.name));
+  ok(!!mNote && mNote.conversation_id === (await convOf(M))?.id, 'naming the store and opening its chat');
+  const [nFlag] = await q('select whatsapp_interested, whatsapp_opted_out from business where id = $1', [N.id]);
+  ok(nFlag?.whatsapp_opted_out === true && nFlag?.whatsapp_interested === false, 'a No tap opts the store out and does not mark it interested');
+  const replyOf = async (s) => (await q(`select status, reply_text from whatsapp_message where business_id = $1 and wamid = $2`, [s.id, ynSent(s)?.id]))[0];
+  const mReply = await replyOf(M);
+  const nReply = await replyOf(N);
+  ok(mReply?.status === 'replied' && mReply?.reply_text === 'हाँ, रुचि है', `the campaign row of the Yes store is "replied" with its label (${mReply?.status}/${mReply?.reply_text})`);
+  ok(nReply?.status === 'replied' && nReply?.reply_text === 'नहीं, धन्यवाद', `and the No store’s too (${nReply?.status}/${nReply?.reply_text})`);
+
+  // A repeat Yes (a second device, a re-tap) does not ring the bell again.
+  await inbound(M.phone, {
+    id: `wamid.yn-${run}-m2`,
+    type: 'button',
+    context: { id: ynSent(M)?.id },
+    button: { text: 'हाँ, रुचि है', payload: 'INTERESTED' },
+  });
+  ok((await ownerNotes(owner)).length === yesNotesBefore + 1, 'a second Yes tap rings nothing more');
+
+  // The settle and one sweep later: the Yes store has its thank-you, from the WACRM sender, with no model call.
+  const thanks = await waitFor(() => sent.find((x) => x.body?.to === M.phone && x.body?.type === 'text' && x.body?.text?.body === THANKS), 30_000);
+  ok(!!thanks && thanks.url.includes(`/${WACRM_SENDER}/messages`), 'the Yes store gets the fixed thank-you from the WACRM sender');
+  await sleep(SETTLE + PASS);
+  ok(sent.filter((x) => x.body?.to === M.phone && x.body?.text?.body === THANKS).length === 1, 'once: the second tap, within the gap, gets none');
+  ok(asked(M).length === 0 && asked(N).length === 0, 'the model was never asked about either tap');
+  ok(sentTo(N).filter((x) => x.body?.type !== 'template').length === 0, 'the No store gets nothing back');
+  const [thanksRow] = await q('select sender_type, content_text, ai_generated, status from wacrm_message where wamid = $1', [thanks?.id]);
+  ok(
+    thanksRow?.sender_type === 'bot' && thanksRow?.content_text === THANKS && thanksRow?.ai_generated === false,
+    'the thank-you is stored as a bot message without the AI badge',
+  );
+  const mConv = await convOf(M);
+  ok(mConv?.last_reply_at === null, 'it never counts as a person’s reply: the chat stays waiting');
+
+  // A later campaign leaves the No store out.
+  const nAgain = (await cr('POST', '/broadcasts/audience', { token: owner, body: { audience: { type: 'all', contactIds: [N.id] } } })).json;
+  ok(nAgain.count === 0 && nAgain.excluded?.opted_out >= 1, `a later campaign leaves the No store out (${nAgain.count}, opted out ${nAgain.excluded?.opted_out})`);
+  await q('delete from wacrm_template where name = $1', [YN_TEMPLATE]);
 
   // A 1-MINUTE WAIT: the answer goes only once nobody has answered within the minute.
   const wait1 = await cr('PUT', '/settings', { token: owner, body: { auto_reply_delay_minutes: 1 } });

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { YES_TAP_THANKS } from '../../src/lib/wacrm-auto-reply-ai';
 
 /**
  * WACRM's AI auto-reply (docs/wacrm.md §6a, client 2026-12-15). An AI reads what a store sent and
@@ -267,8 +268,9 @@ describe('autoReplySweep', { timeout: 60_000 }, () => {
     expect(claims()[0][1]).toEqual([CONV, ago(6), ago(1), 5, 60, 24]);
     expect(send).toHaveBeenCalledWith('915550000001', { type: 'text', text: ANSWER });
     expect(exec.mock.calls[0][0]).toContain("'bot'");
-    expect(exec.mock.calls[0][0]).toMatch(/ai_generated\)\s+values \(\$1, 'bot', 'text', \$2, \$3, 'sent', true\)/);
-    expect(exec.mock.calls[0][1]).toEqual([CONV, ANSWER, 'wamid.auto']);
+    expect(exec.mock.calls[0][0]).toMatch(/ai_generated\)\s+values \(\$1, 'bot', 'text', \$2, \$3, 'sent', \$4\)/);
+    // The last value is ai_generated: true for the model's answer.
+    expect(exec.mock.calls[0][1]).toEqual([CONV, ANSWER, 'wamid.auto', true]);
     expect(applyPendingStatuses).toHaveBeenCalledWith('wamid.auto');
   });
 
@@ -413,6 +415,45 @@ describe('autoReplySweep', { timeout: 60_000 }, () => {
     ready.mockReturnValue(false);
     expect(await autoReplySweep(NOW)).toEqual([]);
     expect(many).not.toHaveBeenCalled();
+    expect(complete).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('a Yes tap on our button gets the fixed thank-you with no model call, stored as a person-free bot message', async () => {
+    const { autoReplySweep } = await service();
+    candidates = [candidate({ latest_text: 'हाँ, रुचि है', latest_payload: 'INTERESTED' })];
+    expect(await autoReplySweep(NOW)).toEqual(['sent']);
+    expect(complete).not.toHaveBeenCalled();
+    expect(judges()).toHaveLength(1);
+    expect(claims()).toHaveLength(1);
+    expect(send).toHaveBeenCalledWith('915550000001', { type: 'text', text: YES_TAP_THANKS });
+    // Not an AI message, so no AI badge; the flag and the bell are the webhook's job, not done twice.
+    expect(exec.mock.calls[0][1]).toEqual([CONV, YES_TAP_THANKS, 'wamid.auto', false]);
+    expect(flagFlips()).toHaveLength(0);
+    expect(notifications()).toHaveLength(0);
+    expect(judgements()).toEqual([[MSG, 'interested', 'replied']]);
+  });
+
+  it('the thank-you is not an AI reply and obeys the same rules: a person’s reply or a lost claim stops it', async () => {
+    const { autoReplySweep } = await service();
+    claimWins = false;
+    candidates = [candidate({ latest_text: 'हाँ, रुचि है', latest_payload: 'INTERESTED' })];
+    expect(await autoReplySweep(NOW)).toEqual(['taken']);
+    expect(send).not.toHaveBeenCalled();
+    // A typed "yes" has no payload: the model reads it as before.
+    claimWins = true;
+    candidates = [candidate({ latest_text: 'yes', latest_payload: null })];
+    await autoReplySweep(NOW);
+    expect(complete).toHaveBeenCalledTimes(1);
+  });
+
+  it('a No tap is honoured like a Stop: nothing sent, the model never asked', async () => {
+    const { autoReplySweep } = await service();
+    candidates = [
+      candidate({ latest_text: 'नहीं, धन्यवाद', latest_payload: 'NOT_INTERESTED' }),
+      candidate({ latest_text: 'नहीं, धन्यवाद', latest_payload: 'No-Button-Payload' }),
+    ];
+    expect(await autoReplySweep(NOW)).toEqual(['stop', 'stop']);
     expect(complete).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
   });

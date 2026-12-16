@@ -209,13 +209,38 @@ describe('buildSendComponents — buttons', () => {
       }),
       { buttonParams: { 2: 'ORD-42' } },
     );
-    const urlBtn = components.find((c) => c.type === 'button');
+    const urlBtn = components.find((c) => c.type === 'button' && c.sub_type === 'url');
     expect(urlBtn).toEqual({
       type: 'button',
       sub_type: 'url',
       index: '2',
       parameters: [{ type: 'text', text: 'ORD-42' }],
     });
+  });
+
+  it('a template of exactly two quick replies is a Yes / No question: INTERESTED and NOT_INTERESTED', () => {
+    const components = buildSendComponents(
+      row({ buttons: [{ type: 'QUICK_REPLY', text: 'हाँ, रुचि है' }, { type: 'QUICK_REPLY', text: 'नहीं, धन्यवाद' }] }),
+    );
+    expect(components).toEqual([
+      { type: 'button', sub_type: 'quick_reply', index: '0', parameters: [{ type: 'payload', payload: 'INTERESTED' }] },
+      { type: 'button', sub_type: 'quick_reply', index: '1', parameters: [{ type: 'payload', payload: 'NOT_INTERESTED' }] },
+    ]);
+  });
+
+  it('one or three quick replies get no payload, and an explicit buttonParams value wins', () => {
+    const one = buildSendComponents(row({ buttons: [{ type: 'QUICK_REPLY', text: 'Call me' }] }));
+    expect(one).toEqual([]);
+    const three = buildSendComponents(
+      row({ buttons: [{ type: 'QUICK_REPLY', text: 'A' }, { type: 'QUICK_REPLY', text: 'B' }, { type: 'QUICK_REPLY', text: 'C' }] }),
+    );
+    expect(three).toEqual([]);
+    const own = buildSendComponents(
+      row({ buttons: [{ type: 'QUICK_REPLY', text: 'Y' }, { type: 'QUICK_REPLY', text: 'N' }] }),
+      { buttonParams: { 0: 'CUSTOM' } },
+    );
+    expect(own[0]).toEqual({ type: 'button', sub_type: 'quick_reply', index: '0', parameters: [{ type: 'payload', payload: 'CUSTOM' }] });
+    expect(own[1]).toMatchObject({ index: '1', parameters: [{ payload: 'NOT_INTERESTED' }] });
   });
 
   it('falls back to the template example for COPY_CODE buttons', () => {

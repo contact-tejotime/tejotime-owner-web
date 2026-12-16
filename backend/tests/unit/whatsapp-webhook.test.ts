@@ -319,15 +319,69 @@ describe('WhatsApp webhook', { timeout: 30_000 }, () => {
       });
       await post(body, sign(JSON.stringify(body)));
 
-      // Matched by the message it answers, not by the number.
-      expect(one).toHaveBeenCalledTimes(1);
+      // Matched by the message it answers, not by the number; then the flag is flipped.
+      expect(one).toHaveBeenCalledTimes(2);
       expect(one.mock.calls[0][1]).toEqual(['wamid.M1']);
+      expect(String(one.mock.calls[1][0])).toContain('set whatsapp_interested = true');
+      expect(one.mock.calls[1][1]).toEqual(['biz-1']);
       const runs = marketingRuns();
       expect(runs).toHaveLength(1);
       expect(runs[0][0]).toContain("set status = 'replied'");
       expect(runs[0][1]).toEqual(['msg-1', AT, 'Interested']);
-      expect(businessRuns()).toEqual([['update business set whatsapp_interested = true where id = $1', ['biz-1']]]);
+      expect(businessRuns()).toHaveLength(0);
       expect(customerRuns()).toHaveLength(0);
+    });
+
+    it('the first Yes tap (payload INTERESTED, the long label) rings every owner admin once; a repeat does not', async () => {
+      const tap = () =>
+        payload({
+          messages: [
+            {
+              from: '919824470182',
+              timestamp: TS,
+              type: 'button',
+              context: { id: 'wamid.M1' },
+              button: { text: 'हाँ, रुचि है', payload: 'INTERESTED' },
+            },
+          ],
+        });
+      // First tap: the message row, then the flag flips (returns the store's name), then its conversation.
+      one.mockResolvedValueOnce({ id: 'msg-1', business_id: 'biz-1' });
+      one.mockResolvedValueOnce({ name: 'Kriva Clinic' });
+      one.mockResolvedValueOnce({ id: 'conv-1' });
+      await post(tap(), sign(JSON.stringify(tap())));
+      const notes = sqlRuns().filter(([sql]) => sql.includes('insert into wacrm_notification'));
+      expect(notes).toHaveLength(1);
+      expect(notes[0][1]).toEqual(['conv-1', 'biz-1', 'Kriva Clinic is interested. They tapped Yes on our message.']);
+
+      // Second tap: the flag was already on, so the flip returns nothing and nothing rings.
+      exec.mockClear();
+      one.mockReset();
+      one.mockResolvedValue(null);
+      one.mockResolvedValueOnce({ id: 'msg-1', business_id: 'biz-1' });
+      await post(tap(), sign(JSON.stringify(tap())));
+      expect(sqlRuns().filter(([sql]) => sql.includes('insert into wacrm_notification'))).toHaveLength(0);
+    });
+
+    it('a tapped No (payload NOT_INTERESTED, or the label alone) opts the store out and keeps the label as the reply', async () => {
+      for (const button of [
+        { text: 'नहीं, धन्यवाद', payload: 'NOT_INTERESTED' },
+        // Meta's own payload for a button sent with none: the label decides.
+        { text: 'नहीं, धन्यवाद', payload: 'No-Button-Payload' },
+      ]) {
+        exec.mockClear();
+        one.mockReset();
+        one.mockResolvedValue(null);
+        one.mockResolvedValueOnce({ id: 'msg-4', business_id: 'biz-4' });
+        const body = payload({
+          messages: [{ from: '919000000004', timestamp: TS, type: 'button', context: { id: 'wamid.M4' }, button }],
+        });
+        await post(body, sign(JSON.stringify(body)));
+
+        expect(businessRuns().map(([, params]) => params)).toEqual([['919000000004'], ['biz-4']]);
+        expect(marketingRuns()[0][1]).toEqual(['msg-4', AT, 'नहीं, धन्यवाद']);
+        expect(sqlRuns().filter(([sql]) => sql.includes('whatsapp_interested'))).toHaveLength(0);
+      }
     });
 
     it('Stop in Gujarati opts the store out by number, and never touches customers', async () => {
@@ -400,6 +454,20 @@ describe('WhatsApp webhook', { timeout: 30_000 }, () => {
       expect(replyIntent('UNSUBSCRIBE', null)).toBe('stop');
       expect(replyIntent('stop by later', null)).toBe('other');
       expect(replyIntent('', null)).toBe('other');
+    });
+
+    it('the Yes / No template: payload first, then the long labels, never a payload Meta made up', async () => {
+      const { replyIntent } = await import('../../src/modules/whatsapp-marketing/marketing-webhook');
+      expect(replyIntent('anything', 'INTERESTED')).toBe('interested');
+      expect(replyIntent('anything', 'NOT_INTERESTED')).toBe('not_interested');
+      // The payload outranks the label.
+      expect(replyIntent('हाँ, रुचि है', 'NOT_INTERESTED')).toBe('not_interested');
+      expect(replyIntent('हाँ, रुचि है', 'No-Button-Payload')).toBe('interested');
+      expect(replyIntent('हाँ, रुचि है', null)).toBe('interested');
+      expect(replyIntent('नहीं, धन्यवाद', 'No-Button-Payload')).toBe('not_interested');
+      expect(replyIntent('नहीं, धन्यवाद', null)).toBe('not_interested');
+      expect(replyIntent('No thanks!', null)).toBe('not_interested');
+      expect(replyIntent('नहीं तो', null)).toBe('other');
     });
   });
 });

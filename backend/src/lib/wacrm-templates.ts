@@ -552,6 +552,20 @@ function textParameter(key: string, text: string): MetaSendParameter {
   return isNamedVariable(key) ? { type: 'text', parameter_name: key, text } : { type: 'text', text };
 }
 
+/** Payloads the webhook reads as Yes / No (modules/whatsapp-marketing/marketing-webhook.ts). */
+export const YES_PAYLOAD = 'INTERESTED';
+export const NO_PAYLOAD = 'NOT_INTERESTED';
+
+/**
+ * The payload of the quick reply at `index`: INTERESTED for the first, NOT_INTERESTED for the second,
+ * and only when the template has exactly two quick replies. Undefined otherwise.
+ */
+export function yesNoPayload(buttons: TemplateButton[], index: number): string | undefined {
+  const quick = buttons.map((b, i) => (b.type === 'QUICK_REPLY' ? i : -1)).filter((i) => i >= 0);
+  if (quick.length !== 2) return undefined;
+  return index === quick[0] ? YES_PAYLOAD : index === quick[1] ? NO_PAYLOAD : undefined;
+}
+
 /**
  * The `components` of a template send. Empty for a fully static template, which Meta accepts.
  * Throws with the CRM's wording when a needed value is missing.
@@ -608,10 +622,15 @@ export function buildSendComponents(template: TemplateForSend, params: SendTimeP
           parameters: [{ type: 'coupon_code', coupon_code: override?.trim() || button.example }],
         });
         return;
-      case 'QUICK_REPLY':
-        if (override === undefined) return;
-        out.push({ type: 'button', sub_type: 'quick_reply', index: String(index), parameters: [{ type: 'payload', payload: override }] });
+      case 'QUICK_REPLY': {
+        // An explicit value wins; else a template of exactly two quick replies is a Yes / No question
+        // (client 2026-12-16), so its taps come back as INTERESTED / NOT_INTERESTED and the webhook
+        // does not have to guess from the label's wording. Any other count is left unmarked.
+        const payload = override ?? yesNoPayload(template.buttons ?? [], index);
+        if (payload === undefined) return;
+        out.push({ type: 'button', sub_type: 'quick_reply', index: String(index), parameters: [{ type: 'payload', payload }] });
         return;
+      }
       case 'PHONE_NUMBER':
         return;
     }
