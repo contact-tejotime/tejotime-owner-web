@@ -7,6 +7,7 @@ import {
   hasWords,
   parseAutoReplyDecision,
   THREAD_LIMIT,
+  YES_TAP_THANKS,
   type AutoReplyDecision,
   type ThreadMessage,
 } from '../../lib/wacrm-auto-reply-ai';
@@ -355,13 +356,21 @@ async function replyTo(c: Candidate, rule: AutoReplyRule, now: Date): Promise<Au
   if (timing !== 'due' || !triggerAt) return timing;
   // A Stop is answered by being honoured (marketing-webhook.ts opts the store out), never by a
   // reply; the opt-out normally keeps the store out of the candidates already.
-  if (replyIntent(c.latest_text, c.latest_payload) === 'stop') return 'stop';
-  if ((busyUntil.get(c.id) ?? 0) > now.getTime()) return 'cooldown';
+  const intent = replyIntent(c.latest_text, c.latest_payload);
+  // A "No, thanks" tap is honoured the same way (the webhook opts the store out).
+  if (intent === 'stop' || intent === 'not_interested') return 'stop';
+  // A tap of Yes on our own button (a typed "yes" has no payload and goes to the model as before).
+  const yesTap = intent === 'interested' && c.latest_payload !== null;
+  if (!yesTap && (busyUntil.get(c.id) ?? 0) > now.getTime()) return 'cooldown';
 
   const latestAt = new Date(c.latest_at);
   if (!(await one<{ id: string }>(JUDGE_SQL, [c.id, latestAt]))) return 'taken';
 
-  const decision = await decide(c, checkedAt, latestAt);
+  // The tap is answered with fixed words and no model: nothing to judge, and the webhook has already
+  // ticked Interested and rung the owners' bell (marketing-webhook.ts markStoreInterested).
+  const decision = yesTap
+    ? ({ action: 'reply', kind: 'interested', text: YES_TAP_THANKS } as const)
+    : await decide(c, checkedAt, latestAt);
   if (decision === 'busy') {
     await exec(RELEASE_SQL, [c.id, latestAt, checkedAt]);
     busyUntil.set(c.id, now.getTime() + AUTO_REPLY_BUSY_COOLDOWN_SECONDS * 1_000);
@@ -374,7 +383,7 @@ async function replyTo(c: Candidate, rule: AutoReplyRule, now: Date): Promise<Au
     return 'ai_failed';
   }
   // Whatever it then does with the reply: "send details" is interest even if the answer is refused.
-  if (decision.kind === 'interested') await markInterested(c);
+  if (decision.kind === 'interested' && !yesTap) await markInterested(c);
   if (decision.action === 'skip') {
     logger.info({ conversationId: c.id, kind: decision.kind }, 'WACRM AI auto-reply: stayed quiet');
     await recordJudgement(c.latest_id, decision.kind, 'quiet');
@@ -420,8 +429,8 @@ async function replyTo(c: Candidate, rule: AutoReplyRule, now: Date): Promise<Au
   try {
     await exec(
       `insert into wacrm_message (conversation_id, sender_type, content_type, content_text, wamid, status, ai_generated)
-       values ($1, 'bot', 'text', $2, $3, 'sent', true)`,
-      [c.id, decision.text, wamid],
+       values ($1, 'bot', 'text', $2, $3, 'sent', $4)`,
+      [c.id, decision.text, wamid, !yesTap],
     );
   } catch (err) {
     // Meta has it; only our copy is missing, and the claim still stops a second one.

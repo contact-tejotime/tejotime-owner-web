@@ -170,6 +170,14 @@ export function buildAutoReplyPrompt(input: AutoReplyPromptInput): { system: str
   return { system: SYSTEM(facts), user };
 }
 
+/**
+ * What a store gets when it TAPS Yes on our Yes / No template (client 2026-12-16). Fixed words, no model:
+ * a tap on our own button is not something to judge. It is the one fixed text the auto-reply sends, and
+ * only for that tap, never as a fallback for a model that failed (2026-12-15). Same rules as an AI
+ * reply: no price, link, phone number or promise.
+ */
+export const YES_TAP_THANKS = 'धन्यवाद! 🙏 हमारी टीम जल्द ही आपको कॉल करेगी और TejoTime शुरू करने में आपकी मदद करेगी।';
+
 export type AutoReplyDecision =
   | { action: 'skip'; kind: AutoReplyKind }
   | { action: 'reply'; kind: AutoReplyKind; text: string }

@@ -323,6 +323,8 @@ set once, from Meta's own `timestamp`:
   - The Gujarati and Hindi words are marketing-only: the customer STOP rule is unchanged. An
     English STOP still also opts customers with that number out, exactly as before.
 - **Interested.** The `WA_INTERESTED` payload, or interested, yes, **રસ છે**, હા, रुचि है, हाँ.
+  WACRM's two-button Yes / No template (2026-12-16) adds the payloads `INTERESTED` and `NOT_INTERESTED` (a No
+  opts the store out) and the labels "हाँ, रुचि है" / "नहीं, धन्यवाद"; see [wacrm.md](wacrm.md) §6a.
   The message becomes `replied` and the store gets `whatsapp_interested = true`. Typed words need
   a matched marketing message, so a customer's "yes" to a booking never flags a store.
 - **Anything else** on a matched message is kept as `reply_text`: appended, not overwritten, and a

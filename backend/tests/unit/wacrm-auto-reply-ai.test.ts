@@ -227,3 +227,11 @@ describe('parseAutoReplyDecision', () => {
     expect(parseAutoReplyDecision(answer({ action: 'skip', kind: 'automated', reply: '' }))?.action).toBe('skip');
   });
 });
+
+describe('YES_TAP_THANKS', () => {
+  it('passes the same rules as an AI reply: no link, price or phone number, and short', async () => {
+    const { YES_TAP_THANKS, parseAutoReplyDecision } = await import('../../src/lib/wacrm-auto-reply-ai');
+    const d = parseAutoReplyDecision(JSON.stringify({ action: 'reply', kind: 'interested', reply: YES_TAP_THANKS }));
+    expect(d).toEqual({ action: 'reply', kind: 'interested', text: YES_TAP_THANKS });
+  });
+});

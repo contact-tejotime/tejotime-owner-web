@@ -121,6 +121,26 @@ const INTERESTED_WORDS = new Set([
   'रुचि है', // Hindi: "interested"
   'हाँ', // Hindi: "yes"
   'हां',
+  // The Hindi Yes / No template's button (client 2026-12-16), with or without the comma.
+  'हाँ, रुचि है',
+  'हां, रुचि है',
+  'हाँ रुचि है',
+  'हां रुचि है',
+]);
+
+/** The No button of the same template, and its plain-English and Gujarati forms. */
+const NOT_INTERESTED_WORDS = new Set([
+  'नहीं, धन्यवाद',
+  'नहीं धन्यवाद',
+  'नहीं',
+  'no thanks',
+  'no, thanks',
+  'no thank you',
+  'no, thank you',
+  'not interested',
+  'ના',
+  'ના, આભાર',
+  'ના આભાર',
 ]);
 
 /** Lower case, single spaces, no trailing full stop / exclamation / danda. */
@@ -128,15 +148,22 @@ function normalise(text: string | null | undefined): string {
   return (text ?? '').trim().toLowerCase().replace(/\s+/g, ' ').replace(/[.!?।]+$/u, '').trim();
 }
 
-export type ReplyIntent = 'stop' | 'interested' | 'other';
+export type ReplyIntent = 'stop' | 'interested' | 'not_interested' | 'other';
 
-/** A tapped quick reply is judged by its payload (any language); typed text by the word lists. */
+/**
+ * A tapped quick reply is judged by its payload first (any language): INTERESTED / NOT_INTERESTED are
+ * what a campaign's two-button Yes / No template sends (lib/wacrm-templates.ts yesNoPayload), the WA_*
+ * pair is WhatsApp Messaging's. Any other payload — Meta's own default for a button sent with none
+ * included — falls back to the words, as typed text always does.
+ */
 export function replyIntent(text: string | null | undefined, payload: string | null | undefined): ReplyIntent {
   if (payload === 'WA_STOP') return 'stop';
-  if (payload === 'WA_INTERESTED') return 'interested';
+  if (payload === 'WA_INTERESTED' || payload === 'INTERESTED') return 'interested';
+  if (payload === 'NOT_INTERESTED') return 'not_interested';
   const said = normalise(text);
   if (STOP_WORDS.has(said)) return 'stop';
   if (INTERESTED_WORDS.has(said)) return 'interested';
+  if (NOT_INTERESTED_WORDS.has(said)) return 'not_interested';
   return 'other';
 }
 
@@ -176,16 +203,49 @@ async function repliedMessage(contextId: string | undefined, from: string): Prom
   );
 }
 
+/**
+ * Ticks a store's Interested flag. Only the flip notifies: every active owner admin gets one
+ * `store_interested` notification (WACRM's bell), so a store tapping Yes twice never notifies twice.
+ * The store's conversation is made here when it does not exist yet (the inbox copy of this message
+ * is stored right after, by applyCrmInbound, with the same upsert). The flag is set first and never
+ * waits on the notification.
+ */
+async function markStoreInterested(businessId: string | null): Promise<void> {
+  if (!businessId) return;
+  const flipped = await one<{ name: string | null }>(
+    'update business set whatsapp_interested = true where id = $1 and not whatsapp_interested returning name',
+    [businessId],
+  );
+  if (!flipped) return;
+  try {
+    await exec('insert into wacrm_conversation (business_id) values ($1) on conflict (business_id) do nothing', [businessId]);
+    const conv = await one<{ id: string }>('select id from wacrm_conversation where business_id = $1', [businessId]);
+    const name = flipped.name?.trim() || 'A store';
+    await exec(
+      `insert into wacrm_notification (admin_id, type, conversation_id, business_id, title, body)
+       select a.id, 'store_interested', $1, $2, 'Store interested', $3
+         from admins a
+        where a.role = 'owner' and a.is_active`,
+      [conv?.id ?? null, businessId, `${name} is interested. They tapped Yes on our message.`],
+    );
+  } catch {
+    // The flag is the record; a missing bell must never fail the webhook (Meta would retry it).
+  }
+}
+
 export async function applyMarketingReply(m: WaMessageLike): Promise<void> {
   const from = (m.from ?? '').replace(/\D/g, '');
   if (!from) return;
   const { text, payload } = replyParts(m);
   if (!text && !payload) return;
   const intent = replyIntent(text, payload);
+  // "No, thanks" on the Yes / No template is an opt-out too (client 2026-12-16): the store said no,
+  // so it is not messaged again. The label stays as the reply text, so it reads differently from Stop.
+  const optsOut = intent === 'stop' || intent === 'not_interested';
 
   // Stop opts out every store messaged on this number, whether or not a message of ours is matched:
   // honouring an opt-out must never depend on finding what it was a reply to.
-  if (intent === 'stop') {
+  if (optsOut) {
     await exec(
       `update business set whatsapp_opted_out = true
         where not whatsapp_opted_out and coalesce(nullif(whatsapp_phone, ''), phone_full) = $1`,
@@ -216,13 +276,13 @@ export async function applyMarketingReply(m: WaMessageLike): Promise<void> {
     // on its prospect, so a Stop holds for later broadcasts. Its replies are not an inbox chat.
     if (intent === 'interested') {
       await exec('update wacrm_prospect set interested = true where id = $1', [row.prospect_id]);
-    } else if (intent === 'stop') {
+    } else if (optsOut) {
       // In test mode the reply comes from the test number, not the prospect's: opt out the one messaged.
       await exec('update wacrm_prospect set opted_out = true where id = $1 and not opted_out', [row.prospect_id]);
     }
   } else if (intent === 'interested') {
-    await exec('update business set whatsapp_interested = true where id = $1', [row.business_id]);
-  } else if (intent === 'stop') {
+    await markStoreInterested(row.business_id);
+  } else if (optsOut) {
     // The store the message went to, even if its number has since changed.
     await exec('update business set whatsapp_opted_out = true where id = $1 and not whatsapp_opted_out', [row.business_id]);
   }

@@ -255,7 +255,7 @@ observability/     health.ts (/healthz liveness, /readyz db-readiness), customer
       `parseAutoReplyDecision` (`lib/wacrm-auto-reply-ai.ts`, pure) refuses such a reply and nothing is
       sent. The facts it may use are `TEJOTIME_PITCH`, taken from the owner's own hand-written answer.
     - **Nothing is sent without the AI**: no key, a failed or nonsense answer, a refused reply. The fixed
-      text is never a fallback. Switching on without the key is a 400; Settings shows a warning
+      text is never a fallback (the Yes-tap thank-you below is not one: it answers our own button). Switching on without the key is a 400; Settings shows a warning
       (`auto_reply_ai_ready`).
     - **A person's reply pauses it for 24 hours** in that chat. The **gap** (`reply_target_minutes`,
       default 5) now runs from the AI's own last answer only, so two bots never chat. The **wait**
@@ -270,6 +270,13 @@ observability/     health.ts (/healthz liveness, /readyz db-readiness), customer
       MailCRM; past the daily one nothing is judged until the next day.
     - **It is a `bot` message with `ai_generated`** (the inbox's AI badge, the dashboard's AI replies)
       and never sets `last_reply_at`: the chat stays unread and in the reply queue.
+    - **A Yes / No template's buttons** (client 2026-12-16, [docs/wacrm.md](docs/wacrm.md) §6a). A template with
+      **exactly two quick replies** is sent with payloads `INTERESTED` / `NOT_INTERESTED` (`yesNoPayload`); the
+      webhook reads the payload first, then the label (`replyIntent`, which also knows "हाँ, रुचि है" and
+      "नहीं, धन्यवाद"). **Yes:** Interested flag, one `store_interested` notification per owner admin (on the
+      flip only), and the fixed thank-you `YES_TAP_THANKS`: no model, `bot` message without the AI badge, the one
+      fixed text the auto-reply sends, only for a tap of our own button and never as a fallback. **No:** the store
+      is opted out like a Stop, nothing sent back.
     - **Try a message** (`POST /auto-reply/try`, `wacrmAiTry` 20/h) shows what the AI would do; it sends
       nothing. `auto_reply_text` is still accepted and stored, never read.
     - **What it decided is shown** (0062, TSB-23): each judged store message carries `ai_kind` and
@@ -1364,7 +1371,10 @@ Checklist for any owner-facing change:
         later and answered; with a 1-minute wait nothing before the minute, and none for a chat a
         person closed; the chat stays unread and in the reply queue; (0062) the inbox's line under each
         judged message, and "please send details" marking the store interested with one notification per
-        owner admin. 189/189 on 2026-12-15 against a throwaway database.
+        owner admin;
+      - (2026-12-16) the two-button Yes / No template: payloads on the send, a Yes tap's flag, one bell per owner
+        admin and fixed thank-you with no model call, a No tap's opt-out.
+        189/189 on 2026-12-15 against a throwaway database (before this last item).
     - **Cost:** re-runnable; three admin logins and eight of the hour's 30 broadcast sends; about five
       minutes, because the auto-reply part waits on the real clock.
   - `backend/scripts/eval-wacrm-auto-reply.ts` (`npx tsx`; needs `AUTOFILL_API_KEY`; no database; sends
