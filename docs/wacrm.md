@@ -276,6 +276,7 @@ net.
 | `statuses[]` | Moves a `wacrm_message` forward by its wamid: never backward, and a failure keeps Meta's code and a plain-words reason. A status that matches no row anywhere yet is **buffered** in `wacrm_pending_status`, because Meta can report before the send has stored its id. The send path applies the buffer, and the scheduler purges unclaimed rows after an hour. |
 | `messages[]` | Only messages **to the marketing sender** are filed. The store is found as below; **nothing is created for anyone who is not a store.** A replay is a no-op (`on conflict (wamid) do nothing`). Reactions are upserted, or soft-deleted when the emoji is empty. |
 | `message_template_status_update` / `_quality_update` | Keep `wacrm_template` in step with Meta's review: status, rejection reason, quality score. |
+| `message_template_status_update` / `_components_update`: the text | The event names a template but carries none of its text. Since 2026-12-17 the webhook then reads that one template from Meta (`GET /{template id}`, `getWhatsAppTemplate`) and stores it exactly as Sync from Meta does (`refreshTemplateFromMeta`). Before this, a template made in WhatsApp Manager showed as a card with only its name until someone pressed Sync. The read runs after the event's own write and is not awaited, so Meta still gets its quick 200. If it fails (Meta down, template gone), the row stays as the event wrote it, and the next sync fills it. |
 
 **Which store a message belongs to**, in order:
 1. **A reply** (`context.id`) to one of our messages: first an inbox message, then a WhatsApp
@@ -1200,8 +1201,9 @@ id are set.
 **Before going live:**
 1. The Meta token needs **`whatsapp_business_management`** (templates) as well as
    `whatsapp_business_messaging`.
-2. Subscribe the webhook to **`messages`**, **`message_template_status_update`** and
-   **`message_template_quality_update`**.
+2. Subscribe the webhook to **`messages`**, **`message_template_status_update`**,
+   **`message_template_quality_update`** and **`message_template_components_update`** (the last one
+   brings in an edit made in WhatsApp Manager without a sync).
 3. Set the bucket's **CORS** to allow, from the admin origin:
    - **PUT**, for attachments;
    - **GET**, for downloads. Without it, Download opens the file in a new tab instead.

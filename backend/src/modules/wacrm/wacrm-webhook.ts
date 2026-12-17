@@ -341,8 +341,8 @@ export async function applyCrmTemplateEvent(field: string, value: TemplateEventV
   }
 
   if (field !== 'message_template_status_update') {
-    // Components changed on Meta's side (an edit made in WhatsApp Manager): the next sync picks it up.
-    logger.info({ metaTemplateId: metaId }, 'WACRM: template components changed on Meta; refreshed by the next sync');
+    // Components changed on Meta's side (an edit made in WhatsApp Manager): read the new text now.
+    fetchTemplateText(metaId);
     return 0;
   }
 
@@ -361,11 +361,14 @@ export async function applyCrmTemplateEvent(field: string, value: TemplateEventV
       where meta_template_id = $1`,
     [metaId, status, reason, touchReason],
   );
-  if (updated > 0 || !value.message_template_name) return updated;
+  if (updated > 0 || !value.message_template_name) {
+    if (updated > 0) fetchTemplateText(metaId);
+    return updated;
+  }
 
-  // A template created in WhatsApp Manager, never synced here: keep a row so it shows, and let the
-  // next sync fill in its text.
-  return exec(
+  // A template created in WhatsApp Manager, never synced here: keep a row so it shows at once, then
+  // read its text from Meta (the event carries none).
+  const inserted = await exec(
     `insert into wacrm_template (name, language, status, meta_template_id, rejection_reason)
      values ($1, $2, $3, $4, $5)
      on conflict (name, language) do update
@@ -374,4 +377,19 @@ export async function applyCrmTemplateEvent(field: string, value: TemplateEventV
            updated_at = now()`,
     [value.message_template_name, value.message_template_language || 'en_US', status, metaId, reason, touchReason],
   );
+  fetchTemplateText(metaId);
+  return inserted;
+}
+
+/**
+ * Fills a template's text, header, footer and buttons from Meta after one of its events
+ * (2026-12-17). Before this, a template made in WhatsApp Manager showed as a card with a name and no
+ * text until someone pressed Sync from Meta. It runs after the event's own write and is not
+ * awaited: Meta wants the webhook answered quickly, and a failed read only leaves the row for the
+ * next sync, as before. Loaded on use, like the auto-reply above.
+ */
+function fetchTemplateText(metaTemplateId: string): void {
+  void import('./templates.service')
+    .then((m) => m.refreshTemplateFromMeta(metaTemplateId))
+    .catch((err) => logger.warn({ err, metaTemplateId }, 'WACRM: template text refresh failed'));
 }

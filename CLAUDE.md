@@ -1355,7 +1355,8 @@ Checklist for any owner-facing change:
       - a signed inbound message reaches the right store, and nothing is stored for a stranger or
         for a message to the customer sender;
       - replies, forward-only statuses, reactions, assignment notifications;
-      - template sync with locks;
+      - template sync with locks; (2026-12-17) a template made in WhatsApp Manager gets its text from
+        Meta's event alone, with no sync;
       - broadcasts: exclusions, the shared sender, idempotency, retry, draft → send, no delete once
         sent;
       - the broadcast wizard's store tick list: only the ticked stores are sent to, and nothing ticked
