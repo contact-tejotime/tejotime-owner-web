@@ -674,6 +674,30 @@ function templatesGuard(): TemplateApiFailure | null {
   return null;
 }
 
+/** What the list and the single read ask Meta for, so a template reads the same either way. */
+const TEMPLATE_READ_FIELDS = 'id,name,language,status,category,components,quality_score,rejected_reason';
+
+/**
+ * One template by its Meta id. Meta's template webhook carries only the name, language and status,
+ * so this is how its text arrives without a full sync (2026-12-17).
+ */
+export async function getWhatsAppTemplate(
+  metaTemplateId: string,
+): Promise<{ ok: true; template: MetaTemplate } | TemplateApiFailure> {
+  const guard = templatesGuard();
+  if (guard) return guard;
+  const result = await graphFetch<MetaTemplate>(encodeURIComponent(metaTemplateId), {
+    query: { fields: TEMPLATE_READ_FIELDS },
+    what: `template_read:${metaTemplateId}`,
+    timeoutMs: INTERACTIVE_TIMEOUT_MS,
+  });
+  if (!result.ok) return templateFailure(result);
+  if (!result.json.id || !result.json.name || !result.json.language) {
+    return { ok: false, reason: 'refused', message: 'Meta returned no template' };
+  }
+  return { ok: true, template: result.json };
+}
+
 /**
  * Every template on the account, following Meta's paging (100 a page, at most 20 pages).
  * `truncated` says Meta had more than 2,000.
@@ -691,7 +715,7 @@ export async function listWhatsAppTemplates(): Promise<
       {
         query: {
           limit: '100',
-          fields: 'id,name,language,status,category,components,quality_score,rejected_reason',
+          fields: TEMPLATE_READ_FIELDS,
           after,
         },
         what: 'template_list',
