@@ -55,6 +55,8 @@
 //   - a reaction is sent, listed and removed; an inbound photo is served to owners only;
 //   - assigning a conversation notifies the other owner admin;
 //   - template sync, with WhatsApp Messaging's own templates locked (409 on delete);
+//   - (2026-12-17) a Hindi template made in WhatsApp Manager gets its text, footer and buttons from
+//     Meta's approval event alone, with no sync; one Meta can't read still shows, empty;
 //   - a broadcast: the audience preview and its exclusions (opted out, other country), the send
 //     through the shared background sender with each store's own values, idempotent requestId, a
 //     refused send failing with its reason and NOT on WhatsApp Messaging's Failed list, retry, the
@@ -153,6 +155,20 @@ let PROTECTED = ''; // one of WhatsApp Messaging's code-defined templates, read 
 const PHOTO = Buffer.from('ffd8ffe000104a46494600010100000100010000ffd9', 'hex'); // a tiny JPEG
 
 // ── The stand-in for Meta's Graph API ────────────────────────────────────────────────────────────
+// A Hindi template made in WhatsApp Manager, never synced: its event names it, its text comes from a read.
+const MANAGER_TEMPLATE = {
+  id: `meta-manager-${run}`,
+  name: `wacrm_smoke_hi_${run}`,
+  language: 'hi',
+  status: 'APPROVED',
+  category: 'MARKETING',
+  components: [
+    { type: 'BODY', text: 'नमस्ते {{1}} 🙏 क्या आप TejoTime के बारे में जानना चाहेंगे?', example: { body_text: [['स्टोर']] } },
+    { type: 'FOOTER', text: 'TejoTime' },
+    { type: 'BUTTONS', buttons: [{ type: 'QUICK_REPLY', text: 'हाँ, रुचि है' }, { type: 'QUICK_REPLY', text: 'नहीं, धन्यवाद' }] },
+  ],
+};
+const templateReads = []; // every single-template GET
 const sent = []; // every POST …/messages: { id, url, body, at }
 let seq = 0;
 let FAIL_TO = null;
@@ -196,6 +212,13 @@ const stub = createServer((req, res) => {
       });
     }
     if (req.method === 'DELETE' && /\/message_templates/.test(url)) return json(200, { success: true });
+    // One template by its id: what the webhook reads after a template event (2026-12-17). Only
+    // MANAGER_TEMPLATE exists; any other id is Meta's "does not exist".
+    if (req.method === 'GET' && /\/v[\d.]+\/meta-manager-/.test(url)) {
+      templateReads.push(url);
+      if (url.includes(`/meta-manager-${run}?`)) return json(200, MANAGER_TEMPLATE);
+      return json(400, { error: { code: 100, message: 'Unsupported get request. Object does not exist' } });
+    }
     // An inbound photo: Meta's media info, then the bytes behind its (authenticated) URL.
     if (req.method === 'GET' && /\/v[\d.]+\/media-in-/.test(url)) {
       const id = url.split('/').pop().split('?')[0];
@@ -482,6 +505,39 @@ async function main() {
   ok(tpl?.status === 'APPROVED' && tpl?.protected === false, 'the CRM’s template, approved');
   ok(locked?.protected === true, `WhatsApp Messaging’s “${PROTECTED}” is locked`);
   ok((await cr('DELETE', `/templates/${locked?.id}`, { token: owner })).json.error?.code === 'TEMPLATE_PROTECTED', 'and cannot be deleted');
+
+  // A template made in WhatsApp Manager (2026-12-17): Meta's event names it but carries no text, and
+  // the card stayed empty until someone pressed Sync. Now the webhook reads it from Meta at once.
+  const tplByName = async (name) => ((await cr('GET', '/templates', { token: owner })).json.templates ?? []).find((t) => t.name === name);
+  const managerEvent = await webhook(
+    { event: 'APPROVED', message_template_id: MANAGER_TEMPLATE.id, message_template_name: MANAGER_TEMPLATE.name, message_template_language: 'hi' },
+    { field: 'message_template_status_update' },
+  );
+  ok(managerEvent === 200, `Meta's approval of a Hindi template made in WhatsApp Manager is taken (${managerEvent})`);
+  const filled = await waitFor(async () => {
+    const t = await tplByName(MANAGER_TEMPLATE.name);
+    return t?.body_text ? t : null;
+  }, 10_000);
+  ok(
+    filled?.language === 'hi' && filled?.status === 'APPROVED' && filled?.body_text === MANAGER_TEMPLATE.components[0].text,
+    `its Hindi text arrives with no sync (“${filled?.body_text ?? '(empty)'}”)`,
+  );
+  ok(
+    filled?.footer_text === 'TejoTime' && filled?.buttons?.map((b) => b.text).join('|') === 'हाँ, रुचि है|नहीं, धन्यवाद',
+    'and its footer and both buttons',
+  );
+  ok(templateReads.some((u) => u.includes(`/meta-manager-${run}?`)), 'read from Meta by its id');
+  // Negative: Meta no longer has the template. The event's row still shows; nothing breaks.
+  const goneName = `wacrm_smoke_gone_${run}`;
+  const goneEvent = await webhook(
+    { event: 'APPROVED', message_template_id: `meta-manager-gone-${run}`, message_template_name: goneName, message_template_language: 'hi' },
+    { field: 'message_template_status_update' },
+  );
+  await waitFor(async () => templateReads.some((u) => u.includes(`/meta-manager-gone-${run}?`)), 10_000);
+  await sleep(300);
+  const goneRow = await tplByName(goneName);
+  ok(goneEvent === 200 && goneRow?.status === 'APPROVED' && goneRow?.body_text === '', 'a template Meta cannot read still shows, empty, for the next sync');
+  await q('delete from wacrm_template where name = any($1)', [[MANAGER_TEMPLATE.name, goneName]]);
 
   console.log('BROADCASTS');
   const audience = { type: 'tags', tagIds: [tag.json.id] };

@@ -9,9 +9,11 @@ import {
   customerTemplateNames,
   deleteWhatsAppTemplate,
   editWhatsAppTemplate,
+  getWhatsAppTemplate,
   listWhatsAppTemplates,
   uploadWhatsAppTemplateSample,
   whatsappTemplatesReady,
+  type MetaTemplate,
   type TemplateApiFailure,
 } from '../../integrations/whatsapp';
 import { getObjectBytes, putObject, signDownload } from '../../integrations/storage';
@@ -417,46 +419,8 @@ export async function syncTemplates() {
   let updated = 0;
   const errors: { name: string; language: string; message: string }[] = [];
   for (const t of list.templates) {
-    const fields = templateFieldsFromMeta(t.components);
-    const status = normalizeTemplateStatus(t.status);
-    const reason = t.rejected_reason && t.rejected_reason !== 'NONE' ? t.rejected_reason : null;
     try {
-      const row = await one<{ inserted: boolean }>(
-        `insert into wacrm_template
-           (name, language, category, header_type, header_content, header_handle, body_text, footer_text, buttons,
-            sample_values, status, meta_template_id, quality_score, rejection_reason)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-         on conflict (name, language) do update set
-           category = excluded.category, header_type = excluded.header_type, header_content = excluded.header_content,
-           header_handle = excluded.header_handle,
-           header_media_key = case when excluded.header_type in ('image', 'video', 'document')
-                                   then wacrm_template.header_media_key end,
-           body_text = excluded.body_text, footer_text = excluded.footer_text, buttons = excluded.buttons,
-           sample_values = excluded.sample_values, status = excluded.status,
-           meta_template_id = excluded.meta_template_id, quality_score = excluded.quality_score,
-           rejection_reason = case when $15 then null
-                                   else coalesce(excluded.rejection_reason, wacrm_template.rejection_reason) end,
-           submission_error = null, updated_at = now()
-         returning (xmax = 0) as inserted`,
-        [
-          t.name,
-          t.language,
-          normalizeCategory(t.category),
-          fields.header_type,
-          fields.header_content,
-          fields.header_handle,
-          fields.body_text,
-          fields.footer_text,
-          json(fields.buttons),
-          json(fields.sample_values),
-          status,
-          t.id,
-          normalizeQualityScore(t.quality_score?.score),
-          status === 'REJECTED' ? reason : null,
-          clearsRejectionReason(status),
-        ],
-      );
-      if (row?.inserted) inserted++;
+      if (await upsertMetaTemplate(t)) inserted++;
       else updated++;
     } catch (err) {
       logger.warn({ err, template: t.name }, 'WACRM: template sync row failed');
@@ -464,6 +428,70 @@ export async function syncTemplates() {
     }
   }
   return { success: errors.length === 0, total: list.templates.length, inserted, updated, errors, truncated: list.truncated };
+}
+
+/**
+ * Reads one template from Meta and stores it as a sync would. The webhook calls it after a template
+ * event (2026-12-17): the event names a template but carries none of its text, so a template made in
+ * WhatsApp Manager used to show as an empty card until someone pressed Sync from Meta. Never throws:
+ * a failure leaves the row as the event wrote it, for the next sync.
+ */
+export async function refreshTemplateFromMeta(metaTemplateId: string): Promise<'inserted' | 'updated' | 'skipped'> {
+  if (!whatsappTemplatesReady()) return 'skipped';
+  try {
+    const read = await getWhatsAppTemplate(metaTemplateId);
+    if (!read.ok) {
+      logger.warn({ metaTemplateId, reason: read.reason, metaCode: read.metaCode }, 'WACRM: template text not fetched; the next sync fills it');
+      return 'skipped';
+    }
+    return (await upsertMetaTemplate(read.template)) ? 'inserted' : 'updated';
+  } catch (err) {
+    logger.warn({ err, metaTemplateId }, 'WACRM: template text not stored; the next sync fills it');
+    return 'skipped';
+  }
+}
+
+/** Stores one of Meta's templates by name + language. Returns whether the row is new. */
+async function upsertMetaTemplate(t: MetaTemplate): Promise<boolean> {
+  const fields = templateFieldsFromMeta(t.components);
+  const status = normalizeTemplateStatus(t.status);
+  const reason = t.rejected_reason && t.rejected_reason !== 'NONE' ? t.rejected_reason : null;
+  const row = await one<{ inserted: boolean }>(
+    `insert into wacrm_template
+       (name, language, category, header_type, header_content, header_handle, body_text, footer_text, buttons,
+        sample_values, status, meta_template_id, quality_score, rejection_reason)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+     on conflict (name, language) do update set
+       category = excluded.category, header_type = excluded.header_type, header_content = excluded.header_content,
+       header_handle = excluded.header_handle,
+       header_media_key = case when excluded.header_type in ('image', 'video', 'document')
+                               then wacrm_template.header_media_key end,
+       body_text = excluded.body_text, footer_text = excluded.footer_text, buttons = excluded.buttons,
+       sample_values = excluded.sample_values, status = excluded.status,
+       meta_template_id = excluded.meta_template_id, quality_score = excluded.quality_score,
+       rejection_reason = case when $15 then null
+                               else coalesce(excluded.rejection_reason, wacrm_template.rejection_reason) end,
+       submission_error = null, updated_at = now()
+     returning (xmax = 0) as inserted`,
+    [
+      t.name,
+      t.language,
+      normalizeCategory(t.category),
+      fields.header_type,
+      fields.header_content,
+      fields.header_handle,
+      fields.body_text,
+      fields.footer_text,
+      json(fields.buttons),
+      json(fields.sample_values),
+      status,
+      t.id,
+      normalizeQualityScore(t.quality_score?.score),
+      status === 'REJECTED' ? reason : null,
+      clearsRejectionReason(status),
+    ],
+  );
+  return row?.inserted === true;
 }
 
 // ---------------------------------------------------------------------------------------------
