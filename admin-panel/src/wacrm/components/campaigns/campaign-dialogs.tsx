@@ -199,6 +199,81 @@ function EditNumberForm({
 }
 
 /**
+ * The pencil by the campaign's name (client, 2026-12-18). The name is only the panel's label: the
+ * stores never see it, and the batches, their times and the stores stay as they are.
+ */
+export function RenameDialog({
+  name,
+  onClose,
+  onSave,
+  busy,
+}: {
+  /** The current name; null = closed. */
+  name: string | null;
+  onClose: () => void;
+  onSave: (name: string) => void;
+  busy: boolean;
+}) {
+  const t = useTranslations('Campaigns.rename');
+  return (
+    <Dialog open={name !== null} onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="border-border bg-popover sm:max-w-md">
+        {name !== null && <RenameForm name={name} onClose={onClose} onSave={onSave} busy={busy} t={t} />}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function RenameForm({
+  name,
+  onClose,
+  onSave,
+  busy,
+  t,
+}: {
+  name: string;
+  onClose: () => void;
+  onSave: (name: string) => void;
+  busy: boolean;
+  t: ReturnType<typeof useTranslations>;
+}) {
+  const [value, setValue] = useState(name);
+  const next = value.trim();
+  const canSave = !busy && next !== '' && next !== name;
+  return (
+    <form
+      className="contents"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (canSave) onSave(next);
+      }}
+    >
+      <DialogHeader>
+        <DialogTitle className="text-popover-foreground">{t('title')}</DialogTitle>
+        <DialogDescription className="text-muted-foreground">{t('body')}</DialogDescription>
+      </DialogHeader>
+      <Input
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        aria-label={t('label')}
+        maxLength={200}
+        autoFocus
+        className="border-border bg-muted text-foreground"
+      />
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={onClose} disabled={busy} className="border-border text-muted-foreground">
+          {t('cancel')}
+        </Button>
+        <Button type="submit" disabled={!canSave} className="bg-primary text-primary-foreground hover:bg-primary/90">
+          {busy && <Loader2 className="h-4 w-4 animate-spin" />}
+          {t('save')}
+        </Button>
+      </DialogFooter>
+    </form>
+  );
+}
+
+/**
  * "Change time" on a batch not yet started (client, 2026-12-11): its date and time in the
  * campaign's zone, or by hand. Saving changes only this batch; "Save and reschedule the rest" also
  * sets every later unsent batch a day apart from it, at the same time.

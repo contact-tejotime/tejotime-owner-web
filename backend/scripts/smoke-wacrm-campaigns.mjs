@@ -656,9 +656,15 @@ async function main() {
     rb46.every((b) => b.status === 'scheduled') && rest.json.campaign?.next_scheduled_at === rb46[0]?.scheduled_at,
     `Batch 4 goes by itself tomorrow, though Batches 1 and 3 still have stores waiting (${rest.json.campaign?.next_scheduled_at})`,
   );
-  const renamed = await cr('PATCH', `/campaigns/${big.id}`, { token: owner, body: { name: `Big ${run} renamed` } });
+  const renamed = await cr('PATCH', `/campaigns/${big.id}`, { token: owner, body: { name: `  Big ${run} renamed  ` } });
   const oldPatch = await cr('PATCH', `/campaigns/${big.id}`, { token: owner, body: { autoSend: false } });
   ok(renamed.status === 200 && renamed.json.campaign?.name === `Big ${run} renamed` && oldPatch.status === 400, `rename works; 0058's autoSend is a 400 (${renamed.status}, ${oldPatch.status})`);
+  // The pencil by the campaign's name (2026-12-18): only the name changes, and a blank one is refused.
+  const plan = (d) => JSON.stringify([d.campaign?.status, (d.batches ?? []).map((b) => [b.id, b.batch_no, b.scheduled_at, b.counts.recipients])]);
+  ok((renamed.json.batches ?? []).length === 6 && plan(renamed.json) === plan(rest.json), 'and leaves the status, the batches, their times and their stores as they were');
+  const blank = await cr('PATCH', `/campaigns/${big.id}`, { token: owner, body: { name: '   ' } });
+  const kept = await cr('GET', `/campaigns/${big.id}`, { token: owner });
+  ok(blank.status === 400 && kept.json.campaign?.name === `Big ${run} renamed`, `a blank name is a 400 and the name stays (${blank.status})`);
 
   const list = await cr('GET', '/campaigns', { token: owner });
   const row = (list.json.campaigns ?? []).find((x) => x.id === big.id);

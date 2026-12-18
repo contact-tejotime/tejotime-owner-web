@@ -1776,7 +1776,8 @@ The admin panel needs nothing new (`BACKEND_API_BASE_URL` as before).
     - SMTP error mapping, MIME, job backoff and time zones;
     - against a fake SMTP server: Diagnose passing every stage, auth and MAIL FROM failures, a real
       send, and its bounce and auth failures.
-  - `tests/unit/mailcrm-batches.test.ts` (2026-12-14, 14 tests, §5A.7): the pure rules (Batch 1 today
+  - `tests/unit/mailcrm-batches.test.ts` (2026-12-14, 15 tests, §5A.7; its route tests freeze the clock
+    at Mon 2026-12-14 08:00 IST, because a date that passed broke CI on 2026-12-18): the pure rules (Batch 1 today
     or the next sending day, Mon–Sat skipping Sunday, the next batch after a timed, Manual or gone
     one, New York across 2027-03-14, reschedule the rest, `planBatches` filling the open batch then
     500s and 32,824 leads making 66 batches, the statuses, `parseSlot`) and the routes with the
