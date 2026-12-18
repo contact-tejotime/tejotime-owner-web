@@ -19,6 +19,7 @@ import {
   Loader2,
   MessageCircle,
   Pause,
+  Pencil,
   Play,
   RotateCcw,
   Send,
@@ -48,7 +49,7 @@ import { StatusBadge } from '@wacrm/components/campaigns/status-badge';
 import { BatchTable, batchGone } from '@wacrm/components/campaigns/batch-table';
 import { TimeZoneSelect, dateLabel } from '@wacrm/components/campaigns/batch-schedule';
 import { RecipientsTable, isRetryable } from '@wacrm/components/campaigns/recipients-table';
-import { EditNumberDialog, EditTimeDialog, QuotaDialog, RetryDialog } from '@wacrm/components/campaigns/campaign-dialogs';
+import { EditNumberDialog, EditTimeDialog, QuotaDialog, RenameDialog, RetryDialog } from '@wacrm/components/campaigns/campaign-dialogs';
 import {
   DEFAULT_BATCH_TIME,
   addDays,
@@ -70,6 +71,7 @@ import {
   markRecipientInvalid,
   retryRecipients,
   sendBatch,
+  updateCampaign,
   updateSchedule,
   type RetryMode,
 } from '@wacrm/lib/campaigns';
@@ -160,6 +162,8 @@ export default function CampaignDetailPage() {
   const [editing, setEditing] = useState<CampaignRecipient | null>(null);
   const [confirmAction, setConfirmAction] = useState<'pause' | 'resume' | 'cancel' | null>(null);
   const [editTime, setEditTime] = useState<CampaignBatch | null>(null);
+  /** The name as it was when Rename opened: a poll while the dialog is open can't reset what is typed. */
+  const [renaming, setRenaming] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     const [c, r] = await Promise.all([
@@ -305,6 +309,20 @@ export default function CampaignDetailPage() {
     setDetail(data);
     toast.success(t(action === 'pause' ? 'toastPaused' : action === 'resume' ? 'toastResumed' : 'toastCancelled'));
     load();
+  }
+
+  /** The name is the panel's own label: renaming touches no batch, time or store, so any status may. */
+  async function handleRename(name: string) {
+    setBusy(true);
+    const { data, error } = await updateCampaign(id, { name });
+    setBusy(false);
+    if (error || !data) {
+      toast.error(t('toastActionFailed', { error: error?.message ?? '' }));
+      return;
+    }
+    setRenaming(null);
+    setDetail(data);
+    toast.success(t('toastRenamed'));
   }
 
   /** Resume asks first when the next batch's time passed while paused: it would go within a minute. */
@@ -479,6 +497,19 @@ export default function CampaignDetailPage() {
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="truncate text-2xl font-bold text-foreground">{campaign.name}</h1>
+            {canAct && (
+              <Button
+                size="icon"
+                variant="ghost"
+                onClick={() => setRenaming(campaign.name)}
+                disabled={busy}
+                className="h-8 w-8 text-muted-foreground"
+                title={t('rename')}
+                aria-label={t('rename')}
+              >
+                <Pencil className="h-4 w-4" />
+              </Button>
+            )}
             <StatusBadge display={status} label={tStatus(status.label)} />
           </div>
           <p className="mt-1 text-sm text-muted-foreground">
@@ -726,6 +757,7 @@ export default function CampaignDetailPage() {
         onClose={() => setEditing(null)}
         onSave={handleEditNumber}
       />
+      <RenameDialog name={renaming} busy={busy} onClose={() => setRenaming(null)} onSave={handleRename} />
       <EditTimeDialog
         batch={editTime ? { batchNo: editTime.batch_no, slot: slotOf(editTime), fallback: fallbackSlot(editTime) } : null}
         timezone={campaign.timezone}

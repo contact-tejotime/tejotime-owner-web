@@ -918,6 +918,9 @@ until then.
      - **Create campaign**. Each batch then goes at its time, or from the campaign page with Send
        now.
 - **`/wacrm/campaigns/[id]`:** the campaign page.
+  - **A pencil by the name renames it** (client, 2026-12-18), in any status. The name is only the panel's
+    label: stores never see it, and the batches, times and stores stay as they are. Sends already in
+    WhatsApp Messaging's History keep the name they went out under.
   - Cards for Total · Sent · Delivered · Read · Replied · Failed · Opted out · Remaining, with a
     progress bar.
   - The quality and "not moving" banners, and the **Schedule** card: when the next batch goes (the
