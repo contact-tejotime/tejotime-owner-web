@@ -1189,7 +1189,7 @@ Checklist for any owner-facing change:
 
 ### 12.1 What exists today
 
-- `backend/tests/unit/` — **94 vitest files, 1450 tests** (2026-12-15), run with `npm test` in `backend/`
+- `backend/tests/unit/` — **94 vitest files, 1460 tests** (2026-12-18), run with `npm test` in `backend/`
   (`vitest run`). `vitest.config.mts` sets stand-ins for every variable `config/env.ts` requires, so the
   suite runs with no `backend/.env`, as in CI. It also blanks `AUTOFILL_API_KEY`, so a developer's real Groq key
   never reaches a test; a test that needs the key sets its own. A test file that skipped its own stubs once died there on
