@@ -166,6 +166,11 @@ const CAMPAIGN = '22222222-2222-4222-8222-222222222222';
 const BATCH = '33333333-3333-4333-8333-333333333333';
 const LATER = '44444444-4444-4444-8444-444444444444';
 const CL1 = '55555555-5555-4555-8555-555555555555';
+/**
+ * The route tests' "now": Monday 08:00 in Kolkata. The service compares a batch's time with the clock,
+ * so on the real one these dates passed and the suite broke by itself (CI, 2026-12-18).
+ */
+const NOW = ist('2026-12-14', '08:00');
 
 interface Fake {
   campaign: { id: string; paused: boolean; batch_size: number; timezone: string | null; sending_days: number[]; sending_hours_start: string } | null;
@@ -204,11 +209,15 @@ describe('MailCRM batch routes', { timeout: 60_000 }, () => {
     if (/exists \(select 1 from mailcrm_email_log where campaign_id/.test(sql)) return [{ yes: fake.everSent }];
     if (/select cl\.id from mailcrm_campaign_lead cl/.test(sql)) return fake.eligible.map((id) => ({ id }));
     if (/^\s*(update|insert)/.test(sql)) writes.push({ sql, params });
+    // A job with a dedupe key is inserted inside a transaction, and Postgres always returns its id.
+    if (/^\s*insert into mailcrm_job/.test(sql)) return [{ id: '1' }];
     return [];
   };
 
   beforeEach(() => {
     vi.resetModules();
+    // Date only: supertest needs the real timers.
+    vi.useFakeTimers({ toFake: ['Date'], now: NOW });
     writes = [];
     fake = {
       campaign: { id: CAMPAIGN, paused: false, batch_size: 500, timezone: IST, sending_days: MON_FRI, sending_hours_start: '09:00' },
@@ -234,6 +243,7 @@ describe('MailCRM batch routes', { timeout: 60_000 }, () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     process.env = { ...originalEnv };
   });
 
@@ -309,5 +319,21 @@ describe('MailCRM batch routes', { timeout: 60_000 }, () => {
     await call('patch', `/campaigns/${CAMPAIGN}/batches/${BATCH}`, { date: null, time: null, rest: true });
     const manual = writes.find((w) => /update mailcrm_campaign_batch b set scheduled_at = t\.at/.test(w.sql))!;
     expect(manual.params).toEqual([[BATCH], [null]]);
+  });
+
+  it('a time already past asks for a release at once, but not in a paused campaign; a time to come waits for the sweep', async () => {
+    const release = () => writes.filter((w) => /insert into mailcrm_job/.test(w.sql)).map((w) => w.params.slice(0, 2));
+    const past = await call('patch', `/campaigns/${CAMPAIGN}/batches/${BATCH}`, { date: '2026-12-14', time: '07:59' });
+    expect(past.status).toBe(200);
+    expect(release()).toEqual([['release_due_batches', 'release_due_batches']]);
+    writes = [];
+    const ahead = await call('patch', `/campaigns/${CAMPAIGN}/batches/${BATCH}`, { date: '2026-12-14', time: '08:01' });
+    expect(ahead.status).toBe(200);
+    expect(release()).toEqual([]);
+    writes = [];
+    fake.campaign!.paused = true;
+    const paused = await call('patch', `/campaigns/${CAMPAIGN}/batches/${BATCH}`, { date: '2026-12-14', time: '07:59' });
+    expect(paused.status).toBe(200);
+    expect(release()).toEqual([]);
   });
 });

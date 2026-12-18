@@ -1265,6 +1265,7 @@
       "resume": "Resume",
       "cancel": "Cancel campaign",
       "duplicate": "Duplicate",
+      "rename": "Rename campaign",
       "cancelPrompt": "Cancel this campaign? The stores still waiting are never sent to. Messages already sent stay sent. This can't be undone.",
       "pausePrompt": "Pause this campaign? Messages still queued are held back and their stores wait again. Nothing more is sent, manually or automatically, until you resume.",
       "resumePrompt": "Batch {n, number} was due at {date}: it goes within a minute of resuming. To hold it back, change its time first.",
@@ -1273,6 +1274,7 @@
       "toastPaused": "Campaign paused",
       "toastResumed": "Campaign resumed. Each batch goes at its time, or when you press Send now.",
       "toastCancelled": "Campaign cancelled",
+      "toastRenamed": "Campaign renamed",
       "toastActionFailed": "Could not do that: {error}",
       "stats": {
         "total": "Total",
@@ -1399,6 +1401,13 @@
       "save": "Save",
       "cancel": "Cancel",
       "toastSaved": "Number saved. Retry the store to send to it."
+    },
+    "rename": {
+      "title": "Rename campaign",
+      "body": "Only you see this name, never the stores. The batches and their times don't change.",
+      "label": "Campaign name",
+      "save": "Save",
+      "cancel": "Cancel"
     },
     "csv": {
       "name": "Store",
