@@ -29,7 +29,14 @@
 //   - a new batch size cuts only the batches not yet sent again, which keep their times;
 //   - a new time zone keeps the batches at the same local times;
 //   - a paused campaign's batch whose time has come waits a sweep, and goes the moment it is resumed;
-//   - a released lead's first email really reaches the SMTP server.
+//   - a released lead's first email really reaches the SMTP server;
+//   - automatic batches (0064, owner 2026-12-21; docs/mailcrm.md §5A.8), on by default: on a mailbox
+//     allowed 50 a day, 3 steps a day apart make batches of 15 (45 usable ÷ 3), one a sending day, and
+//     no day is planned over 45 (what is planned + what the batches still to go will send); a 4th step
+//     cuts them again to 11; a time edit is 409 BATCH_AUTO while Send now works; leads of a batch that
+//     went "yesterday" and never had their first email are taken back into the plan; turned off, the
+//     campaign keeps the size Auto worked out and its times can be edited again.
+//   The manual-batch checks above run with batchAuto: false.
 import { MAILBOX, checks, mc, openSmokeDb, ownerLogin, sleep, standInSmtp, waitFor } from './smoke-mailcrm-lib.mjs';
 
 const { db, q } = openSmokeDb();
@@ -80,7 +87,7 @@ async function slotsOf(cid, key) {
 const slotsFor = async (cid, keys) => Promise.all(keys.map((k) => slotsOf(cid, k)));
 
 const BUSY = `select count(*)::int as n from mailcrm_job
-  where (kind like 'recalculate%' or kind in ('release_due_batches', 'detect_providers'))
+  where (kind like 'recalculate%' or kind in ('release_due_batches', 'detect_providers', 'replan_auto_batches'))
     and (status = 'running' or (status = 'queued' and run_at <= now() + interval '2 seconds'))`;
 const waitIdle = async () => !!(await waitFor(async () => (await q(BUSY))[0].n === 0, 90_000, 250));
 
@@ -116,7 +123,12 @@ async function main() {
     sendingHoursEnd: '24:00',
     timezone: 'UTC',
     paused: true,
+    // The checks below are of batches by hand; automatic ones have their own section.
+    batchAuto: false,
   };
+
+  await autoBatches(base);
+
   console.log('\nBATCH SIZE');
   const tooSmall = await api('POST', '/campaigns', { ...base, name: `Batch 0 ${run}`, batchSize: 0 });
   const tooBig = await api('POST', '/campaigns', { ...base, name: `Batch big ${run}`, batchSize: 10_001 });
@@ -270,6 +282,125 @@ async function main() {
   ok(!!firstMail && /Batch hello/.test(firstMail.data), 'a released lead\'s first email reaches the SMTP server');
   const [logged] = await q(`select count(*)::int as n from mailcrm_email_log where campaign_id = $1`, [K.id]);
   ok(logged.n >= 1, `and is logged (${logged.n})`);
+}
+
+/**
+ * Automatic batches (0064). The mailbox allows 50 a day (SETUP), so 45 a day are usable. Each batch's
+ * emails fall on its day and the next sending days, one per step (waits of 1 sending day).
+ */
+async function autoBatches(base) {
+  console.log('\nAUTOMATIC BATCHES');
+  const { batchAuto: _manual, ...plain } = base;
+  const A = must(await api('POST', '/campaigns', { ...plain, name: `Auto batches ${run}` }), 201, 'the automatic campaign');
+  created.push(A.id);
+  ok(A.batchAuto === true, `a new campaign plans its batches automatically (${A.batchAuto})`);
+  must(await api('POST', `/campaigns/${A.id}/steps`, { subject: 'Auto hello {{name}}', body: 'First.' }), 201, 'step 1');
+  must(await api('POST', `/campaigns/${A.id}/steps`, { subject: '', body: 'Second.', waitDays: 1 }), 201, 'step 2');
+  must(await api('POST', `/campaigns/${A.id}/steps`, { subject: '', body: 'Third.', waitDays: 1 }), 201, 'step 3');
+  const keys = Array.from({ length: 40 }, (_, i) => `au${i + 1}`);
+  must(await api('POST', `/campaigns/${A.id}/leads`, keys.map((k) => ({ email: addr(k), name: k }))), 200, 'add 40');
+  await sleep(1000);
+  await waitIdle();
+
+  /** No day planned over 45: slots already on the mailbox + today's sends + the batches still to go. */
+  async function noDayOver(steps, label) {
+    const L = await batchesOf(A.id);
+    const today = todayUtc();
+    const total = new Map();
+    const add = (d, n) => total.set(d, (total.get(d) ?? 0) + n);
+    for (const b of L.batches.filter((x) => !x.releasedAt && x.date)) {
+      let d = b.date;
+      add(d, b.leads);
+      for (let i = 1; i < steps; i++) add((d = nextSendingDay(d)), b.leads);
+    }
+    const projected = new Set(total.keys());
+    for (const r of await q(
+      `select to_char(greatest(scheduled_date, $2::date), 'YYYY-MM-DD') as d, count(*)::int as n
+         from mailcrm_queue_slot where mailbox_id = $1 group by 1`,
+      [box.id, today],
+    )) {
+      if (projected.has(r.d)) add(r.d, r.n);
+    }
+    const [sent] = await q('select count(*)::int as n from mailcrm_email_log where mailbox_id = $1 and sent_at >= $2', [box.id, `${today}T00:00:00Z`]);
+    if (projected.has(today)) add(today, sent.n);
+    const over = [...total].filter(([, n]) => n > 45).map(([d, n]) => `${d}: ${n}`);
+    ok(over.length === 0, `${label}: no day is planned over 45 of the mailbox's 50 (${[...total].map(([d, n]) => `${d.slice(5)} ${n}`).join(', ')})`);
+    return L;
+  }
+  const consecutive = (L) =>
+    L.batches.filter((b) => !b.releasedAt).every((b, i, xs) => i === 0 || b.date === nextSendingDay(xs[i - 1].date));
+
+  let L = await noDayOver(3, '3 steps');
+  ok(
+    JSON.stringify(L.auto) === JSON.stringify({ on: true, batchSize: 15, dailyLimit: 50, usablePerDay: 45, emailsPerLead: 3 }),
+    `50 a day, 10% kept free, ÷ 3 emails per lead: batches of 15 (${JSON.stringify(L.auto)})`,
+  );
+  ok(L.batches.map((b) => b.leads).join(',') === '15,15,10', `40 leads are Batches 1–3 of 15, 15, 10 (${L.batches.map((b) => b.leads).join(',')})`);
+  ok(consecutive(L) && L.batches.every((b) => b.time === '00:00'), `one a sending day, at the window start (${L.batches.map((b) => b.date).join(', ')})`);
+  ok(L.batches[0].date === todayUtc() || L.batches[0].date === nextSendingDay(todayUtc()), `Batch 1 today, or the next sending day when today is full (${L.batches[0].date})`);
+  ok((await api('GET', `/campaigns/${A.id}`)).json.batchSize === 15, 'the campaign keeps the automatic size as its batch size');
+
+  must(await api('POST', `/campaigns/${A.id}/steps`, { subject: '', body: 'Fourth.', waitDays: 1 }), 201, 'step 4');
+  await sleep(1000);
+  await waitIdle();
+  L = await noDayOver(4, 'a 4th step');
+  ok(L.auto.batchSize === 11 && L.batches.map((b) => b.leads).join(',') === '11,11,11,7', `a 4th step cuts them again: 45 ÷ 4 = 11 (${L.batches.map((b) => b.leads).join(',')})`);
+  ok(consecutive(L), 'still one a sending day');
+
+  const edit = await api('PATCH', `/campaigns/${A.id}/batches/${L.batches[1].id}`, { date: addDays(todayUtc(), 7), time: '09:00' });
+  ok(edit.status === 409 && edit.json.error?.code === 'BATCH_AUTO', `a time edit is refused while Auto plans (${edit.status} ${edit.json.error?.code})`);
+
+  console.log('\nAUTOMATIC BATCHES: STARTED, AND A BATCH LEFT BEHIND');
+  must(await api('PATCH', `/campaigns/${A.id}`, { paused: false }), 200, 'Start');
+  await sleep(1500);
+  await waitIdle();
+  L = await batchesOf(A.id);
+  const B1 = L.batches[0];
+  if (!B1.releasedAt) must(await api('POST', `/campaigns/${A.id}/batches/${B1.id}/send`), 200, 'Send now Batch 1');
+  await waitIdle();
+  const leadsOf = async (batchId) =>
+    (await q('select cl.id, l.email from mailcrm_campaign_lead cl join mailcrm_lead l on l.id = cl.lead_id where cl.batch_id = $1', [batchId])).map((r) => r.email);
+  const b1Leads = await leadsOf(B1.id);
+  ok(b1Leads.length === 11 && (await slotsFor(A.id, b1Leads.map((e) => e.split('-')[1].split('@')[0]))).every((n) => n >= 1), `Batch 1's 11 leads are planned (${b1Leads.length})`);
+  // As if Batch 1 went yesterday by its time and its leads never got their first email: their slots
+  // are gone, and nothing was sent.
+  await q(`update mailcrm_campaign_batch set released_at = now() - interval '1 day', released_by = 'time' where id = $1`, [B1.id]);
+  await q(
+    `delete from mailcrm_queue_slot where campaign_lead_id in (select id from mailcrm_campaign_lead where batch_id = $1)`,
+    [B1.id],
+  );
+  const unsent = (
+    await q(
+      `select l.email from mailcrm_campaign_lead cl join mailcrm_lead l on l.id = cl.lead_id
+        where cl.batch_id = $1 and not exists (select 1 from mailcrm_email_log e where e.campaign_id = cl.campaign_id and e.lead_id = cl.lead_id)`,
+      [B1.id],
+    )
+  ).map((r) => r.email);
+  // A lead added asks for a re-plan.
+  must(await api('POST', `/campaigns/${A.id}/leads`, [{ email: addr('au41') }]), 200, 'add 1');
+  await sleep(1000);
+  await waitIdle();
+  const stillInB1 = (await leadsOf(B1.id)).filter((e) => unsent.includes(e));
+  ok(unsent.length > 0 && stillInB1.length === 0, `the ${unsent.length} leads left behind are taken back out of Batch 1 (${stillInB1.length} still there)`);
+  const [where] = await q(
+    `select count(distinct cl.batch_id)::int as batches, bool_and(b.released_at is null or b.released_at > now() - interval '10 minutes') as fresh
+       from mailcrm_campaign_lead cl join mailcrm_lead l on l.id = cl.lead_id join mailcrm_campaign_batch b on b.id = cl.batch_id
+      where cl.campaign_id = $1 and l.email = any($2::text[])`,
+    [A.id, unsent],
+  );
+  ok(where.fresh === true, 'and planned again: in a batch still to go, or one that went just now');
+  const dupes = await q(`select campaign_lead_id from mailcrm_queue_slot where campaign_id = $1 group by campaign_lead_id, step_position having count(*) > 1`, [A.id]);
+  ok(dupes.length === 0, 'no lead has two slots for one step');
+  L = await noDayOver(4, 'after the take-back');
+
+  console.log('\nAUTOMATIC BATCHES: TURNED OFF');
+  const off = must(await api('PATCH', `/campaigns/${A.id}`, { batchAuto: false }), 200, 'Auto off');
+  ok(off.batchAuto === false && off.batchSize === 11, `turned off, the campaign keeps the automatic size, 11 (${off.batchSize})`);
+  const open = (await batchesOf(A.id)).batches.find((b) => !b.releasedAt);
+  const D = addDays(todayUtc(), 7);
+  const edited = open ? await api('PATCH', `/campaigns/${A.id}/batches/${open.id}`, { date: D, time: '09:00' }) : { status: 0 };
+  ok(edited.status === 200, `and a batch's time can be edited again (${edited.status})`);
+  must(await api('DELETE', `/campaigns/${A.id}`), 200, 'delete the automatic campaign');
 }
 
 async function cleanup() {

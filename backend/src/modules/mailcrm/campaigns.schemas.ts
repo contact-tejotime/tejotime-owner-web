@@ -63,6 +63,11 @@ const campaignFields = {
     .int()
     .min(1, 'A batch holds at least 1 lead')
     .max(MAX_BATCH_SIZE, `A batch holds at most ${MAX_BATCH_SIZE.toLocaleString('en-US')} leads`),
+  /**
+   * Automatic batches (0064, owner 2026-12-21): the size and times are worked out from the
+   * mailboxes' daily limits and the steps. While on, a sent batchSize is stored but cuts nothing.
+   */
+  batchAuto: z.boolean(),
 };
 
 const windowOk = (v: { sendingHoursStart?: string; sendingHoursEnd?: string }) =>
@@ -89,6 +94,7 @@ export const createCampaignSchema = z
     timezone: timezone.default(null),
     customSequenceMode: campaignFields.customSequenceMode.default('wait_for_all'),
     batchSize: campaignFields.batchSize.default(DEFAULT_BATCH_SIZE),
+    batchAuto: z.boolean().default(true),
   })
   .strict()
   .refine(windowOk, windowMessage);

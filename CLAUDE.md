@@ -383,6 +383,20 @@ observability/     health.ts (/healthz liveness, /readyz db-readiness), customer
       queued at once (`queuedForScheduling` is always 0). Campaigns with leads before 0060 got one
       Batch 1, already released.
     - WACRM's "By hand" was renamed **Manual** the same day (wording only).
+  - **Batches are planned automatically** (0064, owner 2026-12-21, docs/mailcrm.md §5A.8), with
+    **Plan batches automatically** on by default:
+    - **Why:** 16,509 leads × 5 steps two days apart in batches of 500 made 2,500 emails a day against
+      990, so Batches 4–5 stalled.
+    - **Size** = (the mailboxes' daily limit − 10%) ÷ emails per lead (990 → 891 → 178), one batch a
+      sending day. A batch goes on the first day all its emails fit (`planAutoBatches`, pure).
+    - **Take-back:** leads of a batch that went by its time on an earlier day and never got a first
+      email go back into the plan.
+    - **The job** `replan_auto_batches` runs after every queue rebuild, leads added, batches released,
+      Auto on, and hourly.
+    - While on, a time edit is 409 `BATCH_AUTO`; Send now still works. Off: §5A.7 as before, keeping
+      the last automatic size.
+  - **The sender's daily limit counts the campaign's local day** (2026-12-21), the day the planner
+    fills, not the UTC day (`sendDayBounds`, `send-worker.ts` check 5).
   - **The Unibox is called Inbox** (owner, 2026-12-11): the tab, `/mailcrm/inbox` (the old
     `/mailcrm/unibox` redirects in `next.config.ts`), every string, the API-key area label and the n8n
     names. Code, API paths, the `unibox` scope, n8n values and live events keep `unibox` (docs/mailcrm.md §1).
@@ -485,6 +499,10 @@ gets the AI at deploy, or nothing at all without `AUTOFILL_API_KEY`.
 
 0063 is MailCRM's Inbox "Needs reply" (TSB-24): `mailcrm_thread.needs_reply` with a partial index, and a
 one-time backfill of lead threads whose newest message from the lead has nothing sent after it.
+
+0064 is MailCRM's automatic batches (owner 2026-12-21): `mailcrm_campaign.batch_auto`, default true, so
+every existing campaign is planned automatically from the deploy on (docs/mailcrm.md §5A.8). The image
+before it ignores the column.
 
 0051 gives the WACRM auto-reply its own wait again: `wacrm_settings.auto_reply_delay_minutes` (0–1440,
 default 0 = straight after the store's message, client 2026-12-04). `reply_target_minutes` stays the
@@ -1189,7 +1207,7 @@ Checklist for any owner-facing change:
 
 ### 12.1 What exists today
 
-- `backend/tests/unit/` — **94 vitest files, 1460 tests** (2026-12-18), run with `npm test` in `backend/`
+- `backend/tests/unit/` — **94 vitest files, 1475 tests** (2026-12-21), run with `npm test` in `backend/`
   (`vitest run`). `vitest.config.mts` sets stand-ins for every variable `config/env.ts` requires, so the
   suite runs with no `backend/.env`, as in CI. It also blanks `AUTOFILL_API_KEY`, so a developer's real Groq key
   never reaches a test; a test that needs the key sets its own. A test file that skipped its own stubs once died there on

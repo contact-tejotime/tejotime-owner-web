@@ -133,6 +133,8 @@ async function main() {
       timezone: 'UTC',
       trackOpens: true,
       trackClicks: true,
+      // Batches by hand (Send now): automatic batches (0064) are smoke-mailcrm-batches.mjs's.
+      batchAuto: false,
     },
   });
   if (c.status !== 201) throw new Error(`campaign create failed: ${c.status} ${JSON.stringify(c.json)}`);

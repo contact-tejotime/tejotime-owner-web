@@ -42,7 +42,11 @@
 //   - the sending settings: test mode, scheduling strategy, time offset, pre-send hook;
 //   - the pre-send hook is asked (signed, with the lead's contact fields) and its allow / deny / hold
 //     are obeyed: sent / paused with no email left / kept, and recorded on the lead;
-//   - test mode records a send without delivering anything.
+//   - test mode records a send without delivering anything;
+//   - the daily limit is counted on the campaign's own day, not the UTC day (2026-12-21): sends
+//     logged in today's UTC day but before the campaign's day began don't hold its email back.
+//     SMOKE_ONLY=sender-day runs just this check (a few minutes), e.g. against the code before the fix.
+//     It needs the clock past 01:05 UTC.
 import { createHmac } from 'node:crypto';
 import http from 'node:http';
 import {
@@ -125,7 +129,7 @@ const hookServer = http.createServer((req, res) => {
   });
 });
 
-async function newCampaign(name, mailboxId, steps) {
+async function newCampaign(name, mailboxId, steps, extra = {}) {
   const c = await mc('POST', '/campaigns', {
     token: owner,
     body: {
@@ -137,6 +141,9 @@ async function newCampaign(name, mailboxId, steps) {
       timezone: 'UTC',
       trackOpens: true,
       trackClicks: true,
+      // Batches by hand (Send now): automatic batches (0064) are smoke-mailcrm-batches.mjs's.
+      batchAuto: false,
+      ...extra,
     },
   });
   if (c.status !== 201) throw new Error(`campaign create failed: ${c.status} ${JSON.stringify(c.json)}`);
@@ -174,6 +181,13 @@ async function main() {
     ok(p.status === 200 && p.json.waitMinutes === 1 && p.json.jitterSeconds === 0, `${m.email}: one minute between sends, no jitter (${p.status})`);
   }
   await q(`delete from mailcrm_setting where key = 'test_mode'`);
+
+  // The sender's day check runs first, before any other campaign plans on the mailbox: the run's UTC
+  // campaigns plan their next sends from 00:00 UTC tomorrow, which on its UTC−1 clock is 23:00 today,
+  // and those took the two sends of room it leaves (failed that way on 2026-12-21, in a full run).
+  // SMOKE_ONLY=sender-day runs just this check: a few minutes, for a before/after run.
+  await senderDay();
+  if (process.env.SMOKE_ONLY === 'sender-day') return;
 
   const campaignA = await newCampaign(`Smoke send ${run}`, box.id, [
     {
@@ -456,6 +470,58 @@ async function main() {
   const sim = await waitFor(async () => (await logsOf(campaignC, SIMULATED)).find((l) => l.message_id), 3 * 60_000, 3000);
   ok(!!sim && /@test\.local>$/.test(sim.message_id) && /^test-thread-/.test(sim.thread_id ?? ''), `the send is recorded as simulated (${sim?.message_id}, ${sim?.thread_id})`);
   ok(mailTo(SIMULATED).length === 0, 'and nothing reached the SMTP server');
+}
+
+/**
+ * The sender counts a mailbox's daily limit on the campaign's own day, the day the planner fills,
+ * not the UTC day (2026-12-21, time.ts sendDayBounds). A New York campaign's evening sends fell in
+ * the next UTC day, so the limit was reached early there and mail planned for the day was held back.
+ *
+ * Here the campaign is on Etc/GMT+1 (UTC−1), whose day starts at 01:00 UTC. Five sends are logged
+ * between 00:00 and 01:00 UTC: in today's UTC day, but in the campaign's previous day. The limit is
+ * set to what the campaign's day has used + 2. Counted on the UTC day (the code before the fix) the
+ * mailbox is full and the email is held (`daily_limit`); counted on the campaign's day it goes.
+ */
+async function senderDay() {
+  console.log("\nTHE SENDER'S DAY (the daily limit is counted on the campaign's day, not the UTC day)");
+  const now = new Date();
+  const utcStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  const localStart = new Date(utcStart.getTime() + 3_600_000);
+  if (now.getTime() - localStart.getTime() < 5 * 60_000) {
+    console.log('  It is before 01:05 UTC: Etc/GMT+1 has not started its day yet. Run this after 01:05 UTC.');
+    t.fail++;
+    return;
+  }
+  // The five sends belong to a campaign that never starts, and its one lead.
+  const holder = await newCampaign(`Smoke sender day log ${run}`, box.id, [{ subject: 'Never', body: 'Never sent.' }], { paused: true });
+  const filler = `dayfill-${run}@fake.test`;
+  const addF = await mc('POST', `/campaigns/${holder}/leads`, { token: owner, body: [{ email: filler, name: 'Filler' }] });
+  if (addF.status !== 200) throw new Error(`filler lead: ${addF.status}`);
+  const [fillerLead] = await q('select id from mailcrm_lead where email = $1', [filler]);
+  await q(
+    `insert into mailcrm_email_log (campaign_id, lead_id, mailbox_id, step_position, subject, sent_at)
+     select $1, $2, $3, 0, 'seeded by smoke-mailcrm-send', $4::timestamptz + g * interval '1 minute' from generate_series(1, 5) g`,
+    [holder, fillerLead.id, box.id, utcStart],
+  );
+  const count = async (from) =>
+    (await q('select count(*)::int as n from mailcrm_email_log where mailbox_id = $1 and sent_at >= $2', [box.id, from]))[0].n;
+  const inDay = await count(localStart);
+  const inUtc = await count(utcStart);
+  const limit = inDay + 2;
+  const lim = await mc('PATCH', `/mailboxes/${box.id}`, { token: owner, body: { maxPerDay: limit } });
+  ok(lim.status === 200 && inUtc >= limit && inDay < limit, `the mailbox's UTC day is full (${inUtc} of ${limit}) while the campaign's day has room (${inDay})`);
+
+  const campaignD = await newCampaign(`Smoke sender day ${run}`, box.id, [{ subject: 'Your day, {{name}}', body: 'Counted on your day.' }], {
+    timezone: 'Etc/GMT+1',
+  });
+  const dayLead = `day-${run}@fake.test`;
+  const addD = await mc('POST', `/campaigns/${campaignD}/leads`, { token: owner, body: [{ email: dayLead, name: 'Day' }] });
+  ok(addD.status === 200 && addD.json.added === 1, `a lead in a campaign on Etc/GMT+1 (${addD.status})`);
+  ok((await releaseBatches(owner, campaignD)) === 1, 'Send now hands it to the planner');
+  const sentDay = await waitFor(async () => (await logsOf(campaignD, dayLead)).find((l) => l.message_id) ?? null, 4 * 60_000, 3000);
+  ok(!!sentDay, "its email goes: the five sends before the campaign's day began don't count toward it");
+  ok(mailTo(dayLead).length === 1, 'and reaches the SMTP server');
+  await mc('PATCH', `/mailboxes/${box.id}`, { token: owner, body: { maxPerDay: 50 } });
 }
 
 async function cleanup() {

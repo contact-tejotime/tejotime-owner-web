@@ -20,7 +20,7 @@ import { enqueueJob, registerJob } from './jobs';
 import { detectProvider, emailDomain, UNKNOWN_PROVIDER } from './mx';
 import { hasPersonalizedSteps } from './personalized';
 import { holdQueueLock } from './queue/lock';
-import { requestGlobalRecalc, requestReserveLeads } from './queue/requests';
+import { requestAutoReplan, requestGlobalRecalc, requestReserveLeads } from './queue/requests';
 import { enqueueVerification, verificationActive } from './verification';
 
 /**
@@ -481,6 +481,9 @@ async function afterEnroll(campaignId: string, added: EnrollOutcome['added'], ve
   }
   const missing = await many<{ id: string }>('select id from mailcrm_lead where id = any($1::uuid[]) and mx_provider is null', [leadIds]);
   if (missing.length) await queueProviderDetection(missing.map((m) => m.id));
+  // Automatic batches (0064): the new leads went into batches at the stored size; the re-plan sizes
+  // and times them to fit the days. Asked only after the commit, so it sees them.
+  await requestAutoReplan('leads_added');
   return { verificationQueued, queued };
 }
 
