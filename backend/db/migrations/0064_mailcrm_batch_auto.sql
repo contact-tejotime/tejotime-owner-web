@@ -1,0 +1,24 @@
+-- =====================================================================
+-- TejoTime — 0064_mailcrm_batch_auto
+--
+-- MailCRM campaigns plan their batches automatically (owner, 2026-12-21; docs/mailcrm.md §5A.8).
+--
+-- A 16,509-lead campaign with 5 steps 2 days apart sent batches of 500 a day from a mailbox
+-- allowed 990 a day. Every lead gets 5 emails, so one batch a day costs batch size × 5 a day once
+-- its follow-ups start: 2,500 against 990. The queue overflowed, Batches 4 and 5 stalled behind
+-- the follow-ups, and new batches kept going every day.
+--
+--   mailcrm_campaign.batch_auto  on: the batch size and every batch's time are worked out from the
+--                                mailboxes' daily limits and the steps (batches.service.ts
+--                                replanAutoBatches), re-planned whenever leads, steps, mailboxes or
+--                                limits change. Off: the typed batch size and editable times of 0060.
+--
+-- On for every campaign, existing ones included: the owner chose it as the default. batch_size
+-- stays, and while Auto is on the re-plan keeps it equal to the automatic size, so it is the
+-- starting size if Auto is turned off.
+--
+-- The image before this one never reads the column, so it runs unchanged during a deploy.
+-- Re-runnable.
+-- =====================================================================
+
+alter table mailcrm_campaign add column if not exists batch_auto boolean not null default true;

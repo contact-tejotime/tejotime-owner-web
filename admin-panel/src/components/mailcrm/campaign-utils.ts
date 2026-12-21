@@ -45,6 +45,7 @@ export function newCampaignDraft(): CampaignInput {
     sendAllAsText: false,
     customSequenceMode: "wait_for_all",
     batchSize: DEFAULT_BATCH_SIZE,
+    batchAuto: true,
   };
 }
 
@@ -71,6 +72,7 @@ export function campaignToInput(c: Campaign): CampaignInput {
     sendAllAsText: c.sendAllAsText,
     customSequenceMode: c.customSequenceMode,
     batchSize: c.batchSize,
+    batchAuto: c.batchAuto,
   };
 }
 

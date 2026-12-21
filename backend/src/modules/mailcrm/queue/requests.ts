@@ -19,3 +19,12 @@ export async function requestCampaignRecalc(campaignId: string, reason: string):
 export async function requestReserveLeads(campaignId: string, campaignLeadIds: string[]): Promise<string> {
   return enqueueJob('recalculate_reserve', { campaignId, campaignLeadIds });
 }
+
+/**
+ * Re-plan every automatic campaign's batches (batches.service.ts replanAutoBatches, 0064). Asked
+ * after every queue rebuild (whatever moved a send may change the room batches have), after leads
+ * are added, after batches go, and hourly.
+ */
+export async function requestAutoReplan(reason: string): Promise<string> {
+  return enqueueJob('replan_auto_batches', { reason }, { dedupeKey: 'replan_auto_batches' });
+}

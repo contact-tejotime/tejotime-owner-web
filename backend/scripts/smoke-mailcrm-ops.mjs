@@ -146,7 +146,7 @@ async function main() {
   console.log('\nBACKUP SETTINGS');
   // A batch of one lead each, so the two leads make two batches to bring back. Paused: no batch time
   // can come during the run.
-  const camp = await as('POST', '/campaigns', { name: `Backup smoke ${run}`, batchSize: 1, paused: true });
+  const camp = await as('POST', '/campaigns', { name: `Backup smoke ${run}`, batchSize: 1, paused: true, batchAuto: false });
   ok(camp.status === 201 || camp.status === 200, `a campaign to back up (${camp.status})`);
   const campaignId = camp.json.id;
   const added = await as('POST', `/campaigns/${campaignId}/leads`, [

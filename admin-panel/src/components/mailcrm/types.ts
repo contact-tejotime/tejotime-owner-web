@@ -173,8 +173,10 @@ export interface Campaign {
   sendFirstAsText: boolean;
   sendAllAsText: boolean;
   customSequenceMode: SequenceMode;
-  /** Leads per batch (0060, owner 2026-12-14): 1–10,000, 500 by default. */
+  /** Leads per batch (0060, owner 2026-12-14): 1–10,000, 500 by default. While batchAuto is on, the automatic size. */
   batchSize: number;
+  /** Automatic batches (0064, owner 2026-12-21): size and times worked out from the daily limits and the steps. */
+  batchAuto: boolean;
   createdAt: string;
   updatedAt: string;
   stats: CampaignStats;
@@ -383,6 +385,18 @@ export interface CampaignBatches {
   next: { id: string; number: number; scheduledAt: string | null } | null;
   /** Leads in batches not yet sent. */
   waitingLeads: number;
+  /** Automatic batches (0064): whether they are on, and the figures the size comes from. */
+  auto: {
+    on: boolean;
+    /** Leads a batch takes once the mailboxes are warmed up. */
+    batchSize: number;
+    /** Sends a day the campaign's mailboxes allow. */
+    dailyLimit: number;
+    /** The 90% of it batches plan into. */
+    usablePerDay: number;
+    /** One email per step. */
+    emailsPerLead: number;
+  };
   /** Send now only: how many of the batch's leads went to the planner. */
   queued?: number;
 }

@@ -89,6 +89,18 @@ export function wallSecondsToUtc(date: string, seconds: number, timeZone: string
   return new Date(t);
 }
 
+/**
+ * The sending day an instant falls on, in a campaign's zone: its local date, and the instants of that
+ * local midnight and the next. The sender counts a mailbox's daily limit over this day, the same day
+ * the planner fills (planner.ts preseed), not the UTC day Quickly used (2026-12-21): with a New York
+ * campaign the UTC day starts at 19:00 there, so the evening's planned sends counted toward the next
+ * UTC day, the limit was reached early and mail planned for that day was held back.
+ */
+export function sendDayBounds(now: Date, timeZone: string): { date: string; start: Date; end: Date } {
+  const date = wallClock(now, timeZone).date;
+  return { date, start: wallSecondsToUtc(date, 0, timeZone), end: wallSecondsToUtc(addDays(date, 1), 0, timeZone) };
+}
+
 export function addDays(date: string, days: number): string {
   const [y, m, d] = date.split('-').map(Number) as [number, number, number];
   return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);

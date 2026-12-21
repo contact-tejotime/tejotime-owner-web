@@ -3,11 +3,20 @@ import { enqueueJob, registerJob } from '../jobs';
 import { onMailcrmLifecycle } from '../lifecycle';
 import { setSetting, SETTING } from '../settings.service';
 import { extendHorizon, placeLeads, rebuildAll, recalculateCampaign } from './planner';
+import { requestAutoReplan } from './requests';
 
 /**
  * The queue-rebuild jobs (docs/mailcrm.md §Queue). Everything that can move a send asks for one of
  * these through queue/requests.ts; the durable job runner runs them one at a time, deduplicated.
  */
+
+/**
+ * After a rebuild, automatic batches are planned again (0064): whatever moved a send (a step, a
+ * mailbox's limit, the window, a pause, leads removed) can change the room each day has. A failed
+ * ask only waits for the next one (hourly at the latest), so it never fails the rebuild.
+ */
+const replanAfter = (reason: string) =>
+  requestAutoReplan(reason).catch((err) => logger.warn({ err }, 'MailCRM could not queue the batch re-plan'));
 
 registerJob('recalculate_global', async () => {
   try {
@@ -17,11 +26,13 @@ registerJob('recalculate_global', async () => {
     await setSetting(SETTING.globalRecalcFailedAt, new Date().toISOString()).catch(() => undefined);
     throw err;
   }
+  await replanAfter('recalculate_global');
 });
 
 registerJob('recalculate_campaign', async (payload: { campaignId?: string }) => {
   if (!payload.campaignId) throw new Error('recalculate_campaign needs a campaignId');
   await recalculateCampaign(payload.campaignId);
+  await replanAfter('recalculate_campaign');
 });
 
 registerJob('recalculate_reserve', async (payload: { campaignId?: string; campaignLeadIds?: string[] }) => {

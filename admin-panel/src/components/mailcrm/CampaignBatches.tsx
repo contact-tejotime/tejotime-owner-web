@@ -58,6 +58,10 @@ const when = (date: string, time: string) => format(t.mailcrm.batches.when, { da
  * (Manual: it waits for Send now). A batch's time is when its leads may get their first email; they
  * then go at the mailbox's pace. Everything shown is worked out by the API, so there is no copy of
  * the rules here.
+ *
+ * With automatic batches (0064, owner 2026-12-21; §5A.8) the API sizes and times every batch so a
+ * day's first emails and follow-ups stay within the daily limit: the header says what the size comes
+ * from, and times can't be edited (Send now still can).
  */
 export default function CampaignBatches({
   campaign,
@@ -120,14 +124,22 @@ export default function CampaignBatches({
   const zone = data.timezone;
   const running = data.campaignState === "running";
   const next = data.next ? data.batches.find((x) => x.id === data.next!.id) : undefined;
+  // Automatic batches (0064): the API sizes and times them, so no time is edited here.
+  const auto = data.auto?.on ? data.auto : null;
 
   return (
     <div className="mc-batches">
       <div className="mc-batch-head">
         <p>
-          {format(b.size, { n: data.batchSize, zone })}{" "}
+          {auto
+            ? plural(auto.emailsPerLead, b.sizeAutoOne, b.sizeAuto, {
+                n: auto.batchSize.toLocaleString("en-IN"),
+                limit: auto.dailyLimit.toLocaleString("en-IN"),
+                zone,
+              })
+            : format(b.size, { n: data.batchSize, zone })}{" "}
           <button type="button" className="btn-link" onClick={onShowSettings}>
-            {b.changeSize}
+            {auto ? b.autoSettings : b.changeSize}
           </button>
         </p>
         {next && (
@@ -145,9 +157,11 @@ export default function CampaignBatches({
       {data.campaignState === "not_started" && data.batches.length > 0 && <div className="alert info">{b.notStarted}</div>}
       {data.campaignState === "paused" && data.batches.length > 0 && <div className="alert warn">{b.paused}</div>}
       {error && <div className="alert err">{error}</div>}
+      {auto && auto.emailsPerLead === 0 && <div className="alert warn">{b.autoNoSteps}</div>}
+      {auto && auto.emailsPerLead > 0 && auto.dailyLimit === 0 && <div className="alert warn">{b.autoNoCapacity}</div>}
 
       {data.batches.length === 0 ? (
-        <p className="empty-note">{format(b.empty, { n: data.batchSize })}</p>
+        <p className="empty-note">{auto ? b.emptyAuto : format(b.empty, { n: data.batchSize })}</p>
       ) : (
         <div className="table-wrap mc-table-scroll">
           <table className="store-table mc-batch-table">
@@ -195,17 +209,19 @@ export default function CampaignBatches({
                             >
                               <Icon name="send" size={13} /> {b.sendNow}
                             </button>
-                            <button
-                              type="button"
-                              className="mc-icon-btn"
-                              aria-label={format(b.changeTimeFor, {
-                                n: x.number,
-                              })}
-                              title={b.changeTime}
-                              onClick={() => setEditing(x)}
-                            >
-                              <Icon name="edit" size={14} />
-                            </button>
+                            {!auto && (
+                              <button
+                                type="button"
+                                className="mc-icon-btn"
+                                aria-label={format(b.changeTimeFor, {
+                                  n: x.number,
+                                })}
+                                title={b.changeTime}
+                                onClick={() => setEditing(x)}
+                              >
+                                <Icon name="edit" size={14} />
+                              </button>
+                            )}
                           </>
                         )}
                         <button type="button" className="btn-link" onClick={() => onShowLeads(x.id)}>
@@ -220,7 +236,7 @@ export default function CampaignBatches({
           </table>
         </div>
       )}
-      {data.batches.length > 0 && <p className="hint">{b.howItWorks}</p>}
+      {data.batches.length > 0 && <p className="hint">{auto ? b.howItWorksAuto : b.howItWorks}</p>}
 
       {sending && (
         <McConfirm

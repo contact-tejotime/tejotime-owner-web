@@ -84,7 +84,8 @@ export default function CampaignForm({
     if (draft.sendingDays.length === 0) e.sendingDays = f.errors.days;
     if (draft.sendingHoursStart >= draft.sendingHoursEnd && draft.sendingHoursEnd !== "24:00") e.sendingHoursEnd = f.errors.window;
     if (tzQuery.trim() && !knownZone(tzQuery.trim())) e.timezone = f.errors.timezone;
-    if (!Number.isInteger(draft.batchSize) || draft.batchSize < 1 || draft.batchSize > MAX_BATCH_SIZE) e.batchSize = f.errors.batchSize;
+    // While Auto plans the batches the size is not the owner's to type.
+    if (!draft.batchAuto && (!Number.isInteger(draft.batchSize) || draft.batchSize < 1 || draft.batchSize > MAX_BATCH_SIZE)) e.batchSize = f.errors.batchSize;
     return e;
   }
 
@@ -98,7 +99,10 @@ export default function CampaignForm({
       const pinned = onlyId ? { mailboxIds: [onlyId] } : {};
       // An older campaign that isn't on the one address yet is put on it by its next save.
       const repair = onlyId && JSON.stringify(saved.mailboxIds) !== JSON.stringify([onlyId]) ? pinned : {};
-      const body = mode === "create" ? { ...draft, ...pinned, name: draft.name.trim() } : { ...changed, ...repair };
+      const body: Partial<typeof draft> = mode === "create" ? { ...draft, ...pinned, name: draft.name.trim() } : { ...changed, ...repair };
+      // While Auto plans the batches the size isn't the owner's, so it isn't sent: a field cleared
+      // before Auto was ticked again would be a 400 on a field the form no longer shows.
+      if (draft.batchAuto) delete body.batchSize;
       const result =
         mode === "create"
           ? await mcFetch<Campaign>("campaigns", { method: "POST", body })
@@ -247,20 +251,31 @@ export default function CampaignForm({
             {err("timezone")}
           </div>
         </div>
-        <div className="field mc-narrow mc-gap-top">
-          <label htmlFor="mc-c-batch">{f.batchSize}</label>
-          <input
-            id="mc-c-batch"
-            type="number"
-            min={1}
-            max={MAX_BATCH_SIZE}
-            step={1}
-            value={Number.isNaN(draft.batchSize) ? "" : draft.batchSize}
-            onChange={(e) => set({ batchSize: e.target.value === "" ? NaN : Number(e.target.value) })}
-          />
-          <div className="hint">{f.batchSizeHint}</div>
-          {err("batchSize")}
+        {/* Automatic batches (0064, owner 2026-12-21): on, the API works out each batch's size and day
+            from the mailboxes' daily limits and the steps; off, the typed size below, as before. */}
+        <div className="field mc-gap-top">
+          <label className="mc-check">
+            <input type="checkbox" checked={draft.batchAuto} onChange={(e) => set({ batchAuto: e.target.checked })} />
+            <span>{f.batchAuto}</span>
+          </label>
+          <div className="hint">{f.batchAutoHint}</div>
         </div>
+        {!draft.batchAuto && (
+          <div className="field mc-narrow mc-gap-top">
+            <label htmlFor="mc-c-batch">{f.batchSize}</label>
+            <input
+              id="mc-c-batch"
+              type="number"
+              min={1}
+              max={MAX_BATCH_SIZE}
+              step={1}
+              value={Number.isNaN(draft.batchSize) ? "" : draft.batchSize}
+              onChange={(e) => set({ batchSize: e.target.value === "" ? NaN : Number(e.target.value) })}
+            />
+            <div className="hint">{f.batchSizeHint}</div>
+            {err("batchSize")}
+          </div>
+        )}
       </fieldset>
 
       {mode === "edit" && (
