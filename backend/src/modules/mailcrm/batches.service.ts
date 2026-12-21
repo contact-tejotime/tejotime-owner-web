@@ -4,15 +4,23 @@ import { many, one, transaction } from '../../db/pool';
 import { AppError, Errors } from '../../domain/errors';
 import { splitBatches } from '../../lib/wacrm-campaign';
 import {
+  MAX_BATCH_SIZE,
+  autoBatchSize,
   campaignZone,
+  cutByEligible,
   instantToLocal,
   localToInstant,
   mailcrmBatchStatus,
   newBatchSlot,
   newBatchSlots,
   parseSlot,
+  planAutoBatches,
   planBatches,
   rescheduleRestOnSendingDays,
+  sendingDayOnOrAfter,
+  usablePerDay,
+  windowSends,
+  windowStartLabel,
   type BatchContext,
   type BatchSlot,
   type MailcrmBatchStatus,
@@ -22,8 +30,11 @@ import {
 import { ELIGIBLE_SQL } from './campaign-lead-status';
 import { enqueueJob, registerJob } from './jobs';
 import { onMailcrmLifecycle } from './lifecycle';
-import { requestReserveLeads } from './queue/requests';
-import { mailcrmNow } from './time';
+import { holdQueueLock } from './queue/lock';
+import { parseTime } from './queue/placement';
+import { requestAutoReplan, requestReserveLeads } from './queue/requests';
+import { effectiveDailyLimit, type RampInput } from './ramp';
+import { addDays, mailcrmNow, wallClock, wallSecondsToUtc } from './time';
 
 /**
  * Campaign batches (0060, owner 2026-12-14; docs/mailcrm.md §5A.7). Every campaign cuts its leads
@@ -37,15 +48,22 @@ import { mailcrmNow } from './time';
  * Every write to a campaign's batches holds that campaign's batch lock, so two imports can't
  * overfill one batch, and the sweep never releases a batch while an import is still adding to it
  * (the import's leads would be released but never handed to the planner).
+ *
+ * Automatic batches (0064, owner 2026-12-21; docs/mailcrm.md §5A.8): with `batch_auto` on, the
+ * re-plan job below works out every batch's size and time from the mailboxes' daily limits and the
+ * steps, so a day's first emails and follow-ups together stay within the limit. With it off, the
+ * typed batch size and editable times above are used as before.
  */
 
 interface CampaignFacts {
   id: string;
   paused: boolean;
   batch_size: number;
+  batch_auto: boolean;
   timezone: string | null;
   sending_days: number[];
   sending_hours_start: string;
+  sending_hours_end: string;
 }
 
 interface BatchRow {
@@ -63,7 +81,8 @@ export async function lockBatches(db: Db, campaignId: string): Promise<void> {
   await db.query(`select pg_advisory_xact_lock(hashtext('mailcrm_batches:' || $1::text))`, [campaignId]);
 }
 
-const FACTS_SQL = 'select id, paused, batch_size, timezone, sending_days, sending_hours_start from mailcrm_campaign where id = $1';
+const FACTS_SQL = `select id, paused, batch_size, batch_auto, timezone, sending_days, sending_hours_start, sending_hours_end
+                     from mailcrm_campaign where id = $1`;
 
 async function campaignFacts(db: Db | null, id: string): Promise<CampaignFacts> {
   const row = db ? (await db.query<CampaignFacts>(FACTS_SQL, [id])).rows[0] : await one<CampaignFacts>(FACTS_SQL, [id]);
@@ -95,14 +114,49 @@ async function insertBatches(db: Db, campaignId: string, afterNo: number, slots:
   return rows.sort((a, b) => a.batch_no - b.batch_no).map((r) => r.id);
 }
 
-/** Put each enrollment (in order) into the batch at the same index. */
+/** Put each enrollment (in order) into the batch at the same index. Rows already there are left alone. */
 async function setBatches(db: Db, ids: string[], batchIds: string[]): Promise<void> {
   if (!ids.length) return;
   await db.query(
     `update mailcrm_campaign_lead cl set batch_id = t.b, updated_at = now()
-       from unnest($1::uuid[], $2::uuid[]) as t(id, b) where cl.id = t.id`,
+       from unnest($1::uuid[], $2::uuid[]) as t(id, b) where cl.id = t.id and cl.batch_id is distinct from t.b`,
     [ids, batchIds],
   );
+}
+
+/**
+ * Cut `leadIds` (in order) into batches: lead i goes into batch `batchIndex[i]`, and batch k has the
+ * time `slots[k]`. The campaign's batches not yet sent are reused in their order (their ids stay, so
+ * the Leads tab's batch filter keeps working) with their times set to the new ones; extra batches
+ * are added after the last; batches left empty, released ones emptied by the re-plan included, are
+ * removed and the rest numbered again.
+ */
+async function recutOpenBatches(db: Db, campaignId: string, leadIds: string[], batchIndex: number[], slots: ScheduleEntry[], tz: string): Promise<void> {
+  const open = (
+    await db.query<BatchRow>(
+      `select id, batch_no, scheduled_at, released_at, released_by from mailcrm_campaign_batch
+        where campaign_id = $1 and released_at is null order by batch_no`,
+      [campaignId],
+    )
+  ).rows;
+  const reused = open.slice(0, slots.length);
+  const retimed = reused
+    .map((b, k) => ({ id: b.id, at: toInstant(slots[k] ?? null, tz), was: b.scheduled_at }))
+    .filter((x) => (x.at?.getTime() ?? null) !== (x.was?.getTime() ?? null));
+  if (retimed.length) {
+    await db.query(
+      `update mailcrm_campaign_batch b set scheduled_at = t.at, updated_at = now()
+         from unnest($1::uuid[], $2::timestamptz[]) as t(id, at) where b.id = t.id`,
+      [retimed.map((x) => x.id), retimed.map((x) => x.at)],
+    );
+  }
+  const maxNo = Number(
+    (await db.query<{ n: number | null }>('select max(batch_no) as n from mailcrm_campaign_batch where campaign_id = $1', [campaignId])).rows[0]?.n ?? 0,
+  );
+  const added = await insertBatches(db, campaignId, maxNo, slots.slice(reused.length), tz);
+  const targets = [...reused.map((b) => b.id), ...added];
+  await setBatches(db, leadIds, batchIndex.map((k) => targets[k]!));
+  await tidyBatches(db, campaignId);
 }
 
 // ---- Assigning new leads ------------------------------------------------------------------------
@@ -172,10 +226,27 @@ export interface BatchesDto {
   next: { id: string; number: number; scheduledAt: string | null } | null;
   /** Leads in batches not yet released. */
   waitingLeads: number;
+  /** Automatic batches (0064): whether they are on, and the figures the size comes from. */
+  auto: AutoSummary;
+}
+
+export interface AutoSummary {
+  on: boolean;
+  /** Leads a batch takes once the mailboxes are fully warmed up: usablePerDay ÷ emailsPerLead. */
+  batchSize: number;
+  /** Sends a day the campaign's sending mailboxes allow (their limits, held to what their window fits). */
+  dailyLimit: number;
+  /** The share of it batches plan into (AUTO_BATCH_HEADROOM). */
+  usablePerDay: number;
+  /** One email per step. */
+  emailsPerLead: number;
 }
 
 export async function listBatches(campaignId: string): Promise<BatchesDto> {
   const c = await campaignFacts(null, campaignId);
+  const inputs = await autoInputs(null, c.id);
+  const dailyLimit = inputs.mailboxes.reduce((n, m) => n + steadyCapacity(m, c), 0);
+  const emailsPerLead = inputs.stepWaits === null ? 0 : inputs.stepWaits.length + 1;
   const now = await mailcrmNow();
   const ctx = contextOf(c, now);
   const started = await one<{ yes: boolean }>('select exists (select 1 from mailcrm_email_log where campaign_id = $1) as yes', [campaignId]);
@@ -230,6 +301,13 @@ export async function listBatches(campaignId: string): Promise<BatchesDto> {
     batches,
     next: nextBatch ? { id: nextBatch.id, number: nextBatch.number, scheduledAt: nextBatch.scheduledAt } : null,
     waitingLeads: open.reduce((n, b) => n + b.leads, 0),
+    auto: {
+      on: c.batch_auto,
+      batchSize: autoBatchSize(dailyLimit, emailsPerLead),
+      dailyLimit,
+      usablePerDay: usablePerDay(dailyLimit),
+      emailsPerLead,
+    },
   };
 }
 
@@ -244,6 +322,13 @@ async function batchForUpdate(db: Db, campaignId: string, batchId: string): Prom
   if (!rows[0]) throw Errors.notFound('Batch not found');
   return rows[0];
 }
+
+const autoTimes = () =>
+  new AppError(
+    409,
+    'BATCH_AUTO',
+    "Batch times are worked out automatically. Turn off 'Plan batches automatically' in the campaign's Settings to set them by hand.",
+  );
 
 const alreadySent = (b: BatchRow) =>
   new AppError(409, 'BATCH_RELEASED', `Batch ${b.batch_no} has already gone, so its time can't change and it can't be sent again.`);
@@ -266,6 +351,7 @@ export async function editBatchTime(
   await transaction(async (db) => {
     await lockBatches(db, campaignId);
     const c = await campaignFacts(db, campaignId);
+    if (c.batch_auto) throw autoTimes();
     const tz = campaignZone(c.timezone);
     const b = await batchForUpdate(db, campaignId, batchId);
     if (b.released_at) throw alreadySent(b);
@@ -365,18 +451,14 @@ export async function resizeBatches(db: Db, campaignId: string, batchSize: numbe
     )
   ).rows.map((r) => r.id);
   const sizes = splitBatches(leads.length, batchSize);
-  const maxNo = Number(
-    (await db.query<{ n: number | null }>('select max(batch_no) as n from mailcrm_campaign_batch where campaign_id = $1', [campaignId])).rows[0]?.n ?? 0,
-  );
-  const extra = Math.max(0, sizes.length - open.length);
-  const added = await insertBatches(db, campaignId, maxNo, newBatchSlots(prevOf(open[open.length - 1], ctx.tz), extra, ctx), ctx.tz);
-  const targets = [...open.slice(0, sizes.length).map((b) => b.id), ...added];
-  const batchOf: string[] = [];
+  // The batches kept have their own times; the extra ones follow the last of them.
+  const kept = open.slice(0, sizes.length).map((b) => prevOf(b, ctx.tz)!.slot);
+  const extra = newBatchSlots(prevOf(open[open.length - 1], ctx.tz), Math.max(0, sizes.length - open.length), ctx);
+  const batchIndex: number[] = [];
   sizes.forEach((size, k) => {
-    for (let i = 0; i < size; i++) batchOf.push(targets[k]!);
+    for (let i = 0; i < size; i++) batchIndex.push(k);
   });
-  await setBatches(db, leads, batchOf);
-  await tidyBatches(db, campaignId);
+  await recutOpenBatches(db, campaignId, leads, batchIndex, [...kept, ...extra], ctx.tz);
 }
 
 /** A new time zone: every batch not yet sent keeps its local date and time, as WACRM's do. */
@@ -420,6 +502,259 @@ export async function tidyBatches(db: Db, campaignId: string): Promise<void> {
   );
 }
 
+// ---- Automatic batches (0064) --------------------------------------------------------------------
+
+interface AutoMailbox {
+  id: string;
+  max_per_day: number;
+  wait_minutes: number;
+  ramp_up_enabled: boolean;
+  ramp_up_start: number;
+  ramp_up_step: number;
+  ramp_up_started_at: Date | null;
+  ramp_up_paused_at: Date | null;
+  paused: boolean;
+  created_at: Date;
+}
+
+const rampOf = (m: AutoMailbox): RampInput => ({
+  maxPerDay: m.max_per_day,
+  rampUpEnabled: m.ramp_up_enabled,
+  rampUpStart: m.ramp_up_start,
+  rampUpStep: m.ramp_up_step,
+  rampUpStartedAt: m.ramp_up_started_at,
+  rampUpPausedAt: m.ramp_up_paused_at,
+  paused: m.paused,
+  createdAt: m.created_at,
+});
+
+type Window = Pick<CampaignFacts, 'sending_hours_start' | 'sending_hours_end'>;
+
+/** A mailbox's sends on a full day once warmed up: its limit, held to what the campaign's window fits. */
+const steadyCapacity = (m: AutoMailbox, w: Window): number =>
+  Math.min(m.max_per_day, windowSends(w.sending_hours_start, w.sending_hours_end, m.wait_minutes));
+
+/**
+ * What the automatic plan reads: the campaign's sending mailboxes (not paused, not detached: the
+ * planner's own list, planner.ts loadScheduling) and the waits of its steps after the first (null
+ * when it has no step).
+ */
+async function autoInputs(db: Db | null, campaignId: string): Promise<{ mailboxes: AutoMailbox[]; stepWaits: number[] | null }> {
+  const read = async <T extends object>(sql: string): Promise<T[]> =>
+    db ? (await db.query<T>(sql, [campaignId])).rows : many<T>(sql, [campaignId]);
+  const mailboxes = await read<AutoMailbox>(
+    `select m.id, m.max_per_day, m.wait_minutes, m.ramp_up_enabled, m.ramp_up_start, m.ramp_up_step,
+            m.ramp_up_started_at, m.ramp_up_paused_at, m.paused, m.created_at
+       from mailcrm_campaign_mailbox cm join mailcrm_mailbox m on m.id = cm.mailbox_id
+      where cm.campaign_id = $1 and not m.paused and not m.detached
+      order by cm.position, m.id`,
+  );
+  const steps = await read<{ wait_days: number }>('select wait_days from mailcrm_step where campaign_id = $1 order by position');
+  return { mailboxes, stepWaits: steps.length ? steps.slice(1).map((x) => x.wait_days) : null };
+}
+
+/** The automatic batch size of a campaign now: its mailboxes' full days ÷ its emails per lead (0 with no step or no mailbox). */
+export async function autoBatchSizeFor(db: Db | null, campaignId: string): Promise<number> {
+  const c = await campaignFacts(db, campaignId);
+  const { mailboxes, stepWaits } = await autoInputs(db, campaignId);
+  if (stepWaits === null) return 0;
+  return Math.min(MAX_BATCH_SIZE, autoBatchSize(mailboxes.reduce((n, m) => n + steadyCapacity(m, c), 0), stepWaits.length + 1));
+}
+
+/** Sends already planned per mailbox per local date, shared by the campaigns of one re-plan pass. */
+type LoadBook = Map<string, Map<string, number>>;
+
+const bookGet = (book: LoadBook, mailboxId: string, date: string): number => book.get(mailboxId)?.get(date) ?? 0;
+const bookAdd = (book: LoadBook, mailboxId: string, date: string, n: number): void => {
+  let m = book.get(mailboxId);
+  if (!m) book.set(mailboxId, (m = new Map()));
+  m.set(date, (m.get(date) ?? 0) + n);
+};
+
+/**
+ * Re-plan one automatic campaign's batches, inside the pass's transaction (the queue lock is held).
+ * `projected` holds the sends earlier campaigns of this pass have just planned on shared mailboxes,
+ * and gets this campaign's. Returns how many leads were taken back and whether a batch is due now.
+ */
+async function replanCampaign(db: PoolClient, campaignId: string, now: Date, projected: LoadBook): Promise<{ takenBack: number; due: boolean }> {
+  // The campaign row before the batch lock, the order a campaign edit takes them in (its update,
+  // then resizeBatches / rezoneBatches): the re-plan writes batch_size below.
+  await db.query('select 1 from mailcrm_campaign where id = $1 for no key update', [campaignId]);
+  await lockBatches(db, campaignId);
+  const c = await campaignFacts(db, campaignId);
+  if (!c.batch_auto) return { takenBack: 0, due: false };
+  const { mailboxes, stepWaits } = await autoInputs(db, campaignId);
+  // No step: nothing would be sent, so there is nothing to plan around.
+  if (stepWaits === null) return { takenBack: 0, due: false };
+  const tz = campaignZone(c.timezone);
+  const clock = wallClock(now, tz);
+  const today = clock.date;
+  const nowMinute = Math.floor(clock.seconds / 60);
+  const dayStart = wallSecondsToUtc(today, 0, tz);
+  const dayEnd = wallSecondsToUtc(addDays(today, 1), 0, tz);
+
+  // 1. The backlog. A lead whose batch went by its time on an earlier day and still hasn't had its
+  // first email (none sent, none due by the end of today) was left behind by a day that was full:
+  // it goes back into the plan, and its slots go. A batch sent by hand (Send now) is left as it is.
+  const back = (
+    await db.query<{ id: string }>(
+      `select cl.id from mailcrm_campaign_lead cl
+         join mailcrm_lead l on l.id = cl.lead_id
+         join mailcrm_campaign c on c.id = cl.campaign_id
+         join mailcrm_campaign_batch b on b.id = cl.batch_id
+        where cl.campaign_id = $1
+          and b.released_at < $2 and b.released_by in ('time', 'existing')
+          and ${ELIGIBLE_SQL}
+          and not exists (select 1 from mailcrm_email_log e where e.campaign_id = cl.campaign_id and e.lead_id = cl.lead_id)
+          and not exists (select 1 from mailcrm_queue_slot s where s.campaign_lead_id = cl.id and s.scheduled_at < $3)`,
+      [campaignId, dayStart, dayEnd],
+    )
+  ).rows.map((r) => r.id);
+  if (back.length) await db.query('delete from mailcrm_queue_slot where campaign_lead_id = any($1::uuid[])', [back]);
+
+  // 2. The leads to cut: the taken-back ones and every lead of a batch not yet released, in the order
+  // they were added. Only those that can be sent to count toward a batch's size.
+  const leads = (
+    await db.query<{ id: string; ok: boolean }>(
+      `select cl.id, ${ELIGIBLE_SQL} as ok
+         from mailcrm_campaign_lead cl
+         join mailcrm_lead l on l.id = cl.lead_id
+         join mailcrm_campaign c on c.id = cl.campaign_id
+         left join mailcrm_campaign_batch b on b.id = cl.batch_id
+        where cl.campaign_id = $1 and ((b.id is not null and b.released_at is null) or cl.id = any($2::uuid[]))
+        order by cl.seq`,
+      [campaignId, back],
+    )
+  ).rows;
+
+  // The size a full day holds, kept as the campaign's batch size: Settings shows it, and it is the
+  // starting size if Auto is turned off.
+  const steady = autoBatchSize(
+    mailboxes.reduce((n, m) => n + steadyCapacity(m, c), 0),
+    stepWaits.length + 1,
+  );
+  if (steady >= 1) {
+    await db.query('update mailcrm_campaign set batch_size = $2 where id = $1 and batch_size <> $2', [campaignId, Math.min(steady, MAX_BATCH_SIZE)]);
+  }
+  if (!leads.length) return { takenBack: back.length, due: false };
+
+  // 3. The load already on the campaign's mailboxes: planned slots per local date (an overdue one
+  // counts on today, when it will go) and today's sends, plus what earlier campaigns of this pass
+  // have just planned.
+  const ids = mailboxes.map((m) => m.id);
+  const planned: LoadBook = new Map();
+  const sentToday = new Map<string, number>();
+  if (ids.length) {
+    const slots = await db.query<{ mailbox_id: string; d: string; n: number }>(
+      `select mailbox_id, to_char(greatest(scheduled_date, $2::date), 'YYYY-MM-DD') as d, count(*)::int as n
+         from mailcrm_queue_slot where mailbox_id = any($1::uuid[]) group by 1, 2`,
+      [ids, today],
+    );
+    for (const r of slots.rows) bookAdd(planned, r.mailbox_id, r.d, r.n);
+    const sent = await db.query<{ mailbox_id: string; n: number }>(
+      `select mailbox_id, count(*)::int as n from mailcrm_email_log
+        where mailbox_id = any($1::uuid[]) and sent_at >= $2 and sent_at < $3 group by 1`,
+      [ids, dayStart, dayEnd],
+    );
+    for (const r of sent.rows) sentToday.set(r.mailbox_id, r.n);
+  }
+  // A mailbox's sends on a date: its warm-up limit of that date (read as the planner reads it), held
+  // to its window; today, to what has been sent plus the grid minutes still ahead.
+  const capOf = (m: AutoMailbox, date: string): number => {
+    const limit = effectiveDailyLimit(rampOf(m), new Date(`${date}T00:00:00Z`));
+    const grid =
+      date === today
+        ? (sentToday.get(m.id) ?? 0) + windowSends(c.sending_hours_start, c.sending_hours_end, m.wait_minutes, nowMinute)
+        : windowSends(c.sending_hours_start, c.sending_hours_end, m.wait_minutes);
+    return Math.max(0, Math.min(limit, grid));
+  };
+  const capacityOn = (date: string) => mailboxes.reduce((n, m) => n + capOf(m, date), 0);
+  const loadOn = (date: string) =>
+    mailboxes.reduce(
+      (n, m) => n + bookGet(planned, m.id, date) + bookGet(projected, m.id, date) + (date === today ? (sentToday.get(m.id) ?? 0) : 0),
+      0,
+    );
+
+  // 4. The first day: today while the window is still open, and never before the day after the last
+  // batch went (one batch a day).
+  let firstDay = nowMinute < parseTime(c.sending_hours_end) ? today : addDays(today, 1);
+  const last = (
+    await db.query<{ at: Date | null }>('select max(released_at) as at from mailcrm_campaign_batch where campaign_id = $1', [campaignId])
+  ).rows[0]?.at;
+  if (last) {
+    const after = addDays(wallClock(last, tz).date, 1);
+    if (after > firstDay) firstDay = after;
+  }
+  const eligible = leads.map((l) => l.ok);
+  const plan = planAutoBatches({
+    leads: eligible.filter(Boolean).length,
+    firstDay,
+    sendingDays: c.sending_days,
+    stepWaits,
+    capacityOn,
+    loadOn,
+  });
+  // Leads none of which can be sent to still need a batch: one on the first day, which sends nothing.
+  const batches = plan.batches.length ? plan.batches : [{ date: sendingDayOnOrAfter(firstDay, c.sending_days), size: 0 }];
+  const time = windowStartLabel(c.sending_hours_start);
+  const slots: ScheduleEntry[] = batches.map((b) => (b.date ? { date: b.date, time } : null));
+
+  // 5. Cut and time the batches.
+  await recutOpenBatches(
+    db,
+    campaignId,
+    leads.map((l) => l.id),
+    cutByEligible(eligible, batches.map((b) => b.size)),
+    slots,
+    tz,
+  );
+
+  // 6. What this campaign adds goes into the shared book, spread over its mailboxes by their room,
+  // so a later campaign on the same mailbox plans around it. A paused campaign sends nothing, so
+  // it holds no room for itself.
+  if (!c.paused) {
+    for (const [date, n] of plan.added) {
+      const total = capacityOn(date);
+      if (total <= 0) continue;
+      for (const m of mailboxes) bookAdd(projected, m.id, date, (n * capOf(m, date)) / total);
+    }
+  }
+  const due = !c.paused && slots.some((sl) => sl !== null && localToInstant(sl, tz) <= now);
+  return { takenBack: back.length, due };
+}
+
+/**
+ * Re-plan the batches of every campaign with automatic batches, in priority order, in one
+ * transaction under the queue lock (the take-back deletes slots, and a rebuild must not plan them
+ * again meanwhile). Safe to run any number of times: the same state gives the same plan, and only
+ * what changed is written. A batch whose time has come goes at once.
+ */
+export async function replanAutoBatches(): Promise<{ campaigns: number; takenBack: number }> {
+  const now = await mailcrmNow();
+  let due = false;
+  const result = await transaction(async (db) => {
+    await holdQueueLock(db);
+    const campaigns = (
+      await db.query<{ id: string }>('select id from mailcrm_campaign where batch_auto order by priority, created_at, id')
+    ).rows;
+    const projected: LoadBook = new Map();
+    let takenBack = 0;
+    for (const { id } of campaigns) {
+      const r = await replanCampaign(db, id, now, projected);
+      takenBack += r.takenBack;
+      due ||= r.due;
+    }
+    return { campaigns: campaigns.length, takenBack };
+  });
+  if (result.takenBack) logger.info(result, 'MailCRM automatic batches took back leads left behind');
+  if (due) await requestBatchRelease();
+  return result;
+}
+
+registerJob('replan_auto_batches', async () => {
+  await replanAutoBatches();
+});
+
 // ---- The release sweep --------------------------------------------------------------------------
 
 const DUE_SQL = `
@@ -450,7 +785,11 @@ export async function releaseDueBatches(now?: Date): Promise<{ released: number 
     });
     if (ids.length) await requestReserveLeads(campaignId, ids);
   }
-  if (released) logger.info({ released }, 'MailCRM released campaign batches');
+  if (released) {
+    logger.info({ released }, 'MailCRM released campaign batches');
+    // The next automatic batch counts from the day this one went.
+    await requestAutoReplan('batches_released');
+  }
   return { released };
 }
 
@@ -476,13 +815,24 @@ const sweep = async () => {
   }
 };
 
+// Automatic batches are re-planned after every change that can move a send; hourly as well, so
+// a quiet campaign's plan moves on with the clock (a day that went by, a lead left behind).
+const REPLAN_MS = 60 * 60_000;
+let replanTimer: NodeJS.Timeout | null = null;
+const askForReplan = () =>
+  void requestAutoReplan('hourly').catch((err) => logger.warn({ err }, 'MailCRM could not queue the batch re-plan'));
+
 onMailcrmLifecycle({
   start: () => {
     void sweep();
     sweepTimer = setInterval(() => void sweep(), SWEEP_MS);
+    askForReplan();
+    replanTimer = setInterval(askForReplan, REPLAN_MS);
   },
   stop: () => {
     if (sweepTimer) clearInterval(sweepTimer);
     sweepTimer = null;
+    if (replanTimer) clearInterval(replanTimer);
+    replanTimer = null;
   },
 });

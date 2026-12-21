@@ -37,7 +37,7 @@ import {
 } from './pre-send-hook';
 import { recordLeadReply } from './replies';
 import { getSetting, SETTING } from './settings.service';
-import { isValidTimeZone, mailcrmNow, wallClock } from './time';
+import { isValidTimeZone, mailcrmNow, sendDayBounds, wallClock } from './time';
 import { injectTracking } from './tracking';
 import { SMTP_FAILURE_NOTIFY_THRESHOLD, sendFromMailbox } from './transport';
 
@@ -55,7 +55,7 @@ import { SMTP_FAILURE_NOTIFY_THRESHOLD, sendFromMailbox } from './transport';
  *   2. campaign paused                                                → keep
  *   3. the lead can't be sent to (verification, status, interest, a pause) → drop
  *   4. outside the campaign's days and hours                          → keep
- *   5. the mailbox's daily limit reached (UTC day)                    → keep, `daily_limit`
+ *   5. the mailbox's daily limit reached (the campaign's local day)   → keep, `daily_limit`
  *   6. less than the mailbox's wait since its last send (20 s slack)  → keep, `rate_limit`
  *   7. stop on reply and the lead replied                             → drop
  *   8. the mailbox has no password in MAILCRM_MAILBOXES               → keep
@@ -76,6 +76,8 @@ import { SMTP_FAILURE_NOTIFY_THRESHOLD, sendFromMailbox } from './transport';
  *  - Test mode never delivers: every send is simulated (Quickly delivered when the mailbox had a
  *    password, despite "simulate sends" in its own README).
  *  - `daily_limit` fires once per mailbox per day, not once per slot it holds back.
+ *  - The daily limit is counted on the campaign's local day, the day the planner fills; Quickly
+ *    counted the UTC day (2026-12-21, time.ts sendDayBounds).
  *  - Events go out after the commit they describe.
  */
 
@@ -192,7 +194,7 @@ interface HookGate {
 
 const done = (result: SendSlotResult, events: Emit[] = []): Prepared => ({ kind: 'done', result, events });
 
-// `daily_limit` once per mailbox per UTC day.
+// `daily_limit` once per mailbox per (campaign-local) day.
 const dailyLimitAnnounced = new Map<string, string>();
 // Transient failures in a row per mailbox, for `inbox.send_failing` (Quickly kept this in memory too).
 const failureRun = new Map<string, number>();
@@ -273,20 +275,21 @@ async function prepare(db: Db, slotId: string, now: Date, testMode: boolean, hoo
     return done('kept:outside_window');
   }
 
-  // 5. Daily limit, counted on the UTC day as Quickly does.
-  const dayStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
-  const dayEnd = new Date(dayStart.getTime() + 86_400_000);
+  // 5. Daily limit, counted on the campaign's own day: the day the planner filled (sendDayBounds).
+  // Quickly counted the UTC day, which held back a New York campaign's evening sends (2026-12-21).
+  const sendDay = sendDayBounds(now, tz);
   const sentToday = Number(
     (
       await db.query<{ n: string }>('select count(*) as n from mailcrm_email_log where mailbox_id = $1 and sent_at >= $2 and sent_at < $3', [
         mailbox.id,
-        dayStart,
-        dayEnd,
+        sendDay.start,
+        sendDay.end,
       ])
     ).rows[0]?.n ?? 0,
   );
-  if (sentToday >= effectiveDailyLimit(rampOf(mailbox), now)) {
-    const day = dayStart.toISOString().slice(0, 10);
+  // The warm-up limit of that local date, read as the planner reads it (planner.ts planMailbox).
+  if (sentToday >= effectiveDailyLimit(rampOf(mailbox), new Date(`${sendDay.date}T00:00:00Z`))) {
+    const day = sendDay.date;
     const events: Emit[] = [];
     if (dailyLimitAnnounced.get(mailbox.id) !== day) {
       dailyLimitAnnounced.set(mailbox.id, day);

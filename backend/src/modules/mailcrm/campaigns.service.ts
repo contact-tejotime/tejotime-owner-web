@@ -1,12 +1,12 @@
 import type { PoolClient } from 'pg';
 import { exec, many, one, transaction } from '../../db/pool';
 import { AppError, Errors } from '../../domain/errors';
-import { requestBatchRelease, resizeBatches, rezoneBatches } from './batches.service';
+import { autoBatchSizeFor, requestBatchRelease, resizeBatches, rezoneBatches } from './batches.service';
 import { ELIGIBLE_SQL } from './campaign-lead-status';
 import type { CreateCampaignInput, UpdateCampaignInput } from './campaigns.schemas';
 import { reconcilePersonalized } from './personalized';
 import { holdQueueLock } from './queue/lock';
-import { requestGlobalRecalc } from './queue/requests';
+import { requestAutoReplan, requestGlobalRecalc } from './queue/requests';
 
 /**
  * Campaigns (docs/mailcrm.md §Campaigns): Quickly's /api/campaigns CRUD with its stats, reorder,
@@ -32,8 +32,10 @@ export interface CampaignRow {
   send_first_as_text: boolean;
   send_all_as_text: boolean;
   custom_sequence_mode: 'wait_for_all' | 'asap';
-  /** Leads per batch (0060). */
+  /** Leads per batch (0060). While batch_auto is on, the re-plan keeps it at the automatic size. */
   batch_size: number;
+  /** Automatic batches (0064). */
+  batch_auto: boolean;
   created_at: Date;
   updated_at: Date;
 }
@@ -78,6 +80,7 @@ export interface CampaignDto {
   sendAllAsText: boolean;
   customSequenceMode: 'wait_for_all' | 'asap';
   batchSize: number;
+  batchAuto: boolean;
   createdAt: string;
   updatedAt: string;
   stats: CampaignStats;
@@ -206,6 +209,7 @@ function toDto(c: CampaignRow, mailboxIds: string[], stats?: CampaignStats): Cam
     sendAllAsText: c.send_all_as_text,
     customSequenceMode: c.custom_sequence_mode,
     batchSize: c.batch_size,
+    batchAuto: c.batch_auto,
     createdAt: c.created_at.toISOString(),
     updatedAt: c.updated_at.toISOString(),
     stats: stats ?? { ...EMPTY_STATS },
@@ -347,8 +351,8 @@ export async function createCampaign(input: CreateCampaignInput): Promise<Campai
       `insert into mailcrm_campaign
          (name, paused, priority, sending_days, sending_hours_start, sending_hours_end, timezone, stop_on_reply,
           track_opens, track_clicks, add_unsubscribe_header, add_one_click_unsubscribe,
-          send_first_as_text, send_all_as_text, custom_sequence_mode, batch_size)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+          send_first_as_text, send_all_as_text, custom_sequence_mode, batch_size, batch_auto)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
        returning id`,
       [
         input.name,
@@ -367,6 +371,7 @@ export async function createCampaign(input: CreateCampaignInput): Promise<Campai
         input.sendAllAsText,
         input.customSequenceMode,
         input.batchSize,
+        input.batchAuto,
       ],
     );
     await setMailboxes(client, rows[0].id, input.mailboxIds);
@@ -395,11 +400,16 @@ const SIMPLE_COLUMNS: Array<[keyof UpdateCampaignInput, string]> = [
  * Batches (0060): a new batch size cuts the leads of batches not yet sent again; a new time zone
  * keeps those batches at the same local times; and Start / Resume asks for a release pass at once,
  * so a batch whose time came while the campaign was paused goes now, not at the next minute.
+ *
+ * Automatic batches (0064): while `batchAuto` is on the batch size cuts nothing (the re-plan works
+ * it out); switching it on asks for a re-plan; switching it off keeps the batches as they are and
+ * the size Auto worked out.
  */
 export async function updateCampaign(id: string, patch: UpdateCampaignInput): Promise<CampaignDto> {
   const reasons: string[] = [];
   let modeChanged = false;
   let resumed = false;
+  let autoOn = false;
   await transaction(async (client) => {
     const current = await campaignRow(id, client);
     const start = patch.sendingHoursStart ?? current.sending_hours_start;
@@ -452,17 +462,29 @@ export async function updateCampaign(id: string, patch: UpdateCampaignInput): Pr
       set('timezone', patch.timezone);
       if (patch.timezone !== current.timezone) reasons.push('campaign_timezone');
     }
-    if (patch.batchSize !== undefined) set('batch_size', patch.batchSize);
+    // Automatic batches (0064). Turned off without a size of its own, the campaign keeps the size
+    // Auto worked out, so a form sending its old size doesn't bring back batches that don't fit.
+    const autoAfter = patch.batchAuto ?? current.batch_auto;
+    if (patch.batchAuto !== undefined) set('batch_auto', patch.batchAuto);
+    autoOn = autoAfter && !current.batch_auto;
+    let manualSize = patch.batchSize;
+    if (current.batch_auto && !autoAfter) {
+      const auto = await autoBatchSizeFor(client, id);
+      if (auto >= 1 && (manualSize === undefined || manualSize === current.batch_size)) manualSize = auto;
+    }
+    if (manualSize !== undefined && !autoAfter) set('batch_size', manualSize);
     if (sets.length) {
       params.push(id);
       await client.query(`update mailcrm_campaign set ${sets.join(', ')}, updated_at = now() where id = $${params.length}`, params);
     }
     if (modeChanged) await reconcilePersonalized(client, id);
     if (patch.timezone !== undefined && patch.timezone !== current.timezone) await rezoneBatches(client, id, current.timezone, patch.timezone);
-    // After the update, so the batches are cut at the new size.
-    if (patch.batchSize !== undefined && patch.batchSize !== current.batch_size) await resizeBatches(client, id, patch.batchSize);
+    // After the update, so the batches are cut at the new size. Never while Auto plans them.
+    if (!autoAfter && manualSize !== undefined && manualSize !== current.batch_size) await resizeBatches(client, id, manualSize);
   });
   if (reasons.length) await requestGlobalRecalc(reasons.join(','));
+  // A rebuild asks for the re-plan when it ends; without one, ask now.
+  if (autoOn && !reasons.length) await requestAutoReplan('batch_auto_on');
   if (resumed) await requestBatchRelease();
   return getCampaign(id);
 }
@@ -479,10 +501,10 @@ export async function duplicateCampaign(id: string): Promise<CampaignDto> {
       `insert into mailcrm_campaign
          (name, paused, sending_days, sending_hours_start, sending_hours_end, timezone, stop_on_reply,
           track_opens, track_clicks, add_unsubscribe_header, add_one_click_unsubscribe,
-          send_first_as_text, send_all_as_text, custom_sequence_mode, batch_size)
+          send_first_as_text, send_all_as_text, custom_sequence_mode, batch_size, batch_auto)
        select left(name || ' (Copy)', 200), true, sending_days, sending_hours_start, sending_hours_end, timezone, stop_on_reply,
               track_opens, track_clicks, add_unsubscribe_header, add_one_click_unsubscribe,
-              send_first_as_text, send_all_as_text, custom_sequence_mode, batch_size
+              send_first_as_text, send_all_as_text, custom_sequence_mode, batch_size, batch_auto
          from mailcrm_campaign where id = $1
        returning id`,
       [c.id],

@@ -102,7 +102,8 @@ const same = (a, b) => {
 
 async function newCampaign(label, extra = {}) {
   const c = must(
-    await api('POST', '/campaigns', { body: { name: `${label} ${run}`, mailboxIds: [box.id], sendingDays: [FAR_DAY], timezone: 'UTC', ...extra } }),
+    // Batches by hand: automatic batches (0064) are smoke-mailcrm-batches.mjs's.
+    await api('POST', '/campaigns', { body: { name: `${label} ${run}`, mailboxIds: [box.id], sendingDays: [FAR_DAY], timezone: 'UTC', batchAuto: false, ...extra } }),
     201,
     `create campaign ${label}`,
   );
@@ -255,6 +256,7 @@ async function campaignDefaults() {
   ok(c.stopOnReply === true && c.trackOpens === false && c.trackClicks === false, 'stop on reply on, open and click tracking off');
   ok(c.addUnsubscribeHeader === true && c.addOneClickUnsubscribe === true && c.sendFirstAsText === false && c.sendAllAsText === false, 'both unsubscribe headers on, HTML allowed');
   ok(c.customSequenceMode === 'wait_for_all' && c.priority === 0 && c.paused === false && c.timezone === null, 'waits for all custom emails, priority 0, not paused, no time zone');
+  ok(c.batchAuto === true, 'it plans its batches automatically (0064)');
   ok(c.publicId !== null && c.publicId !== undefined && c.stats?.enrolled === 0 && Array.isArray(c.mailboxIds), 'it has a public id, empty stats and a mailbox list');
   const refused = [
     ['no sending day', { sendingDays: [] }],
@@ -746,7 +748,7 @@ async function searchAndRemove() {
 async function exportCsv() {
   console.log('\nExport');
   const name = `Exp/ört ${run} – a long campaign name`;
-  const X = must(await api('POST', '/campaigns', { body: { name, mailboxIds: [box.id], sendingDays: [FAR_DAY], timezone: 'UTC' } }), 201, 'create the export campaign');
+  const X = must(await api('POST', '/campaigns', { body: { name, mailboxIds: [box.id], sendingDays: [FAR_DAY], timezone: 'UTC', batchAuto: false } }), 201, 'create the export campaign');
   created.push(X.id);
   await newStep(X.id, { subject: 'X', body: 'X' });
   must(

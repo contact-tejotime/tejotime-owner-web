@@ -2424,6 +2424,8 @@
         "textIgnoresHtml": "Steps written as HTML are sent as plain text where these options apply.",
         "trackingMakesHtml": "Tracking is on, so plain-text steps are sent as HTML to carry the pixel and tracked links."
       },
+      "batchAuto": "Plan batches automatically",
+      "batchAutoHint": "Each batch's size and day are worked out from the mailboxes' daily limits and the number of steps, so a day's first emails and follow-ups together stay within the limit. The Batches tab shows the figures. Untick to type a size and set times by hand.",
       "batchSize": "Leads per batch",
       "batchSizeHint": "Leads you add are cut into batches of this many, one batch per sending day at the window start. Change a batch's time on the Batches tab. A new size cuts again only the batches not yet sent.",
       "priority": "Priority",
@@ -2462,6 +2464,13 @@
     "batches": {
       "size": "Batches of {n} leads · times in {zone}.",
       "changeSize": "Change size",
+      "sizeAuto": "Automatic batches of up to {n} leads: {limit} emails a day, 10% kept free, ÷ {count} emails per lead · times in {zone}.",
+      "sizeAutoOne": "Automatic batches of up to {n} leads: {limit} emails a day, 10% kept free, 1 email per lead · times in {zone}.",
+      "autoSettings": "Settings",
+      "autoNoSteps": "Write the first email on Sequences: automatic batches are planned from the steps.",
+      "autoNoCapacity": "No mailbox of this campaign can send, so no batch has a time. Add a mailbox, or resume a paused one, and the batches are planned again.",
+      "emptyAuto": "No leads yet. Leads you add are cut into batches that fit the mailboxes' daily limit, one batch per sending day.",
+      "howItWorksAuto": "A batch goes on the first sending day on which all its emails, the first and every follow-up, fit within the daily limit with 10% kept free, so no day is planned over the limit. The plan is redone whenever leads, steps, mailboxes or limits change. A lead whose batch went on an earlier day and still hasn't had its first email goes back into the plan.",
       "next": "Next: Batch {n}, {when}",
       "nextManual": "Next: Batch {n}, Manual (Send now)",
       "when": "{date}, {time}",

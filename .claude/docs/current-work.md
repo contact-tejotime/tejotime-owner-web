@@ -1,6 +1,6 @@
 # Current work
 
-**Last updated:** 2026-12-15 · branch `paypal`.
+**Last updated:** 2026-12-21 · branch `paypal`.
 
 This is the living document. Update it when the state of play changes; the other five docs describe
 the system as designed, this one describes where it actually is.
@@ -8,6 +8,39 @@ the system as designed, this one describes where it actually is.
 ---
 
 ## 1. What is in flight
+
+### MailCRM automatic batches and the sender's day (2026-12-21, on `paypal`, uncommitted)
+
+- **Why:** the owner's "Multi Intro Campaign" (16,509 leads, 5 steps two days apart, one mailbox at 990 a
+  day) in batches of 500 a day meant 2,500 emails a day: Batch 4 stalled at 443/500, Batch 5 at 0/500.
+  The owner picked all four recommended answers: even daily batches, re-batch the stalled leads, an Auto
+  switch on by default, and fix the sender's day.
+- **Built** (0064, docs/mailcrm.md §5A.8, §5A.2):
+  - `batch-schedule.ts`: pure `planAutoBatches` (capacity − 10% ÷ emails per lead, one a sending day,
+    a batch on the first day its whole chain fits, Manual when nothing does), `cutByEligible`,
+    `windowSends`.
+  - `batches.service.ts`: job `replan_auto_batches` (take-back, load, plan, `recutOpenBatches`),
+    `BATCH_AUTO` on a time edit, `auto` on `GET …/batches`. Asked for by `queue/recalc.ts`,
+    `afterEnroll`, the release sweep, Auto on, start and hourly.
+  - `campaigns.*`: `batchAuto` on create / update / duplicate; Auto off keeps the last automatic size.
+  - `send-worker.ts` check 5 on the campaign's local day (`sendDayBounds`, `time.ts`).
+  - Panel: the "Plan batches automatically" checkbox (`CampaignForm.tsx`), the Batches tab's automatic
+    header, notes and hidden pencil (`CampaignBatches.tsx`), strings in `i18n/en.json`.
+- **Tests (2026-12-21, throwaway Docker Postgres `postgres:16-alpine` + API on 8081, all 64 migrations):**
+  - backend `npm test`: 94 files / 1475 tests passing; `tsc`: only the 4 known TS2493 errors;
+  - panel `tsc`, lint (0 errors; the 33 warnings are in files not touched), `npm run build`;
+  - `smoke-mailcrm-send.mjs` `SMOKE_ONLY=sender-day`: 6 passed / 2 failed on the old sender, 8/8 on the
+    fix;
+  - `smoke-mailcrm-batches.mjs`: 54/54 (the 21 new automatic checks and every manual one).
+  - `smoke-mailcrm-campaigns.mjs`: 209/209 (with the new default `batchAuto: true` check);
+  - `smoke-mailcrm-send.mjs` full run: 101/101 on a fresh API. A first full run had the new check
+    later in the script and failed it (99/2): the run's UTC campaigns' sends from 00:00 UTC tomorrow
+    fall on 23:00 today on the check's UTC−1 clock and took its room. It now runs right after SETUP.
+  - **Not run:** `smoke-mailcrm-tracking.mjs` and `smoke-mailcrm-ops.mjs` (only `batchAuto: false` added to
+    their campaigns); no browser check of the panel's checkbox and Batches header.
+- **Deploy:** run 0064 (re-runnable), then the backend, then the admin panel. No env change. 0064 turns
+  Auto on for every campaign: the first re-plan re-cuts Multi Intro to 178 a day and takes back the 557
+  stalled leads; the first new batch may start a few days out while Batches 1–3's follow-ups drain.
 
 ### TSB-23 extras and TSB-24: the AI's decision in the WACRM inbox, interested stores, MailCRM "Needs reply" (2026-12-15, on `paypal`)
 

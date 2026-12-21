@@ -2,6 +2,9 @@ import express from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  autoBatchSize,
+  batchChain,
+  cutByEligible,
   firstBatchSlot,
   localToInstant,
   mailcrmBatchStatus,
@@ -9,10 +12,17 @@ import {
   newBatchSlots,
   nextSendingSlot,
   parseSlot,
+  planAutoBatches,
   planBatches,
   rescheduleRestOnSendingDays,
+  usablePerDay,
+  windowSends,
+  windowStartLabel,
+  type AutoPlan,
   type BatchContext,
 } from '../../src/modules/mailcrm/batch-schedule';
+import { createCampaignSchema, updateCampaignSchema } from '../../src/modules/mailcrm/campaigns.schemas';
+import { addDays, sendDayBounds } from '../../src/modules/mailcrm/time';
 
 /**
  * MailCRM campaign batches (0060, owner 2026-12-14; docs/mailcrm.md §5A.7).
@@ -22,6 +32,11 @@ import {
  *   - The routes with the database stubbed: strict bodies, a half-set time, a batch already sent
  *     (409 BATCH_RELEASED), Send now on a campaign not running (409 CAMPAIGN_NOT_RUNNING), another
  *     campaign's batch (404), and what Send now and "reschedule the rest" write.
+ *   - Automatic batches (0064, owner 2026-12-21; §5A.8): the plan that keeps a day's first emails and
+ *     follow-ups within the limit, the owner's own campaign (16,509 leads, 5 steps 2 days apart, 990
+ *     a day) among them; a time edit refused while Auto plans (409 BATCH_AUTO); the figures the
+ *     Batches tab shows.
+ *   - The sender's day (time.ts sendDayBounds): the campaign's local day, not the UTC day.
  * The real SQL end to end: scripts/smoke-mailcrm-batches.mjs.
  */
 
@@ -128,6 +143,155 @@ describe('MailCRM batch schedule rules', () => {
   });
 });
 
+// ---- Automatic batches (0064) ------------------------------------------------------------------
+
+const EVERY_DAY = [0, 1, 2, 3, 4, 5, 6];
+
+/** Every date the plan sends on, with the sends it adds there. */
+const addedOn = (plan: AutoPlan) => [...plan.added.entries()].sort(([a], [b]) => a.localeCompare(b));
+
+describe('MailCRM automatic batches', () => {
+  it('a full day holds 5 batches of a 5-step campaign: 990 a day, 10% kept free, is 178 a batch', () => {
+    expect(usablePerDay(990)).toBe(891);
+    expect(autoBatchSize(990, 5)).toBe(178);
+    expect(autoBatchSize(990, 0)).toBe(0);
+    expect(autoBatchSize(0, 5)).toBe(0);
+  });
+
+  it("the owner's campaign: 16,509 leads, 5 steps 2 days apart, 990 a day: 178 a day, every day within the limit", () => {
+    const plan = planAutoBatches({
+      leads: 16_509,
+      firstDay: '2026-12-21',
+      sendingDays: EVERY_DAY,
+      stepWaits: [2, 2, 2, 2],
+      capacityOn: () => 990,
+      loadOn: () => 0,
+    });
+    // 92 batches of 178 and the last of the 133 left, one a day from the 21st.
+    expect(plan.batches).toHaveLength(93);
+    expect(plan.batches.slice(0, 92).every((b) => b.size === 178)).toBe(true);
+    expect(plan.batches[92]).toEqual({ date: '2027-03-23', size: 133 });
+    plan.batches.forEach((b, i) => expect(b.date).toBe(addDays('2026-12-21', i)));
+    expect(plan.batches.reduce((n, b) => n + b.size, 0)).toBe(16_509);
+    // No day over 891; once five batches overlap, a day sends exactly 5 × 178.
+    const days = addedOn(plan);
+    expect(Math.max(...days.map(([, n]) => n))).toBe(890);
+    expect(new Map(days).get('2026-12-29')).toBe(890);
+    expect(new Map(days).get('2026-12-21')).toBe(178);
+    // Every email of every lead is planned: 16,509 × 5.
+    expect(days.reduce((n, [, x]) => n + x, 0)).toBe(16_509 * 5);
+  });
+
+  it('500 a day, as before, would have needed 2,500 a day: the plan never makes such a day', () => {
+    const plan = planAutoBatches({ leads: 2_000, firstDay: '2026-12-21', sendingDays: EVERY_DAY, stepWaits: [2, 2, 2, 2], capacityOn: () => 990, loadOn: () => 0 });
+    expect(plan.batches.every((b) => b.size <= 178)).toBe(true);
+    expect(Math.max(...addedOn(plan).map(([, n]) => n))).toBeLessThanOrEqual(891);
+  });
+
+  it('a chain counts sending days only, as the planner does: Mon–Fri skips the weekend', () => {
+    expect(batchChain('2026-12-18', [2, 2], MON_FRI)).toEqual(['2026-12-18', '2026-12-22', '2026-12-24']);
+    expect(batchChain('2026-12-21', [0, 3], MON_FRI)).toEqual(['2026-12-21', '2026-12-21', '2026-12-24']);
+    const plan = planAutoBatches({ leads: 400, firstDay: '2026-12-19', sendingDays: MON_FRI, stepWaits: [2], capacityOn: () => 100, loadOn: () => 0 });
+    // Saturday is not a sending day: Monday first, 45 a batch (90 ÷ 2).
+    expect(plan.batches.map((b) => b.date)).toEqual(['2026-12-21', '2026-12-22', '2026-12-23', '2026-12-24', '2026-12-25', '2026-12-28', '2026-12-29', '2026-12-30', '2026-12-31']);
+    expect(plan.batches.map((b) => b.size)).toEqual([45, 45, 45, 45, 45, 45, 45, 45, 40]);
+    expect([...plan.added.keys()].every((d) => MON_FRI.includes((new Date(`${d}T00:00:00Z`).getUTCDay() + 6) % 7))).toBe(true);
+  });
+
+  it('days already full (Batches 1–5 still sending) push batches later; a day is never taken over the limit', () => {
+    // 990 planned on the 21st–23rd, 700 on the 24th–25th, 400 on the 26th–27th, then nothing.
+    const existing: Record<string, number> = {
+      '2026-12-21': 990, '2026-12-22': 990, '2026-12-23': 990,
+      '2026-12-24': 700, '2026-12-25': 700, '2026-12-26': 400, '2026-12-27': 400,
+    };
+    const plan = planAutoBatches({
+      leads: 3_000,
+      firstDay: '2026-12-21',
+      sendingDays: EVERY_DAY,
+      stepWaits: [2, 2, 2, 2],
+      capacityOn: () => 990,
+      loadOn: (d) => existing[d] ?? 0,
+    });
+    // The first batch whose five days all have room goes on the 24th: 700 + 178 = 878 there.
+    expect(plan.batches[0]).toEqual({ date: '2026-12-24', size: 178 });
+    for (const [d, n] of plan.added) {
+      expect(n === 0 || (existing[d] ?? 0) + n <= 891).toBe(true);
+    }
+    // Nothing on the full days.
+    expect(plan.added.get('2026-12-21')).toBeUndefined();
+    expect(plan.added.get('2026-12-23')).toBeUndefined();
+    // One batch a day at most.
+    expect(new Set(plan.batches.map((b) => b.date)).size).toBe(plan.batches.length);
+  });
+
+  it('during warm-up the early batches are smaller by themselves, and grow with the limit', () => {
+    const ramp = (d: string) => Math.min(990, 100 + 50 * Math.round((Date.parse(`${d}T00:00:00Z`) - Date.parse('2026-12-21T00:00:00Z')) / 86_400_000));
+    const plan = planAutoBatches({ leads: 5_000, firstDay: '2026-12-21', sendingDays: EVERY_DAY, stepWaits: [2, 2, 2, 2], capacityOn: ramp, loadOn: () => 0 });
+    // Day 1 allows 100, so 90 usable ÷ 5 = 18.
+    expect(plan.batches[0]).toEqual({ date: '2026-12-21', size: 18 });
+    expect(Math.max(...plan.batches.map((b) => b.size))).toBe(178);
+    for (const [d, n] of plan.added) expect(n).toBeLessThanOrEqual(usablePerDay(ramp(d)));
+  });
+
+  it('no mailbox can send: every lead waits in one Manual batch rather than on a made-up date', () => {
+    const plan = planAutoBatches({ leads: 700, firstDay: '2026-12-21', sendingDays: EVERY_DAY, stepWaits: [2, 2], capacityOn: () => 0, loadOn: () => 0 });
+    expect(plan.batches).toEqual([{ date: null, size: 700 }]);
+    expect(plan.added.size).toBe(0);
+  });
+
+  it('the last batch takes what is left; no leads, no batches', () => {
+    const plan = planAutoBatches({ leads: 400, firstDay: '2026-12-21', sendingDays: EVERY_DAY, stepWaits: [2, 2, 2, 2], capacityOn: () => 990, loadOn: () => 0 });
+    expect(plan.batches.map((b) => b.size)).toEqual([178, 178, 44]);
+    expect(planAutoBatches({ leads: 0, firstDay: '2026-12-21', sendingDays: EVERY_DAY, stepWaits: [], capacityOn: () => 990, loadOn: () => 0 }).batches).toEqual([]);
+  });
+
+  it('a 0-day wait puts two emails on one day: a batch is half a day', () => {
+    const plan = planAutoBatches({ leads: 1_000, firstDay: '2026-12-21', sendingDays: EVERY_DAY, stepWaits: [0], capacityOn: () => 990, loadOn: () => 0 });
+    expect(plan.batches.slice(0, 2)).toEqual([
+      { date: '2026-12-21', size: 445 },
+      { date: '2026-12-22', size: 445 },
+    ]);
+    expect(plan.added.get('2026-12-21')).toBe(890);
+  });
+
+  it('a batch counts only the leads that can be sent to; the others ride along where they fall', () => {
+    expect(cutByEligible([true, false, true, true, false, true], [2, 2])).toEqual([0, 0, 0, 1, 1, 1]);
+    // More leads than the sizes hold: the last batch takes the rest.
+    expect(cutByEligible([true, true, true], [1, 1])).toEqual([0, 1, 1]);
+    expect(cutByEligible([false, false], [])).toEqual([0, 0]);
+  });
+
+  it("a mailbox's window holds window ÷ wait + 1 sends; today, only the grid minutes still ahead", () => {
+    expect(windowSends('09:00', '17:00', 5)).toBe(97);
+    expect(windowSends('00:00', '24:00', 1)).toBe(1440);
+    // 16:58: the 17:00 send is still ahead. 17:00: nothing left.
+    expect(windowSends('09:00', '17:00', 5, 16 * 60 + 58)).toBe(1);
+    expect(windowSends('09:00', '17:00', 5, 17 * 60)).toBe(0);
+    // Before the window opens, the whole day.
+    expect(windowSends('09:00', '17:00', 5, 6 * 60)).toBe(97);
+    expect(windowStartLabel('9:05')).toBe('09:05');
+  });
+
+  it('batchAuto is on by default for a new campaign, and a boolean only', () => {
+    expect(createCampaignSchema.parse({ name: 'A', mailboxIds: [], sendingDays: [0], sendingHoursStart: '09:00', sendingHoursEnd: '17:00' }).batchAuto).toBe(true);
+    expect(updateCampaignSchema.parse({ batchAuto: false }).batchAuto).toBe(false);
+    expect(updateCampaignSchema.safeParse({ batchAuto: 'yes' }).success).toBe(false);
+  });
+});
+
+describe("MailCRM sender's day", () => {
+  it("is the campaign's local day: 20:30 in New York is still that day, though UTC has moved on", () => {
+    // Sun 20 Dec 2026, 20:30 EST = Mon 21 Dec 01:30 UTC.
+    const b = sendDayBounds(new Date('2026-12-21T01:30:00Z'), 'America/New_York');
+    expect(b.date).toBe('2026-12-20');
+    expect(b.start.toISOString()).toBe('2026-12-20T05:00:00.000Z');
+    expect(b.end.toISOString()).toBe('2026-12-21T05:00:00.000Z');
+    // Across the change to summer time the day is 23 hours long.
+    const dst = sendDayBounds(new Date('2027-03-14T12:00:00Z'), 'America/New_York');
+    expect(dst.end.getTime() - dst.start.getTime()).toBe(23 * 3_600_000);
+  });
+});
+
 // ---- Routes ---------------------------------------------------------------------------------------
 
 const { many, one, exec, transaction } = vi.hoisted(() => ({
@@ -173,7 +337,16 @@ const CL1 = '55555555-5555-4555-8555-555555555555';
 const NOW = ist('2026-12-14', '08:00');
 
 interface Fake {
-  campaign: { id: string; paused: boolean; batch_size: number; timezone: string | null; sending_days: number[]; sending_hours_start: string } | null;
+  campaign: {
+    id: string;
+    paused: boolean;
+    batch_size: number;
+    batch_auto: boolean;
+    timezone: string | null;
+    sending_days: number[];
+    sending_hours_start: string;
+    sending_hours_end: string;
+  } | null;
   batch: { id: string; batch_no: number; scheduled_at: Date | null; released_at: Date | null; released_by: string | null } | null;
   later: Array<{ id: string; batch_no: number; scheduled_at: Date | null; released_at: null; released_by: null }>;
   everSent: boolean;
@@ -220,7 +393,16 @@ describe('MailCRM batch routes', { timeout: 60_000 }, () => {
     vi.useFakeTimers({ toFake: ['Date'], now: NOW });
     writes = [];
     fake = {
-      campaign: { id: CAMPAIGN, paused: false, batch_size: 500, timezone: IST, sending_days: MON_FRI, sending_hours_start: '09:00' },
+      campaign: {
+        id: CAMPAIGN,
+        paused: false,
+        batch_size: 500,
+        batch_auto: false,
+        timezone: IST,
+        sending_days: MON_FRI,
+        sending_hours_start: '09:00',
+        sending_hours_end: '17:00',
+      },
       batch: { id: BATCH, batch_no: 2, scheduled_at: null, released_at: null, released_by: null },
       later: [],
       everSent: true,
@@ -335,5 +517,39 @@ describe('MailCRM batch routes', { timeout: 60_000 }, () => {
     const paused = await call('patch', `/campaigns/${CAMPAIGN}/batches/${BATCH}`, { date: '2026-12-14', time: '07:59' });
     expect(paused.status).toBe(200);
     expect(release()).toEqual([]);
+  });
+
+  it('while Auto plans the batches, a time edit is refused (409 BATCH_AUTO); Send now still works', async () => {
+    fake.campaign!.batch_auto = true;
+    const edit = await call('patch', `/campaigns/${CAMPAIGN}/batches/${BATCH}`, { date: '2026-12-15', time: '09:00' });
+    expect(edit.status).toBe(409);
+    expect(edit.body.error.code).toBe('BATCH_AUTO');
+    expect(writes).toHaveLength(0);
+    const send = await call('post', `/campaigns/${CAMPAIGN}/batches/${BATCH}/send`);
+    expect(send.status).toBe(200);
+  });
+
+  it('the Batches tab gets the figures the automatic size comes from', async () => {
+    fake.campaign = { ...fake.campaign!, batch_auto: true, sending_days: EVERY_DAY, sending_hours_start: '00:00', sending_hours_end: '24:00' };
+    many.mockImplementation(async (sql: string) => {
+      if (/from mailcrm_campaign_mailbox cm join mailcrm_mailbox m/.test(sql)) {
+        return [{ id: 'm1', max_per_day: 990, wait_minutes: 1, ramp_up_enabled: false, ramp_up_start: 1, ramp_up_step: 1, ramp_up_started_at: null, ramp_up_paused_at: null, paused: false, created_at: new Date() }];
+      }
+      if (/select wait_days from mailcrm_step/.test(sql)) return [0, 2, 2, 2, 2].map((wait_days) => ({ wait_days }));
+      return [];
+    });
+    const r = await call('get', `/campaigns/${CAMPAIGN}/batches`);
+    expect(r.status).toBe(200);
+    expect(r.body.auto).toEqual({ on: true, batchSize: 178, dailyLimit: 990, usablePerDay: 891, emailsPerLead: 5 });
+    // A 5-minute gap fits only 288 sends in the day (00:00 to 23:59): the window, not the limit, decides.
+    many.mockImplementation(async (sql: string) => {
+      if (/from mailcrm_campaign_mailbox cm join mailcrm_mailbox m/.test(sql)) {
+        return [{ id: 'm1', max_per_day: 990, wait_minutes: 5, ramp_up_enabled: false, ramp_up_start: 1, ramp_up_step: 1, ramp_up_started_at: null, ramp_up_paused_at: null, paused: false, created_at: new Date() }];
+      }
+      if (/select wait_days from mailcrm_step/.test(sql)) return [0, 2, 2, 2, 2].map((wait_days) => ({ wait_days }));
+      return [];
+    });
+    const slow = await call('get', `/campaigns/${CAMPAIGN}/batches`);
+    expect(slow.body.auto).toMatchObject({ dailyLimit: 288, batchSize: 51 });
   });
 });

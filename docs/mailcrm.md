@@ -56,6 +56,8 @@ the admin sidebar directly under WACRM.
 | Leads | **CSV import and manual entry only.** |
 | Start | **A campaign sends only after Start (2026-12-11).** The panel creates a campaign paused, shown as "Not started": leads added then wait, with no queue slot and no email, until Start (`paused: false`) queues them. Since 2026-12-14 Start queues each batch at its time (the row below), not every lead at once. A duplicate is created not started too. The API's own default for a new campaign stays unpaused, as in Quickly, for API-key, MCP and n8n clients (§8). |
 | Batches | **Every campaign sends in batches (2026-12-14), like WACRM Campaigns.** Leads are cut into batches of the campaign's batch size (**500** by default, 1–10,000, editable per campaign) in the order they were added. Each batch has a **date and time**, by default the campaign's window start, one batch per **sending day**; or none, **Manual**: it waits for **Send now**. A batch's time is when its leads may get their first email; they then go at the mailbox's pace. There is no switch: a campaign that had leads before became one batch that has already gone. WACRM's "By hand" was renamed **Manual** the same day (§5A.7). |
+| Automatic batches | **On by default (2026-12-21).** A 16,509-lead campaign with 5 steps two days apart, on one mailbox allowed 990 a day, was cut into batches of 500, one a day. Every lead gets 5 emails, so that is 2,500 emails a day: Batch 4 stalled at 443 of 500 and Batch 5 at 0, and the backlog grew. Now a campaign's batches are sized and timed from its mailboxes' daily limits and its number of steps: **batch size = (daily limit − 10%) ÷ emails per lead** (990 → 891 → 178), one batch a sending day, and a batch whose emails don't all fit goes on the first day they do. Leads of a batch that went on an earlier day and never got their first email are taken back into the plan. **Plan batches automatically** (Settings, New campaign) turns it off: the typed size and editable times, as before. The owner chose all four on 2026-12-21: the even daily rule, re-batching the stalled leads, the switch on by default, and the sender's day fix below (§5A.8). |
+| The sender's day | **The campaign's local day (2026-12-21).** The sender counted a mailbox's daily limit on the UTC day, while the planner fills the campaign's own day. On New York time, sends after 19:00 counted toward the next UTC day, so the limit could fill early and hold mail planned for that day. Both now count the same day (§5A.2 check 5). |
 | Tracking links | **The app address only (2026-12-11).** Every email's open pixel, tracked links and unsubscribe link use the API's own public address. Quickly's Beacon relay and DNS setup (a tracking hostname per mailbox) were removed: the emails come from tejotime.com and the API is already public on HTTPS under it (§5E.3). |
 | Mail scanners | **Not counted (2026-12-11).** Two mail services open and click with nobody behind them. Google's scanner loads the pixel as an email reaches Gmail, and Zoho follows the links in every reply that lands in the mailbox (the reply quotes our email). Quickly counted both, so each made an "Email opened" or "Link clicked" that nobody caused. They still get the pixel or the page; the open or click just isn't recorded (§5A.3). |
 | Inbox | **The name (2026-12-11).** The screen Quickly calls the Unibox is the **Inbox**: the tab, its address (`/mailcrm/inbox`; the old `/mailcrm/unibox` redirects, `?thread=` kept), every string, the API-key area's label and the n8n node's resource and operation names. The code, the API paths (`/admin/mailcrm/unibox/*`, `/mailcrm-api/unibox/*`), the API-key scope `unibox`, the n8n values and the live events (`unibox.*`) keep `unibox`, so keys, workflows and MCP clients made before still work. |
@@ -303,7 +305,7 @@ second.
   | 2 | Campaign paused | keep |
   | 3 | Lead can't be sent to (verification, status, interest, a pause) | drop |
   | 4 | Outside the window | keep |
-  | 5 | Daily cap reached (UTC day) | keep, `daily_limit` |
+  | 5 | Daily cap reached (the campaign's local day, since 2026-12-21) | keep, `daily_limit` |
   | 6 | Less than the mailbox's wait since its last send (20 s slack) | keep, `rate_limit` |
   | 7 | Stop on reply, and the lead replied | drop |
   | 8 | No password in `MAILCRM_MAILBOXES` | keep |
@@ -330,6 +332,11 @@ second.
     settled at the next start, never resent.
   - Events fire only after the commit they describe.
   - `daily_limit` fires once per mailbox per day.
+  - **The daily cap's day is the campaign's** (2026-12-21): Quickly counts the UTC day. The sends from
+    local midnight to the next, in the campaign's zone (`sendDayBounds`, `time.ts`), with the warm-up
+    limit of that local date, which is the day the planner fills (`preseed`). With the UTC day, a New
+    York campaign's evening sends counted toward the next day, so the cap filled early and held mail
+    the planner had put on that day. `daily_limit` is announced once per mailbox per local day.
 - **Events** (`events.ts`): the list webhooks and notifications will subscribe to in Phases 5–6.
 
 ### 5A.3 Tracking and unsubscribe (`tracking.routes.ts`, public, rate-limited per IP)
@@ -457,6 +464,10 @@ A port of Quickly's `queue_audit.py` and `docs/QUEUE_FAILSAFE.md`.
 A campaign's leads are cut into **batches**, and each batch has its own date and time, as in WACRM
 Campaigns (docs/wacrm.md §8a). The owner asked for it for a 32,824-lead list on one Zoho mailbox:
 Start used to plan every lead at once.
+
+> **Since 2026-12-21 a campaign's batches are planned automatically** (§5A.8), unless **Plan batches
+> automatically** is off. This section is the rule with it off: the typed batch size, the default
+> times and the time edits. Releasing, Send now, the statuses and the locks are the same either way.
 - **What a batch is.** A slice of the campaign's leads, at most `batch_size` (default 500, 1–10,000,
   set on New campaign and on the Settings tab). Leads join batches in the order they were added
   (`mailcrm_campaign_lead.seq`, a CSV in its row order): new leads first fill the campaign's last
@@ -516,6 +527,91 @@ Start used to plan every lead at once.
 - **Backups:** `mailcrm_campaign_batch` is a table like the others, ordered by its foreign keys, and
   `seq` is a sequence-backed column (`nextval`, not an identity) so a restore resets it with `setval`
   like every other serial column (§5E.5).
+
+### 5A.8 Automatic batches (`batch-schedule.ts` `planAutoBatches`, `batches.service.ts` `replanAutoBatches`, 0064; owner 2026-12-21)
+
+**Why.** With one batch a sending day, a campaign's steady load is **batch size × emails per lead** a
+day: today's first emails plus the follow-ups of the batches before. The owner's "Multi Intro" (16,509
+leads, 5 steps on Days 1/3/5/7/9, one mailbox at 990 a day) had batches of 500. That is 2,500 a day
+against 990. The planner put follow-ups first (`partialsFirst`) and pushed the rest to later days, so
+Batch 4 stalled at 443/500, Batch 5 at 0/500, and every new batch made it worse. Typing 180 as the
+batch size helped only from Batch 6 on.
+
+**The switch.** `mailcrm_campaign.batch_auto` (0064, default **on**, for existing campaigns too). The
+API field is `batchAuto` (create, update, duplicate; the create default is `true`). The panel's
+checkbox **Plan batches automatically** is on Settings and New campaign. While it is on:
+- the batch size field is hidden, and a `batchSize` sent through the API is stored but cuts nothing;
+- a batch's time can't be edited: `PATCH …/batches/:batchId` is 409 `BATCH_AUTO` ("Batch times are
+  worked out automatically. Turn off 'Plan batches automatically' in the campaign's Settings to set
+  them by hand."). The panel hides the pencil;
+- **Send now still works**, on any batch not yet gone.
+
+**The rule** (`planAutoBatches`, pure, no database):
+- **A day's capacity** = the sum over the campaign's sending mailboxes (not paused, still attached) of
+  min(the mailbox's daily limit on that date, warm-up included (`effectiveDailyLimit`), the sends its
+  window holds at its wait: window minutes ÷ wait + 1 (`windowSends`)). On today, the window part is
+  what was sent today plus the grid minutes still ahead.
+- **Usable a day** = floor(capacity × 0.9) (`AUTO_BATCH_HEADROOM`). The 10% stays free for a follow-up
+  that slips a day; a day planned at exactly the limit would push every slip on to the next day for
+  ever.
+- **A batch's chain:** its day, then each step's `wait_days` sending days after the one before
+  (`batchChain`, on placement.ts's own `nextBusinessDate`, so the dates are the planner's).
+- **Batch size** = floor(the least usable on its chain ÷ emails per lead): 990 → 891 → **178** for the
+  owner's campaign. During warm-up it is smaller by itself, and grows as the limit does. The last
+  batch holds what is left.
+- **Each batch goes on the first sending day**, after the day of the batch before it, where the load
+  already there + its size fits the usable room on **every** day of its chain. Its sends are then added
+  to the load before the next batch is placed. So while older batches' follow-ups drain, new batches
+  start later, and after that it is one batch a sending day.
+- **Nothing fits** (capacity 0, every mailbox paused or detached), or no day within 366 sending days
+  (`AUTO_SEARCH_SENDING_DAYS`): the rest go into **one Manual batch** rather than a made-up date.
+- The owner's campaign: 93 batches, 92 of 178 and one of 133, one a day, never over 890 a day
+  (`mailcrm-batches.test.ts`).
+
+**The re-plan** (job `replan_auto_batches`, dedupe key of the same name, so a burst of asks is one
+run). One transaction under the queue lock, over every campaign with `batch_auto`, by priority, then
+age:
+1. **Locks:** the campaign row (`for no key update`), then its batch lock, the order a campaign edit
+   takes them in (its update, then the batch lock).
+2. **Take-back:** a lead goes back into the plan, and its slots are deleted, when its batch went **by
+   its time** (or was 0060's `existing` Batch 1) **on an earlier local day**, it can still be sent to,
+   it has **no email sent** in this campaign, and it has **no slot due before the end of today**. A
+   batch sent with Send now is left as it is. This re-batches Multi Intro's stalled Batch 4 (57) and
+   Batch 5 (500), and pre-0060 campaigns' leads that never started. A batch emptied by it is deleted,
+   and the rest renumbered.
+3. **The load:** the queue slots already on the campaign's mailboxes per local date (an overdue one
+   counts on today), today's sends since local midnight, and what higher-priority automatic campaigns
+   on the same mailboxes planned earlier in this run (shared out by each mailbox's room). A paused or
+   not-started campaign holds no room for itself; Start asks for a re-plan.
+4. **The plan:** the taken-back leads and every lead of a batch not yet gone, in the order they were
+   added (`seq`). Only leads that can be sent to count toward a batch's size; the others ride along in
+   the batch they fall in. The first day is today while the window is still open, else tomorrow, and
+   never before the day after the last batch went. Each batch is at the window start.
+5. **The cut** (`recutOpenBatches`, shared with a manual size change): open batches keep their ids in
+   order (the Leads tab's batch filter), only changed times are written, extra batches are added, and
+   empty ones are deleted and renumbered.
+6. **The batch size** a full day holds (the steady size, 178) is written to `batch_size`: Settings
+   shows it, and it is the size kept if Auto is turned off.
+7. **After the commit**, a batch whose time has come is released at once (`requestBatchRelease`).
+
+**What asks for a re-plan:** the end of every queue rebuild (`recalculate_global`, `recalculate_campaign`
+in `queue/recalc.ts`, which every change to steps, mailboxes, limits, warm-up, window, sending days,
+zone, pause and Start already asks for); leads added (`afterEnroll`, after its commit); batches
+released by the sweep; Auto switched on; MailCRM's start and then every hour. Until it runs, leads
+added are cut at the stored `batch_size` with default times, which are always ahead.
+
+**Auto off** keeps the size Auto last worked out (unless a new size is sent with it) and the batches as
+they are; from then on §5A.7 applies and the times can be edited.
+
+**The panel** (Batches tab): "Automatic batches of up to 178 leads: 990 emails a day, 10% kept free,
+÷ 5 emails per lead · times in America/New_York", from `GET …/batches`' `auto`
+(`{ on, batchSize, dailyLimit, usablePerDay, emailsPerLead }`). Notes for no steps ("Write the first
+email on Sequences: automatic batches are planned from the steps.") and no capacity ("No mailbox of
+this campaign can send, so no batch has a time. …"). The time pencil is hidden; Send now stays.
+
+**On deploy** (0064 turns Auto on everywhere): the first re-plan re-cuts Multi Intro's batches not yet
+gone to 178 and takes back the 557 stalled leads of Batches 4–5. While Batches 1–3's follow-ups still
+fill the next days, the first new batch may start a few days out: on the first day its 5 emails fit.
 
 ## 5B. Replies and the Inbox (Phase 4)
 
@@ -1784,6 +1880,13 @@ The admin panel needs nothing new (`BACKEND_API_BASE_URL` as before).
     database stubbed (strict bodies, half a time 400, another campaign's batch 404, `BATCH_RELEASED`,
     `CAMPAIGN_NOT_RUNNING` with its not started and paused messages, Send now's `manual` release and
     reserve job, reschedule the rest on Friday, Monday, Tuesday in IST, Manual saved as null).
+    (2026-12-21, now 30 tests, §5A.8) Automatic batches: 990 → 891 usable → 178; the owner's campaign
+    (16,509 leads, 5 steps two days apart) making 93 batches one a day, never over 890 a day, where
+    500s would have; Mon–Fri chains; older batches' load pushing the first batch later; warm-up making
+    the first batch 18 and growing; capacity 0 making one Manual batch; the remainder; a 0-day wait;
+    `cutByEligible`; `windowSends`; the schema defaults; a time edit 409 `BATCH_AUTO` while Send now
+    works; `GET …/batches`' `auto`. And the sender's day (`sendDayBounds`): 20:30 in New York is that
+    day, not the next UTC one, and a 23-hour day across daylight saving.
   - `tests/unit/mailcrm-content.test.ts` (Phase 2): rendering and `{{random}}`, format choice,
     preheader and HTML clean-up, the quote, tracking rewrites, CSV reading, MX providers, and who
     can be sent to. The parity gate added the address limits (255 characters, no NUL byte), the
@@ -1963,6 +2066,16 @@ The admin panel needs nothing new (`BACKEND_API_BASE_URL` as before).
 
   - (2026-12-11) a NOTIFICATIONS section: the sent emails make no notification and no
     notification job, while the open and the bounce of the same campaign still make theirs.
+  - (2026-12-21, §5A.2 check 5) THE SENDER'S DAY: five sends logged on the mailbox between 00:00 and
+    01:00 UTC today, and its daily limit set just above what it sent since 01:00, so the UTC day is
+    full while a campaign on `Etc/GMT+1` (whose day began at 01:00 UTC) has room. That campaign's
+    lead's email goes and reaches the SMTP stand-in. It runs right after SETUP, before any other
+    campaign plans on the mailbox: in a later place the run's UTC campaigns' sends from 00:00 UTC
+    tomorrow (23:00 today on UTC−1) took its room and it failed. `SMOKE_ONLY=sender-day` runs only
+    this part. It needs the clock past 01:05 UTC. Against the old sender (UTC day) it failed, 6 passed and 2 failed;
+    with the fix 8/8 (2026-12-21). Its campaigns, like the other smokes', are made with `batchAuto: false`.
+    The whole script on 2026-12-21, on a freshly started API (throwaway Docker Postgres, all 64
+    migrations): 101/101.
 
   Last run on 2026-12-11 (throwaway database, its own API on another port), after the Beacon and DNS
   removal: 95/95. Run it alone: a panel sign-in during the run (its known-IP heartbeat adds `::1`)
@@ -2287,6 +2400,9 @@ The admin panel needs nothing new (`BACKEND_API_BASE_URL` as before).
   - a CSV row the parser couldn't read was always reported as row 2.
 
   Last run on 2026-12-11, after the verification change: 201/201 (throwaway database, its own API).
+  (2026-12-21) A new campaign plans its batches automatically (`batchAuto: true`, §5A.8); the
+  script's own campaigns are made with `batchAuto: false`, so its batch checks are of the typed size.
+  209/209 that day (throwaway Docker Postgres, all 64 migrations, API on 8081).
   With the `VERIFICATION_OFF` check, the same day: 202/202. With batches (2026-12-14): 208/208.
 - **Batches smoke** (`scripts/smoke-mailcrm-batches.mjs`, 2026-12-14, §5A.7): the campaigns smoke's
   setup (its API's stand-in SMTP and Mailtester environment). It takes about three minutes, because
@@ -2302,9 +2418,19 @@ The admin panel needs nothing new (`BACKEND_API_BASE_URL` as before).
   - later leads fill the open batch, then make new ones; reschedule the rest; a new size (3) cuts
     only the batches not yet sent again; a time-zone change keeps local times;
   - a paused campaign's due batch waits through a sweep and goes on Resume;
-  - a released lead's first email really goes through the stand-in SMTP and is logged.
+  - a released lead's first email really goes through the stand-in SMTP and is logged;
+  - (2026-12-21, §5A.8) **automatic batches**, first, on a campaign left on the default: on the mailbox
+    allowed 50 a day, 3 steps a day apart make batches of 15 (`auto` = 50 a day, 45 usable, 3 emails a
+    lead), 40 leads are 15, 15, 10 one a sending day at the window start, and the campaign's batch size
+    reads 15; a 4th step cuts them again to 11, 11, 11, 7; every day is checked against 45 with what is
+    planned on the mailbox, today's sends and the batches still to go; a time edit is 409 `BATCH_AUTO`;
+    after Start, Batch 1 is backdated to yesterday with its slots gone (`SMOKE_DATABASE_URL`), and the
+    next lead added takes all 11 back into a new batch, with no duplicate slot; turned off, the
+    campaign keeps 11 and a time edit is 200. The manual-batch checks above run with `batchAuto: false`.
 
-  Last run on 2026-12-14 (throwaway Docker Postgres, its own API on port 8081): 36/36. 0060 itself was
+  Last run on 2026-12-14 (throwaway Docker Postgres, its own API on port 8081): 36/36. With automatic
+  batches, on 2026-12-21 (throwaway Docker Postgres `postgres:16-alpine`, all 64 migrations, API on
+  8081): 54/54, about six minutes. 0060 itself was
   also tried on a database holding campaigns and leads from before it: each campaign with leads got a
   released Batch 1 holding them, one without leads got none, `seq` followed `enrolled_at`, and running
   the file again changed nothing.
