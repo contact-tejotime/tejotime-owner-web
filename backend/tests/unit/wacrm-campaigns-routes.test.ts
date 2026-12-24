@@ -169,6 +169,32 @@ describe('WACRM campaigns API', { timeout: 60_000 }, () => {
     expect(res.body.error.message).toMatch(/not a time zone/);
   });
 
+  // Every slot, not the body alone (client, 2026-12-24): the template's URL button carries {{1}}.
+  it('a URL button’s variable must be mapped like a body placeholder; store_number is a store detail', async () => {
+    const withButton = {
+      ...template,
+      header_type: 'text',
+      header_content: 'TejoTime for {{1}}',
+      buttons: [{ type: 'URL', text: 'Open page', url: 'https://www.tejotime.com/{{1}}' }],
+    };
+    one.mockImplementation(async (sql: string) => (sql.includes('from wacrm_template') ? withButton : null));
+    const bare = await call('post', '/campaigns', { ...valid, variables: {} });
+    expect(bare.status).toBe(400);
+    expect(bare.body.error.message).toBe(
+      'Give every placeholder a value before sending: {{1}} in the header, {{1}} in the "Open page" button.',
+    );
+    expect(transaction).not.toHaveBeenCalled();
+
+    vi.resetModules();
+    one.mockImplementation(async (sql: string) => (sql.includes('from wacrm_template') ? withButton : null));
+    const mapped = await call('post', '/campaigns', {
+      ...valid,
+      variables: { header: { type: 'field', value: 'company' }, button_0: { type: 'field', value: 'store_number' } },
+    });
+    // Past the placeholder check (no stores are stubbed, so it stops later, on the audience).
+    expect(mapped.body.error?.message ?? '').not.toMatch(/placeholder|store detail/);
+  });
+
   // 0059 replaced the daily auto-send with a time on each batch: a body still sending it is refused
   // rather than silently creating a campaign that sends by hand only.
   it("0058's autoSend / sendTime are a 400", async () => {

@@ -1050,7 +1050,7 @@
       },
       "personalize": {
         "title": "Personalize Variables",
-        "subtitle": "Fill each template variable from the store's details or a value you type.",
+        "subtitle": "Fill each template variable, in the header, the body or a button, from the store's details or a value you type.",
         "headerImage": "Header Image",
         "headerImageDesc": "This template requires a header image.",
         "ownImageDesc": "This template's own image is sent with every message. Nothing to add.",
@@ -1062,6 +1062,11 @@
         "variables": "Variables",
         "varDesc": "Set values for {{name}}",
         "type": "Type",
+        "whereHeader": "Header",
+        "whereBody": "Body",
+        "whereButton": "Button \"{text}\"",
+        "buttonHint": "The value goes in place of {var} in the button's link. Store number gives each store its own page link.",
+        "finalUrl": "Final link: {url}",
         "typeStatic": "Static Value",
         "typeContact": "Store Details",
         "staticValue": "Static Value",
@@ -1084,7 +1089,8 @@
           "area": "Area",
           "category": "Category",
           "page_url": "Store page link",
-          "review_url": "Google Review Link"
+          "review_url": "Google Review Link",
+          "store_number": "Store number (page link)"
         },
         "sampleName": "John Doe",
         "sampleCompany": "Acme Corp",

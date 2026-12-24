@@ -210,6 +210,12 @@ observability/     health.ts (/healthz liveness, /readyz db-readiness), customer
   - **A contact's name never ends in " Owner"** (2026-12-03). Create store names the owner login
     "<store> Owner", so `storeContactName` (`contacts.service.ts`) drops that word, and the dashboard's
     SQL `CONTACT_NAME` applies the same rule. Change the two together.
+  - **Personalize lists every variable** (client 2026-12-24, [docs/wacrm.md](docs/wacrm.md) §8): the text
+    header's, the body's and each URL button's, in both wizards, under the keys `header`, the body's own
+    and `button_<i>`; the send fills header text, body values and `buttonParams` per store. A URL button's
+    `{{1}}` takes the new Store Detail **Store number** (`phone_full`, the digits alone: Meta appends it to
+    the link). Until then the step read the body only, and a template with `{{1}}` in its button could not
+    be sent from a campaign or broadcast.
   - **Broadcasts** are `whatsapp_batch` rows with `source='wacrm'`, sent by WhatsApp Messaging's
     background sender with the same exclusions. WhatsApp Messaging's Failed list and retry cover
     `source='messaging'` only.
@@ -1207,7 +1213,7 @@ Checklist for any owner-facing change:
 
 ### 12.1 What exists today
 
-- `backend/tests/unit/` — **94 vitest files, 1475 tests** (2026-12-21), run with `npm test` in `backend/`
+- `backend/tests/unit/` — **95 vitest files, 1487 tests** (2026-12-24), run with `npm test` in `backend/`
   (`vitest run`). `vitest.config.mts` sets stand-ins for every variable `config/env.ts` requires, so the
   suite runs with no `backend/.env`, as in CI. It also blanks `AUTOFILL_API_KEY`, so a developer's real Groq key
   never reaches a test; a test that needs the key sets its own. A test file that skipped its own stubs once died there on
@@ -1393,8 +1399,11 @@ Checklist for any owner-facing change:
         owner admin;
       - (2026-12-16) the two-button Yes / No template: payloads on the send, a Yes tap's flag, one bell per owner
         admin and fixed thank-you with no model call, a No tap's opt-out.
-        189/189 on 2026-12-15 against a throwaway database (before this last item).
-    - **Cost:** re-runnable; three admin logins and eight of the hour's 30 broadcast sends; about five
+        189/189 on 2026-12-15 against a throwaway database (before this last item);
+      - (2026-12-24) every variable: the page template with `{{1}}` in the header, the body and the "Visit
+        website" button — the 400 naming the header's and the button's slot, each store's name in the header
+        and body and its number alone in the button, a typed number's fallbacks in both.
+    - **Cost:** re-runnable; three admin logins and twelve of the hour's 30 broadcast sends; about five
       minutes, because the auto-reply part waits on the real clock.
   - `backend/scripts/eval-wacrm-auto-reply.ts` (`npx tsx`; needs `AUTOFILL_API_KEY`; no database; sends
     nothing) asks the REAL model about 21 of the client's screenshot messages, plus 6 per-trade cases (2026-12-15): 12 it must leave alone (stores'
@@ -1411,6 +1420,8 @@ Checklist for any owner-facing change:
       - owner-only;
       - 1,100 stores in Batches 1–6 (200 × 5 + 100), with every exclusion counted;
       - batches in order, and statuses, Interested and Stop through the signed webhook;
+      - each store's own values in the text header, the body and the URL button (its number alone,
+        2026-12-24);
       - every retry rule on the real database (backdated failures);
       - Pause / Resume / Cancel / Duplicate;
       - any batch may go: Batch 2 while Batch 1 still has stores waiting, then Batch 3 gets only what is

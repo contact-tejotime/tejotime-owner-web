@@ -57,6 +57,13 @@ export interface VariableContact {
    * `<PUBLIC_WEB_URL>/<phone>/r` (the caller decides; broadcasts.service.ts renderMessages).
    */
   reviewUrl?: string | null;
+  /**
+   * The store's own number, digits (`business.phone_full`, never the WhatsApp override): the part
+   * after the slash in its page link. It is what a URL button's {{1}} takes when the template's link
+   * is `https://www.tejotime.com/{{1}}` (client, 2026-12-24): Meta appends the value to the fixed
+   * part, so the whole page link would double the address.
+   */
+  storeNumber?: string | null;
   /** A typed number, not a store: its placeholders come from each mapping's `fallback`. */
   typed?: boolean;
 }
@@ -99,8 +106,9 @@ export function normalizeTypedNumber(raw: string, defaultCountryCode = '91'): st
  * then its city, area, page link and Google review link. Added 2026-12-03 so a broadcast uses the
  * store's own data without retyping it into custom fields, which are typed by hand per store. The
  * admin panel's step3-personalize.tsx `storeDetailFields` must list the same keys.
+ * `store_number` (2026-12-24) is the number alone, for a URL button whose link ends in {{1}}.
  */
-export const STORE_DETAIL_FIELDS = ['company', 'phone', 'city', 'area', 'page_url', 'review_url'] as const;
+export const STORE_DETAIL_FIELDS = ['company', 'phone', 'city', 'area', 'page_url', 'review_url', 'store_number'] as const;
 
 /**
  * Keys no longer offered but still accepted, so a draft saved with one still sends (client,
@@ -168,6 +176,7 @@ export function resolveVariables(
         category: param(contact.category, 'business'),
         page_url: contact.pageUrl ?? '',
         review_url: contact.reviewUrl ?? '',
+        store_number: contact.storeNumber ?? '',
       };
       return fields[v.value] ?? '';
     }
