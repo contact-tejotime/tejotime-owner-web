@@ -35,7 +35,7 @@
 // (the live preprod DB). The admin login defaults to the demo admin `npm run migrate` gives a throwaway
 // database (919399385943 / admin456): SMOKE_ADMIN_MOBILE, SMOKE_ADMIN_PASSWORD.
 //
-// It spends 3 admin logins and 10 of the admin's 30 broadcast sends an hour (whatsappBatchCreate),
+// It spends 3 admin logins and 12 of the admin's 30 broadcast sends an hour (whatsappBatchCreate),
 // creates 2 admins and 11 stores of its own (in a city unique to the run, so it is re-runnable) and
 // leaves them behind. It makes no public writes. It leaves the auto-reply switched off, with no wait
 // and the default 5-minute gap. It takes a few minutes: the auto-reply's section runs on the real clock.
@@ -1152,6 +1152,81 @@ async function main() {
   const nAgain = (await cr('POST', '/broadcasts/audience', { token: owner, body: { audience: { type: 'all', contactIds: [N.id] } } })).json;
   ok(nAgain.count === 0 && nAgain.excluded?.opted_out >= 1, `a later campaign leaves the No store out (${nAgain.count}, opted out ${nAgain.excluded?.opted_out})`);
   await q('delete from wacrm_template where name = $1', [YN_TEMPLATE]);
+
+  // ── Every variable, wherever it sits (client, 2026-12-24) ───────────────────────────────────────
+  // The client's page template: {{1}} in the text header, in the body and in the "Visit website" URL
+  // button (https://www.tejotime.com/{{1}}). The wizards listed the body's placeholders alone, so this
+  // template could never be sent from them (the send threw "requires a buttonParams[0] value"). Now
+  // every slot is mapped and filled per store, and the button gets the store's number alone, because
+  // Meta appends the value to the link's fixed part.
+  console.log('EVERY VARIABLE: HEADER, BODY AND URL BUTTON');
+  const PAGE_TEMPLATE = `wacrm_page_${run}`;
+  const P = await store('P', { national: inNational(13) });
+  ok(P.status === 201 && P.id, 'a store for the page template');
+  await q(
+    `insert into wacrm_template (name, language, category, header_type, header_content, body_text, footer_text, buttons, status, meta_template_id)
+     values ($1, 'hi', 'Marketing', 'text', 'TejoTime for {{1}}', $2, 'Reply STOP to opt out', $3::jsonb, 'APPROVED', $4)`,
+    [
+      PAGE_TEMPLATE,
+      'नमस्ते {{1}} 🙏 आपका TejoTime पेज तैयार है! {{2}}',
+      JSON.stringify([{ type: 'URL', text: 'Visit website', url: 'https://www.tejotime.com/{{1}}', example: 'https://www.tejotime.com/919998962525' }]),
+      `meta-${PAGE_TEMPLATE}`,
+    ],
+  );
+  const pageTpl = ((await cr('GET', '/templates', { token: owner })).json.templates ?? []).find((t) => t.name === PAGE_TEMPLATE);
+  ok(pageTpl?.status === 'APPROVED' && pageTpl?.buttons?.[0]?.url === 'https://www.tejotime.com/{{1}}', 'the page template is listed with its URL button');
+  const typedP = `91${inNational(15)}`;
+  const pageBody = (variables) => ({
+    mode: 'send',
+    name: `Page ${run}`,
+    template_id: pageTpl?.id,
+    audience: { type: 'all', contactIds: [P.id], typedNumbers: [`+${typedP}`] },
+    variables,
+    requestId: randomUUID(),
+  });
+  const bodyOnly = await cr('POST', '/broadcasts', {
+    token: owner,
+    body: pageBody({ 1: { type: 'field', value: 'company', fallback: 'there' }, 2: { type: 'static', value: 'Open it today.' } }),
+  });
+  ok(
+    bodyOnly.status === 400 &&
+      bodyOnly.json.error?.message?.includes('{{1}} in the header') &&
+      bodyOnly.json.error?.message?.includes('{{1}} in the "Visit website" button'),
+    `the header's and the button's {{1}} must be mapped too, and the 400 says where (${bodyOnly.status} ${bodyOnly.json.error?.message})`,
+  );
+  const pageBefore = sent.length;
+  const pageBc = await cr('POST', '/broadcasts', {
+    token: owner,
+    body: pageBody({
+      header: { type: 'field', value: 'company', fallback: 'there' },
+      1: { type: 'field', value: 'company', fallback: 'there' },
+      2: { type: 'static', value: 'Open it today.' },
+      button_0: { type: 'field', value: 'store_number', fallback: 'about' },
+    }),
+  });
+  ok(
+    pageBc.status === 201 && pageBc.json.broadcast?.total_recipients === 2,
+    `sent to the store and the typed number (${pageBc.status} ${pageBc.json.error?.message ?? ''})`,
+  );
+  await waitFor(async () => {
+    const b = (await cr('GET', `/broadcasts/${pageBc.json.broadcast?.id}`, { token: owner })).json.broadcast;
+    return b && b.status !== 'sending' ? b : null;
+  });
+  const pageSent = (phone) => sent.slice(pageBefore).find((x) => x.body?.to === phone && x.body?.type === 'template');
+  const part = (phone, type) => (pageSent(phone)?.body?.template?.components ?? []).find((c) => c.type === type);
+  const texts = (c) => (c?.parameters ?? []).map((p) => p.text).join(' | ');
+  ok(texts(part(P.phone, 'header')) === `WACRM P ${run}`, `the store's header: its name (${texts(part(P.phone, 'header'))})`);
+  ok(texts(part(P.phone, 'body')) === `WACRM P ${run} | Open it today.`, `the store's body (${texts(part(P.phone, 'body'))})`);
+  const pBtn = part(P.phone, 'button');
+  ok(
+    pBtn?.sub_type === 'url' && pBtn?.index === '0' && texts(pBtn) === P.phone,
+    `the store's URL button: its number alone, so the link is https://www.tejotime.com/<number> (${pBtn?.sub_type} ${pBtn?.index} ${texts(pBtn)})`,
+  );
+  ok(
+    texts(part(typedP, 'header')) === 'there' && texts(part(typedP, 'button')) === 'about',
+    `the typed number gets its fallbacks in the header and the button (${texts(part(typedP, 'header'))}, ${texts(part(typedP, 'button'))})`,
+  );
+  await q('delete from wacrm_template where name = $1', [PAGE_TEMPLATE]);
 
   // A 1-MINUTE WAIT: the answer goes only once nobody has answered within the minute.
   const wait1 = await cr('PUT', '/settings', { token: owner, body: { auto_reply_delay_minutes: 1 } });

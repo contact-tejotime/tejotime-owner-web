@@ -39,7 +39,8 @@
 //   - any batch may be sent (client 2026-12-14; until then batches went in order, NOT_NEXT_BATCH):
 //     Send now is offered on every batch with a store ready, and a batch with none left is
 //     NOTHING_TO_SEND; a batch goes through the shared background sender with
-//     each store's own values, as source 'wacrm_campaign', never on Broadcasts or WhatsApp
+//     each store's own values — in the text header, the body and the URL button, whose {{1}} gets
+//     the store's number alone (client 2026-12-24) — as source 'wacrm_campaign', never on Broadcasts or WhatsApp
 //     Messaging's Failed list; WhatsApp Messaging's History lists each send with its campaign, and
 //     refuses to cancel one there (CAMPAIGN_SEND);
 //   - signed webhook statuses move recipients to delivered / read / failed (code + plain reason); an
@@ -268,11 +269,19 @@ async function main() {
   ok(emp.status === 201 && !!employee, `an employee admin (${emp.status})`);
 
   const [tpl] = await q(
-    `insert into wacrm_template (name, language, category, body_text, status, sample_values)
-     values ($1, 'en', 'Marketing', 'Hello {{1}}, a Diwali offer for {{2}}', 'APPROVED', '{}'::jsonb) returning id`,
-    [TEMPLATE],
+    `insert into wacrm_template (name, language, category, header_type, header_content, body_text, buttons, status, sample_values)
+     values ($1, 'en', 'Marketing', 'text', 'TejoTime for {{1}}', 'Hello {{1}}, a Diwali offer for {{2}}', $2::jsonb, 'APPROVED', '{}'::jsonb)
+     returning id`,
+    [TEMPLATE, JSON.stringify([{ type: 'URL', text: 'Open page', url: 'https://www.tejotime.com/{{1}}' }])],
   );
-  const variables = { 1: { type: 'field', value: 'company' }, 2: { type: 'field', value: 'city' } };
+  // Every slot, not the body alone (client 2026-12-24): the text header's {{1}}, the body's two,
+  // and the URL button's {{1}}, which takes the store's number alone (Meta appends it to the link).
+  const variables = {
+    header: { type: 'field', value: 'company' },
+    1: { type: 'field', value: 'company' },
+    2: { type: 'field', value: 'city' },
+    button_0: { type: 'field', value: 'store_number' },
+  };
 
   console.log('OWNER ONLY');
   for (const [m, p] of [['GET', '/campaigns'], ['POST', '/campaigns/audience'], ['GET', `/campaigns/${randomUUID()}`]]) {
@@ -313,8 +322,15 @@ async function main() {
   ok(b1.json.campaign?.status === 'active', `the campaign is active (${b1.json.campaign?.status})`);
   await drained(sId);
   const toS1 = sent.find((x) => x.to === S.s1.phone);
-  const params = toS1?.body?.template?.components?.[0]?.parameters?.map((p) => p.text);
+  const partOf = (type) => (toS1?.body?.template?.components ?? []).find((c) => c.type === type);
+  const params = partOf('body')?.parameters?.map((p) => p.text);
   ok(toS1?.body?.template?.name === TEMPLATE && params?.[0] === `Campaign small ${run} 1` && params?.[1] === CITY, `the store's own values reach Meta (${JSON.stringify(params)})`);
+  const s1Header = partOf('header')?.parameters?.[0]?.text;
+  const s1Btn = partOf('button');
+  ok(
+    s1Header === `Campaign small ${run} 1` && s1Btn?.sub_type === 'url' && s1Btn?.index === '0' && s1Btn?.parameters?.[0]?.text === S.s1.phone,
+    `the header and the URL button get the store's own values too: its name, and its number alone for the link (${s1Header}, ${s1Btn?.sub_type} ${s1Btn?.index} ${s1Btn?.parameters?.[0]?.text})`,
+  );
   const [wb] = await q(`select source, campaign_id from whatsapp_batch where campaign_id = $1 limit 1`, [sId]);
   ok(wb?.source === 'wacrm_campaign', `sent as a WhatsApp Messaging batch with source 'wacrm_campaign' (${wb?.source})`);
   const readyAfter1 = (await cr('GET', `/campaigns/${sId}`, { token: owner })).json.batches?.map((b) => b.ready) ?? [];

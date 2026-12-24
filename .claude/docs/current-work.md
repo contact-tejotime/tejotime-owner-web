@@ -9,6 +9,24 @@ the system as designed, this one describes where it actually is.
 
 ## 1. What is in flight
 
+### WACRM Personalize: every variable, header, body and buttons (2026-12-24, on `paypal`, uncommitted)
+
+- **Why:** the client's page template carries `{{1}}` in its text header, its body and its "Visit
+  website" URL button (`https://www.tejotime.com/{{1}}`). The campaign and broadcast wizards' Personalize
+  step listed the body's placeholders only, so the button's variable could not be mapped and every send
+  of that template failed at send time ("URL button #1 uses {{1}} — requires a buttonParams[0] value").
+- **Built** (docs/wacrm.md §8 "Personalize lists every variable", §8a): one row per slot in both wizards
+  (`templateVariableSlots`; keys `header`, the body's own, `button_<i>`), the send filling header text,
+  body values and `buttonParams` per store, the new Store Detail **Store number** (`phone_full`, digits
+  alone) for a URL button, the whole-message preview (header, footer, buttons), 400s that name the slot.
+  No migration.
+- **Tests (2026-12-24, local throwaway Postgres `tejotime_smoke_vars`, API on 8097):** `npm test` 95
+  files / 1487 tests; `npm run test:wacrm-campaigns` 440; `check:wacrm` clean; admin-panel `tsc` and lint
+  clean; `smoke-wacrm-campaigns.mjs` 109/109 with the template carrying a text header and a URL button;
+  `smoke-wacrm.mjs` 211/220: its 8 new checks all pass; the 9 misses are all in the AI auto-reply's
+  real-clock part and miss the same way on the code before this change (202/212 on the same machine), so
+  they are this machine's timing, not a regression.
+
 ### MailCRM automatic batches and the sender's day (2026-12-21, on `paypal`, uncommitted)
 
 - **Why:** the owner's "Multi Intro Campaign" (16,509 leads, 5 steps two days apart, one mailbox at 990 a

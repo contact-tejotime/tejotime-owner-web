@@ -37,7 +37,7 @@ describe('resolveVariables', () => {
   });
 
   it('the removed choices still resolve for an old draft, and a missing owner email is the store’s name, never blank', () => {
-    expect(STORE_DETAIL_FIELDS).toEqual(['company', 'phone', 'city', 'area', 'page_url', 'review_url']);
+    expect(STORE_DETAIL_FIELDS).toEqual(['company', 'phone', 'city', 'area', 'page_url', 'review_url', 'store_number']);
     expect(LEGACY_DETAIL_FIELDS).toEqual(['name', 'email', 'category']);
     expect(
       resolveVariables(
@@ -163,5 +163,28 @@ describe('statuses in the CRM’s words', () => {
     expect(recipientStatus('queued')).toBe('pending');
     expect(recipientStatus('sending')).toBe('pending');
     for (const s of ['sent', 'delivered', 'read', 'replied', 'failed', 'skipped', 'cancelled']) expect(recipientStatus(s)).toBe(s);
+  });
+});
+
+// A URL button's {{1}} (client, 2026-12-24): Meta appends the value to the link's fixed part, so the
+// detail for `https://www.tejotime.com/{{1}}` is the number alone, never the whole page link.
+describe('Store number, for a URL button', () => {
+  it('is the store’s own number (phone_full), never the WhatsApp override, and is offered as a store detail', () => {
+    expect(STORE_DETAIL_FIELDS).toContain('store_number');
+    expect(
+      resolveVariables(
+        { button_0: { type: 'field', value: 'store_number' }, 1: { type: 'field', value: 'page_url' } },
+        { ...contact, phone: '+919876500000', storeNumber: '919800000001', pageUrl: 'https://www.tejotime.com/919800000001?src=wa_page_ready' },
+        undefined,
+        ['button_0', '1'],
+      ),
+    ).toEqual(['919800000001', 'https://www.tejotime.com/919800000001?src=wa_page_ready']);
+    expect(resolveVariables({ button_0: { type: 'field', value: 'store_number' } }, contact)).toEqual(['']);
+  });
+
+  it('a typed number has no store page: it takes the fallback, so one is required', () => {
+    const m = { type: 'field' as const, value: 'store_number', fallback: 'about' };
+    expect(needsTypedFallback({ type: 'field', value: 'store_number' })).toBe(true);
+    expect(resolveVariables({ button_0: m }, { typed: true, name: '', phone: '+919876543210', email: null, company: null })).toEqual(['about']);
   });
 });

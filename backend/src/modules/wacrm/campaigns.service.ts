@@ -883,7 +883,7 @@ async function sendRecipients(
   if (opts.auto && !marketingSendingReady()) return { sent: 0, skipped: 0, held: recipientIds.length };
   assertSendingReady();
   const template = await campaignTemplate(c);
-  const keys = await checkVariables(template, c.variables ?? {});
+  const slots = await checkVariables(template, c.variables ?? {});
 
   const recips = await many<{ id: string; business_id: string }>(
     `select r.id, r.business_id from wacrm_campaign_recipient r
@@ -923,7 +923,7 @@ async function sendRecipients(
 
   const header = picks.length ? await campaignHeader(c, template) : { key: null };
   const rendered = picks.length
-    ? await renderMessages(template, c.variables ?? {}, keys, picks.map((p) => p.judged), header.mediaId)
+    ? await renderMessages(template, c.variables ?? {}, slots, picks.map((p) => p.judged), header.mediaId)
     : [];
   const recipientOf = new Map(picks.map((p) => [p.judged.row.id, p.id]));
 

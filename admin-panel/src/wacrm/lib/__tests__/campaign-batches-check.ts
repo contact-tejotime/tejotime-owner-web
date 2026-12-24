@@ -11,6 +11,10 @@
 //      definition (backend/src/modules/wacrm/campaigns.schemas.ts), which is `.strict()`. The
 //      Contacts step once sent `templateId` for `template_id`, and both of its calls were a 400
 //      ("Could not load the stores"): nothing else compiles the two sides together.
+//   4. lib/whatsapp/template-slots.ts, the panel's hand copy of templateVariableSlots (the text
+//      header's, the body's and each URL button's variable, and the keys they are stored under),
+//      against the backend's (backend/src/lib/wacrm-templates.ts): the Personalize step must list
+//      exactly the slots the server will insist on (client, 2026-12-24).
 //
 // The backend's files are loaded at run time, by paths TypeScript does not follow: this file is
 // type-checked by the admin panel's build, which runs from admin-panel/ alone (CLAUDE.md §1) and
@@ -31,6 +35,7 @@ import {
   type BatchSlot,
   type ScheduleEntry,
 } from "../campaign-schedule";
+import { templateVariableSlots, type SlotTemplate } from "../whatsapp/template-slots";
 import {
   audienceBody,
   createCampaignBody,
@@ -265,6 +270,18 @@ async function main() {
     routes.createBody,
     createCampaignBody({
       ...campaign,
+      variables: {
+        header: { type: "field", value: "company" },
+        "1": { type: "field", value: "company" },
+        button_0: { type: "field", value: "store_number" },
+      },
+    }),
+    "Create campaign: the header's and a URL button's variables under their keys",
+  );
+  accepts(
+    routes.createBody,
+    createCampaignBody({
+      ...campaign,
       contactIds: undefined,
       headerMediaUrl: null,
       schedule: [{ date: "2026-12-11", time: "10:00" }, null, { date: "2026-12-20", time: "23:59" }],
@@ -291,6 +308,54 @@ async function main() {
   accepts(routes.retryBody, retryBody({ recipientIds: [id, id2], mode: "now", limit: 1 }), "Retry now, only 1 (the daily limit)");
   accepts(routes.editNumberBody, editNumberBody("+919876543210"), "Edit contact: a number");
   accepts(routes.editNumberBody, editNumberBody(null), "Edit contact: clear it");
+
+  // ── Every variable of a template: the same slots as the server ──────────────────────────────
+  const slotsPath = `${process.cwd()}/src/lib/wacrm-templates.ts`;
+  let serverSlots: { templateVariableSlots(t: SlotTemplate): unknown };
+  try {
+    serverSlots = (await import(slotsPath)) as typeof serverSlots;
+  } catch (err) {
+    console.error(`Could not load the backend's copy at ${slotsPath}: run this with npm run test:wacrm-campaigns.`, err);
+    process.exit(1);
+  }
+  const templates: [string, SlotTemplate][] = [
+    ["body only", { body_text: "Hello {{1}}, a Diwali offer for {{2}}" }],
+    ["named", { body_text: "Hi {{customer_name}} from {{city}}" }],
+    [
+      "the client's page template",
+      {
+        header_type: "text",
+        header_content: "TejoTime for {{1}}",
+        body_text: "नमस्ते {{1}} 🙏 आपका TejoTime पेज तैयार है! {{2}}",
+        buttons: [
+          { type: "QUICK_REPLY", text: "Call me" },
+          { type: "URL", text: "Visit website", url: "https://www.tejotime.com/{{1}}" },
+          { type: "URL", text: "About", url: "https://www.tejotime.com/about" },
+        ],
+      },
+    ],
+    [
+      "nothing to fill",
+      {
+        header_type: "image",
+        body_text: "No variables.",
+        buttons: [
+          { type: "URL", text: "Open", url: "https://www.tejotime.com/" },
+          { type: "PHONE_NUMBER", text: "Call" },
+        ],
+      },
+    ],
+    ["a header without a variable", { header_type: "text", header_content: "Plain", body_text: "Hi {{1}}" }],
+    ["two URL buttons with variables", { body_text: "x", buttons: [{ type: "URL", text: "A", url: "https://a.example/{{1}}" }, { type: "URL", text: "B", url: "https://b.example/p/{{1}}" }] }],
+  ];
+  for (const [what, t] of templates) {
+    eq(templateVariableSlots(t), serverSlots.templateVariableSlots(t), `same slots as the server: ${what}`);
+  }
+  eq(
+    templateVariableSlots(templates[2][1]).map((s) => s.key),
+    ["header", "1", "2", "button_1"],
+    "the keys the wizard stores: header, the body's own, button_<index>",
+  );
 
   console.log(`${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);

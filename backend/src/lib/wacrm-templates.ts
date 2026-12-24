@@ -566,6 +566,79 @@ export function yesNoPayload(buttons: TemplateButton[], index: number): string |
   return index === quick[0] ? YES_PAYLOAD : index === quick[1] ? NO_PAYLOAD : undefined;
 }
 
+// ---- every variable a send fills: the header's, the body's and each URL button's ----
+
+export type SlotWhere = 'header' | 'body' | 'button';
+
+/**
+ * One variable of a template, wherever it sits. The Personalize step of the broadcast and campaign
+ * wizards lists one row per slot, and the send fills each from the same `variables` record (client,
+ * 2026-12-24: until then the step read the body only, so a template whose URL button carried {{1}}
+ * could never be sent from either wizard — the send threw "requires a buttonParams[0] value" while
+ * the inbox's template picker, which asks for every slot, sent it fine).
+ */
+export interface TemplateSlot {
+  /**
+   * The key the wizard stores the mapping under: a body placeholder's own key ("1", "name"), as
+   * every draft and campaign saved before 2026-12-24 has it; `header` for the text header's one
+   * variable; `button_<i>` for the URL button at index i. All match the routes' key rule.
+   */
+  key: string;
+  where: SlotWhere;
+  /** The variable as the template text has it ("1", "name"): what the send pairs the value with. */
+  variable: string;
+  /** A button slot: the button's index among the template's, its label, and its URL with the {{1}}. */
+  buttonIndex?: number;
+  buttonText?: string;
+  url?: string;
+}
+
+/** The slots in send order: the header's, the body's in `extractTemplateVariables` order, then each URL button's by index. */
+export function templateVariableSlots(
+  t: Pick<TemplateForSend, 'body_text' | 'header_type' | 'header_content' | 'buttons'>,
+): TemplateSlot[] {
+  const out: TemplateSlot[] = [];
+  if (t.header_type === 'text') {
+    const [variable] = extractTemplateVariables(t.header_content ?? '');
+    if (variable) out.push({ key: 'header', where: 'header', variable });
+  }
+  for (const variable of extractTemplateVariables(t.body_text)) out.push({ key: variable, where: 'body', variable });
+  (t.buttons ?? []).forEach((b, i) => {
+    if (b.type !== 'URL') return;
+    const [n] = extractVariableIndices(b.url);
+    if (n === undefined) return;
+    out.push({ key: `button_${i}`, where: 'button', variable: String(n), buttonIndex: i, buttonText: b.text, url: b.url });
+  });
+  return out;
+}
+
+/** How a message names a slot: "{{1}}", "{{1}} in the header", "{{1}} in the \"Visit website\" button". */
+export function slotLabel(s: TemplateSlot): string {
+  const v = `{{${s.variable}}}`;
+  if (s.where === 'header') return `${v} in the header`;
+  if (s.where === 'button') return `${v} in the "${s.buttonText ?? ''}" button`;
+  return v;
+}
+
+/**
+ * One recipient's send-time values, `values` being one per slot in `slots` order: the body's in
+ * order, the header's, and each URL button's under its index. Pair this with the media header and
+ * hand it to buildSendComponents.
+ */
+export function sendParamsFor(
+  slots: readonly TemplateSlot[],
+  values: readonly string[],
+): Pick<SendTimeParams, 'body' | 'headerText' | 'buttonParams'> {
+  const out: Pick<SendTimeParams, 'body' | 'headerText' | 'buttonParams'> = { body: [] };
+  slots.forEach((s, i) => {
+    const value = values[i] ?? '';
+    if (s.where === 'body') out.body!.push(value);
+    else if (s.where === 'header') out.headerText = value;
+    else if (s.buttonIndex !== undefined) (out.buttonParams ??= {})[s.buttonIndex] = value;
+  });
+  return out;
+}
+
 /**
  * The `components` of a template send. Empty for a fully static template, which Meta accepts.
  * Throws with the CRM's wording when a needed value is missing.

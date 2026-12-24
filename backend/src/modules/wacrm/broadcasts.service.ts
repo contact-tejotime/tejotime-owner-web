@@ -6,7 +6,14 @@ import { marketingSendingReady, uploadWhatsAppMedia } from '../../integrations/w
 import { plainErrorReason } from '../../lib/whatsapp-errors';
 import { costCategory, costOfCounts, costOfPhones, marketCaseSql, marketFor } from '../../lib/whatsapp-cost';
 import { recipientDigits, recipientProblem, storePageUrl } from '../../lib/whatsapp-marketing-render';
-import { buildSendComponents, extractTemplateVariables, isMediaHeaderKind } from '../../lib/wacrm-templates';
+import {
+  buildSendComponents,
+  isMediaHeaderKind,
+  sendParamsFor,
+  slotLabel,
+  templateVariableSlots,
+  type TemplateSlot,
+} from '../../lib/wacrm-templates';
 import {
   broadcastStatus,
   needsTypedFallback,
@@ -353,45 +360,49 @@ export function assertApproved(t: TemplateRow): void {
 
 /**
  * Every placeholder needs a value or a source (the CRM's wizard blocks Next until it has one), a
- * contact field must be one the contact card has, and a custom field must still exist.
+ * contact field must be one the contact card has, and a custom field must still exist. Since
+ * 2026-12-24 "every placeholder" is every slot of the template — the text header's variable, the
+ * body's and each URL button's (templateVariableSlots) — not the body's alone, which left a template
+ * with {{1}} in its button unsendable from the wizards. Returns the slots, in send order.
  */
 export async function checkVariables(
   template: TemplateRow,
   variables: Record<string, VariableMapping>,
   hasTyped = false,
-): Promise<string[]> {
-  const keys = extractTemplateVariables(template.body_text);
-  const unmapped = keys.filter((k) => !variables[k] || !variables[k].value.trim());
+): Promise<TemplateSlot[]> {
+  const slots = templateVariableSlots(template);
+  const mapping = (s: TemplateSlot) => variables[s.key];
+  const unmapped = slots.filter((s) => !mapping(s) || !mapping(s).value.trim());
   if (unmapped.length) {
-    throw Errors.validation(`Give every placeholder a value before sending: ${unmapped.map((k) => `{{${k}}}`).join(', ')}.`);
+    throw Errors.validation(`Give every placeholder a value before sending: ${unmapped.map(slotLabel).join(', ')}.`);
   }
-  for (const k of keys) {
-    const v = variables[k];
+  for (const s of slots) {
+    const v = mapping(s);
     if (v.type === 'field' && !FIELD_SOURCES.has(v.value)) {
       throw Errors.validation(
-        `{{${k}}} uses "${v.value}", which is not a store detail (${STORE_DETAIL_FIELDS.join(', ')}).`,
+        `${slotLabel(s)} uses "${v.value}", which is not a store detail (${STORE_DETAIL_FIELDS.join(', ')}).`,
       );
     }
   }
-  const fieldIds = [...new Set(keys.map((k) => variables[k]).filter((v) => v.type === 'custom_field').map((v) => v.value))];
+  const fieldIds = [...new Set(slots.map(mapping).filter((v) => v.type === 'custom_field').map((v) => v.value))];
   if (fieldIds.length) {
     const found = await many<{ id: string }>('select id from wacrm_custom_field where id::text = any($1::text[])', [fieldIds]);
     const known = new Set(found.map((f) => f.id));
-    const gone = keys.filter((k) => variables[k].type === 'custom_field' && !known.has(variables[k].value));
+    const gone = slots.filter((s) => mapping(s).type === 'custom_field' && !known.has(mapping(s).value));
     if (gone.length) {
-      throw Errors.validation(`The custom field behind ${gone.map((k) => `{{${k}}}`).join(', ')} was deleted. Choose another source.`);
+      throw Errors.validation(`The custom field behind ${gone.map(slotLabel).join(', ')} was deleted. Choose another source.`);
     }
   }
   // A typed number has no store behind it: a store detail it can't fill needs a value of its own.
   if (hasTyped) {
-    const bare = keys.filter((k) => needsTypedFallback(variables[k]) && !variables[k].fallback?.trim());
+    const bare = slots.filter((s) => needsTypedFallback(mapping(s)) && !mapping(s).fallback?.trim());
     if (bare.length) {
       throw Errors.validation(
-        `Typed numbers have no store details: give ${bare.map((k) => `{{${k}}}`).join(', ')} a value for typed numbers.`,
+        `Typed numbers have no store details: give ${bare.map(slotLabel).join(', ')} a value for typed numbers.`,
       );
     }
   }
-  return keys;
+  return slots;
 }
 
 /** The header file a send uses: the one given (ours or a public link), else the template's sample. '' for none. */
@@ -469,22 +480,28 @@ export interface Rendered {
   components: unknown[];
 }
 
-/** Each recipient's message, rendered now: the queue sends exactly this. Typed numbers come last. */
+/**
+ * Each recipient's message, rendered now: the queue sends exactly this. Typed numbers come last.
+ * `slots` are checkVariables' (the header's, the body's and the URL buttons' variables, in send
+ * order): each store's values are resolved slot by slot and then sorted into the header text, the
+ * body values and the button parameters (sendParamsFor).
+ */
 export async function renderMessages(
   template: TemplateRow,
   variables: Record<string, VariableMapping>,
-  keys: string[],
+  slots: TemplateSlot[],
   recipients: Judged[],
   headerMediaId: string | undefined,
   typedPhones: string[] = [],
 ): Promise<Rendered[]> {
   const ids = recipients.map((r) => r.row.id);
+  const keys = slots.map((s) => s.key);
   const fieldIds = [...new Set(keys.map((k) => variables[k]).filter((v) => v?.type === 'custom_field').map((v) => v.value))];
   const [contacts, custom, forSend] = await Promise.all([contactsByIds(ids), customValueIndex(ids, fieldIds), templateForSend(template)]);
   try {
     const stores: Rendered[] = recipients.map((r) => {
       const c = contacts.get(r.row.id);
-      const body = resolveVariables(
+      const values = resolveVariables(
         variables,
         {
           name: c?.name ?? r.row.name ?? '',
@@ -500,23 +517,33 @@ export async function renderMessages(
           // review message uses (frontend app/[phone]/r): it opens the store's page until a Google
           // link is set and Google from then on, and it is never blank, which Meta would refuse.
           reviewUrl: c?.store.google_review_url?.trim() || reviewShortLink(r.row.phone_full),
+          // The number alone, for a URL button's {{1}} (the page link is <PUBLIC_WEB_URL>/<number>).
+          storeNumber: r.row.phone_full,
         },
         custom.get(r.row.id),
         keys,
       );
-      return { business_id: r.row.id, phone: r.phone, components: buildSendComponents(forSend, { body, headerMediaId }) };
+      return {
+        business_id: r.row.id,
+        phone: r.phone,
+        components: buildSendComponents(forSend, { ...sendParamsFor(slots, values), headerMediaId }),
+      };
     });
     const typed: Rendered[] = typedPhones.map((phone) => ({
       business_id: null,
       phone,
       components: buildSendComponents(forSend, {
-        body: resolveVariables(variables, { typed: true, name: '', phone: `+${phone}`, email: null, company: null }, undefined, keys),
+        ...sendParamsFor(
+          slots,
+          resolveVariables(variables, { typed: true, name: '', phone: `+${phone}`, email: null, company: null }, undefined, keys),
+        ),
         headerMediaId,
       }),
     }));
     return [...stores, ...typed];
   } catch (e) {
-    // The same for every store (a header text or URL button value the wizard can't supply).
+    // The same for every store: a slot whose value came out empty (the send builder refuses an
+    // empty header text or URL button value, which Meta would too).
     throw Errors.validation(e instanceof Error ? e.message : 'This template needs values the broadcast cannot fill.');
   }
 }
