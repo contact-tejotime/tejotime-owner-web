@@ -843,6 +843,69 @@ describe('WACRM routes', { timeout: 60_000 }, () => {
       expect(JSON.stringify(rendered[0].components)).toContain('"text":"there"');
     });
 
+    // Every slot, not the body alone (client, 2026-12-24): a template with {{1}} in its text header
+    // and in its URL button needs those mapped too, and the send fills them per store.
+    const pageTemplate = () => ({
+      ...template(),
+      header_type: 'text',
+      header_content: 'TejoTime for {{1}}',
+      body_text: 'Hi {{1}}, see {{2}}',
+      buttons: [{ type: 'URL', text: 'Open page', url: 'https://www.tejotime.com/{{1}}', example: 'https://www.tejotime.com/919998962525' }],
+    });
+    const pageVariables = {
+      header: { type: 'field', value: 'company' },
+      1: { type: 'field', value: 'company' },
+      2: { type: 'field', value: 'page_url' },
+      button_0: { type: 'field', value: 'store_number' },
+    };
+
+    it('the header’s and a URL button’s variables must be mapped too; the 400 says where each is', async () => {
+      one.mockResolvedValueOnce(pageTemplate());
+      const res = await call('post', '/broadcasts', body({ variables: { 1: { type: 'field', value: 'company' }, 2: { type: 'static', value: 'x' } } }));
+      expect(res.status).toBe(400);
+      expect(res.body.error.message).toContain('{{1}} in the header');
+      expect(res.body.error.message).toContain('{{1}} in the "Open page" button');
+      expect(res.body.error.message).not.toMatch(/, \{\{1\}\},/);
+      expect(transaction).not.toHaveBeenCalled();
+
+      vi.resetModules();
+      one.mockResolvedValueOnce(pageTemplate());
+      const bad = await call('post', '/broadcasts', body({ variables: { ...pageVariables, button_0: { type: 'field', value: 'page_url_x' } } }));
+      expect(bad.status).toBe(400);
+      expect(bad.body.error.message).toContain('{{1}} in the "Open page" button uses "page_url_x"');
+      expect(bad.body.error.message).toContain('store_number');
+    });
+
+    it('the send fills the header, the body and the button for each store: the button gets the number alone', async () => {
+      one.mockResolvedValueOnce(pageTemplate());
+      // The audience query finds Asha; the contact-card read (the one joining app_user) finds no
+      // card, so the store's own row stands in, as for a store with no owner login.
+      many.mockImplementation(async (sql: string) =>
+        /from business b/.test(sql) && !/left join app_user u/.test(sql) ? [storeRow(ASHA, 'Asha Salon', '919800000001')] : [],
+      );
+      const query = vi.fn(async (_sql: string, _params?: unknown[]) => ({ rows: [{ id: UUID }] }));
+      transaction.mockImplementation(async (fn: (c: { query: typeof query }) => unknown) => fn({ query }));
+      const res = await call('post', '/broadcasts', body({ audience: { type: 'all', contactIds: [ASHA] }, variables: pageVariables }));
+      // Queued, then the read-back (stubbed) finds nothing: a 404, never a 4xx about the values.
+      expect([res.status, res.body.error?.code]).toEqual([404, 'NOT_FOUND']);
+      const messages = query.mock.calls.find((c) => /insert into whatsapp_message/.test(String(c[0])));
+      expect(messages).toBeDefined();
+      const rendered = JSON.parse(String(messages?.[1]?.[3]));
+      expect(rendered).toHaveLength(1);
+      expect(rendered[0]).toMatchObject({ business_id: ASHA, phone: '919800000001' });
+      expect(rendered[0].components).toEqual([
+        { type: 'header', parameters: [{ type: 'text', text: 'Asha Salon' }] },
+        {
+          type: 'body',
+          parameters: [
+            { type: 'text', text: 'Asha Salon' },
+            { type: 'text', text: 'https://www.tejotime.com/919800000001?src=wa_spring_offer' },
+          ],
+        },
+        { type: 'button', sub_type: 'url', index: '0', parameters: [{ type: 'text', text: '919800000001' }] },
+      ]);
+    });
+
     // The cost (client, 2026-12-03, docs/wacrm.md §8): Meta's INR rate per delivered message, by the
     // number's country and the template's category, plus 18% GST.
     it('the Send step’s estimate: the stores that will get it, at the template’s rate, plus GST', async () => {
