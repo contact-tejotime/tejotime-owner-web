@@ -9,6 +9,7 @@ import { isMediaHeaderKind } from '../../lib/wacrm-templates';
 import type { VariableMapping } from '../../lib/wacrm-broadcast';
 import {
   MAX_CAMPAIGN_STORES,
+  MAYBE_DELIVERED_CODES,
   batchStatus,
   campaignExclusions,
   dailyQuota,
@@ -253,12 +254,29 @@ async function alreadyReceived(items: { id: string; phone: string }[], templateN
  * templates sent from the WACRM inbox. Meta's limit counts unique numbers in a rolling 24 hours.
  * The customers' booking messages are not counted: they go from the customer sender, and their
  * numbers are encrypted (docs/customer-data-encryption.md).
+ *
+ * A failed message reached nobody, so its number is not counted (client 2026-12-25: ~40% of a
+ * campaign failed, 131026/131049, and each failure held one of the 250 for a day). Meta's messaging
+ * limits page, read that day: "the maximum number of unique WhatsApp user phone numbers your
+ * business can DELIVER messages to … within a moving 24-hour period"; its error codes say 131026
+ * "Unable to deliver" and 131049 "not delivered". No page names failures outright, so this is our
+ * reading of "deliver" (docs/wacrm.md §8a). Still counted:
+ *   - a message sent and not yet delivered (it may still arrive);
+ *   - one delivered and reported failed after (it arrived);
+ *   - a send that broke between us and Meta (MAYBE_DELIVERED_CODES): it never got a sent_at, but
+ *     Meta may have it, so it counts from when it failed.
+ * A send Meta refused on the spot never got a sent_at either, and is not counted.
  */
 async function recentPhones(): Promise<Set<string>> {
   const rows = await many<{ phone: string }>(
     `select distinct x.phone from (
        select m.phone from whatsapp_message m
         where m.sent_at > now() - interval '24 hours'
+          and (m.status <> 'failed' or m.delivered_at is not null)
+       union all
+       select m.phone from whatsapp_message m
+        where m.status = 'failed' and m.error_code = any($1::text[])
+          and m.failed_at > now() - interval '24 hours'
        union all
        select m.phone from whatsapp_message m
          join whatsapp_batch wb on wb.id = m.batch_id
@@ -272,6 +290,7 @@ async function recentPhones(): Promise<Set<string>> {
           and wm.created_at > now() - interval '24 hours'
      ) x
      where x.phone is not null and x.phone <> ''`,
+    [[...MAYBE_DELIVERED_CODES]],
   );
   return new Set(rows.map((r) => r.phone.replace(/\D/g, '')));
 }
