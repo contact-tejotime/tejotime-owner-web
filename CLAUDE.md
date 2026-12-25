@@ -234,9 +234,13 @@ observability/     health.ts (/healthz liveness, /readyz db-readiness), customer
     - **Sending:** each send is a `whatsapp_batch` with `source='wacrm_campaign'` + `campaign_id`, on the
       same sender and webhook. A recipient reads its status from its current `whatsapp_message`
       (`message_id`).
-    - **The daily limit:** `WHATSAPP_DAILY_CAP` (default 250) counts unique numbers sent a template in
-      the last 24 h. Over it, a manual send gets 409 `DAILY_LIMIT` and the page offers "Send only N
+    - **The daily limit:** `WHATSAPP_DAILY_CAP` (default 250) counts unique numbers reached by a template
+      in the last 24 h. Over it, a manual send gets 409 `DAILY_LIMIT` and the page offers "Send only N
       now"; a batch whose time has come sends what fits and tops up each minute (`campaignSweep`).
+    - **A failed message doesn't count** (client 2026-12-25; `recentPhones`, [docs/wacrm.md](docs/wacrm.md)
+      §8a item 3). Meta's limit is the unique numbers a business can *deliver* to, and 131026/131049 are
+      "not delivered". Still counted: sent and not yet delivered, delivered then failed, and a
+      `network`/`interrupted` failure (it may have reached Meta). It is our reading: Meta names no failures.
     - **Retries are manual**, by the pure `retryVerdict` (`lib/wacrm-campaign.ts`): 131026 once after
       24 h then Undeliverable, 131049 after 24 h, 131048 never in "retry all", never a delivered store,
       at most 3 sends.

@@ -1176,7 +1176,7 @@
       "demo": "Demo store",
       "already_received": "Already got this template"
     },
-    "dailyCap": "Daily limit: {used, number} of {cap, number} numbers used in the last 24 hours · {remaining, number} left",
+    "dailyCap": "Daily limit: {used, number} of {cap, number} numbers reached in the last 24 hours (failed messages don't count) · {remaining, number} left",
     "page": {
       "title": "Campaigns",
       "subtitle": "One template to many stores, sent a batch at a time so WhatsApp's daily limit is never blown in one go.",
@@ -1336,7 +1336,7 @@
     "quota": {
       "title": "Not enough room in today's limit",
       "body": "Only {remaining, number} of the {needed, number} new numbers fit in WhatsApp's daily limit ({cap, number} numbers in 24 hours).",
-      "usedUp": "Today's limit is used up: {cap, number} numbers have had a template in the last 24 hours.",
+      "usedUp": "Today's limit is used up: {cap, number} numbers have been reached by a template in the last 24 hours.",
       "sendOnly": "Send only {count, number} now",
       "wait": "Wait",
       "waitHint": "The rest of the batch stays waiting. Send it later, or let the daily auto-send top it up."

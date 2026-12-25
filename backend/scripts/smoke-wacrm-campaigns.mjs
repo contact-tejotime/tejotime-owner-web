@@ -29,7 +29,8 @@
 //
 // Re-runnable on the same throwaway database: each run makes its own stores (1,141, by SQL, in a city
 // unique to the run) and template, and at the start pushes earlier runs' sends out of the last 24
-// hours (sent_at − 2 days) and cancels anything they left queued, so the daily cap starts empty.
+// hours (sent_at and failed_at − 2 days) and cancels anything they left queued, so the daily cap
+// starts empty.
 //
 // What it proves:
 //   - /admin/wacrm/campaigns is 401 without a token and 403 for an EMPLOYEE admin;
@@ -55,6 +56,9 @@
 //   - the daily cap, the client's case of 2026-12-14: with Batch 1 still holding stores, Batch 2 goes
 //     (200), and then Batch 3, bigger than what is left, is DAILY_LIMIT with the numbers; "Send only
 //     N now" sends exactly N and leaves the rest of Batch 3 waiting, and "Remaining" says so;
+//   - a failed message frees its number (2026-12-25, Meta's limit counts numbers DELIVERED to):
+//     131026 and 131049 by webhook each give one back, while a message delivered and then failed,
+//     and a 'network' failure (it may have reached Meta), still count; the room shows on /quota too;
 //   - a time for each batch (0059), on our own scheduler: the audience's batch order (withOrder) is
 //     exactly each batch's stores; Batch 1 goes at its minute with nobody clicking, and Batch 3, due
 //     too, goes with it while the by-hand Batch 2 still waits for Send now; the times echo
@@ -256,6 +260,8 @@ async function main() {
   console.log('SETUP');
   // Earlier runs' sends must not use up this run's daily cap (the database is a throwaway).
   await q(`update whatsapp_message set sent_at = sent_at - interval '2 days' where sent_at > now() - interval '24 hours'`);
+  // A 'network' failure counts from failed_at (it may have reached Meta): an earlier run's too.
+  await q(`update whatsapp_message set failed_at = failed_at - interval '2 days' where failed_at > now() - interval '24 hours'`);
   await q(`update whatsapp_message set status = 'cancelled' where status in ('queued', 'sending')`);
   await q(`update wacrm_message set created_at = created_at - interval '2 days' where created_at > now() - interval '24 hours'`);
   // Earlier runs' batches still to go become by hand, so the scheduler doesn't spend this run's cap.
@@ -655,6 +661,48 @@ async function main() {
   );
   const full = (await cr('GET', '/campaigns/daily-cap', { token: owner })).json;
   ok(full.remaining === 0, `the cap is now used up (${full.used} of ${full.cap})`);
+
+  // Meta's limit counts the numbers a business can DELIVER to (docs/wacrm.md §8a, 2026-12-25), so a
+  // message Meta accepted and then reported failed frees its number. One delivered first and failed
+  // after still counts, and so does a send that broke on our side (it may have reached Meta). Here
+  // every batch of this run is by hand or cancelled, so the sweep can't move the count; only reads
+  // and signed webhooks, none of the hour's 30 batch sends.
+  console.log('THE DAILY CAP: A FAILED MESSAGE FREES ITS NUMBER');
+  const four = await q(
+    `select m.id, m.wamid, m.phone from whatsapp_message m join whatsapp_batch wb on wb.id = m.batch_id
+      where wb.campaign_id = $1 and m.status = 'sent' and m.sent_at > now() - interval '24 hours'
+      order by m.sent_at desc, m.id limit 4`,
+    [big.id],
+  );
+  ok(four.length === 4, `4 of the big campaign's sent messages to fail (${four.length})`);
+  const [fA, fB, fC, fD] = four;
+  const capNow = async () => (await cr('GET', '/campaigns/daily-cap', { token: owner })).json;
+  const landed = (id, s) => waitFor(async () => (await q('select status from whatsapp_message where id = $1', [id]))[0]?.status === s, 10_000);
+  const used0 = (await capNow()).used;
+  await failStatus(fA.wamid, fA.phone, 131026);
+  await landed(fA.id, 'failed');
+  const usedA = (await capNow()).used;
+  ok(usedA === used0 - 1, `131026 by webhook, never delivered: its number no longer counts (${used0} → ${usedA})`);
+  await failStatus(fB.wamid, fB.phone, 131049);
+  await landed(fB.id, 'failed');
+  const usedB = (await capNow()).used;
+  ok(usedB === used0 - 2, `131049 by webhook, never delivered: one more freed (${usedA} → ${usedB})`);
+  await status(fC.wamid, 'delivered', fC.phone);
+  await landed(fC.id, 'delivered');
+  await failStatus(fC.wamid, fC.phone, 131000);
+  await landed(fC.id, 'failed');
+  const usedC = (await capNow()).used;
+  ok(usedC === usedB, `delivered, then failed: it reached the store, so it still counts (${usedC})`);
+  // A send that broke between us and Meta ('network'; 'interrupted' by a restart) never got a
+  // sent_at, but Meta may have it: counted by when it failed.
+  await q(`update whatsapp_message set status = 'failed', error_code = 'network', sent_at = null, failed_at = now() where id = $1`, [fD.id]);
+  const capD = await capNow();
+  ok(capD.used === usedB, `a 'network' failure may have reached Meta: it still counts (${capD.used})`);
+  const quotaD = (await cr('GET', `/campaigns/${big.id}/batches/${bb[2].id}/quota`, { token: owner })).json;
+  ok(
+    capD.remaining === Math.max(0, capD.cap - capD.used) && quotaD.remaining === capD.remaining && capD.remaining === full.remaining + 2,
+    `the two freed numbers are room again, for Send now too (${capD.remaining} left; Batch 3's quota: ${quotaD.remaining})`,
+  );
 
   console.log('TIMES FOR THE REST, WHILE BATCHES 1 AND 3 STILL HAVE STORES WAITING');
   // Batches 4–6 from tomorrow at 10:00, a day apart ("Reschedule the rest" sends exactly this).
