@@ -99,9 +99,9 @@ export function campaignExclusions(
 // ---- The daily cap -----------------------------------------------------------------------------
 
 /**
- * What is left of the daily cap for a batch. Meta's limit counts UNIQUE numbers sent a template in
- * a rolling 24 hours, so a number that already got one in that window costs nothing more: only
- * the batch's NEW numbers are `needed`.
+ * What is left of the daily cap for a batch. Meta's limit counts UNIQUE numbers reached by a
+ * template in a rolling 24 hours (a failed message reaches nobody: recentPhones), so a number
+ * already reached in that window costs nothing more: only the batch's NEW numbers are `needed`.
  */
 export function dailyQuota(
   cap: number,
@@ -206,8 +206,11 @@ const TEMPLATE_CODES: ReadonlySet<string> = new Set([
 ]);
 /** Meta's throttling: the sender already put these back in the queue (up to 3 tries, 30 s apart). */
 const THROTTLE_CODES: ReadonlySet<string> = new Set(['130429', '131056']);
-/** Ours: the send may have reached Meta before it broke, so it is never resent without asking. */
-const MAYBE_DELIVERED_CODES: ReadonlySet<string> = new Set(['network', 'interrupted']);
+/**
+ * Ours: the send may have reached Meta before it broke, so it is never resent without asking, and
+ * the daily limit still counts its number (campaigns.service.ts recentPhones).
+ */
+export const MAYBE_DELIVERED_CODES: ReadonlySet<string> = new Set(['network', 'interrupted']);
 
 export type RetryReason =
   | 'not_failed'

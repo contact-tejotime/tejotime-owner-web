@@ -763,7 +763,7 @@ status can be followed, and **Remaining** always says how many are still to go.
 | Left out | WhatsApp Messaging's rules (opted out, invalid, duplicate number, not in a WhatsApp country, demo), plus **stores that already got this template**: a switch, **on by default**. "Already got" means sent, delivered, read or replied to the store, by WhatsApp Messaging, a broadcast, an earlier campaign or the inbox. |
 | Interested | The existing `business.whatsapp_interested`, which the webhook already sets for the Interested button. It shows as a chip and a status filter. No tags. |
 | Retries | **Manual only.** The page offers what the rules allow, and nothing is retried on its own. The one exception is the sender's own re-queue of Meta's throttling codes. |
-| Daily limit | `WHATSAPP_DAILY_CAP` (default 250): unique numbers that got any of our templates in a rolling 24 hours. It is also the default batch size. |
+| Daily limit | `WHATSAPP_DAILY_CAP` (default 250): unique numbers any of our templates reached in a rolling 24 hours. **A failed message doesn't count** (2026-12-25, item 3 of the send below). It is also the default batch size. |
 | Schedule (2026-12-11) | **A date and time on each batch**, set in the wizard and changeable on the campaign page. By default 10:00 AM in the campaign's time zone: Batch 1 today if 10:00 is still to come there, else tomorrow, and each later batch a day after the one before. A batch with no time is **Manual** (Send now). This replaced 0058's single "send the next batch every day at HH:MM" switch. |
 | Editing a time | **Only that batch changes.** "Reschedule the rest" sets every later batch not yet started a day apart from it, at its time. |
 | The wizard's batch list | Every batch is listed with its store count, and **Show stores** lists exactly which stores are in it. |
@@ -801,8 +801,28 @@ campaign. Stop it with the campaign's Pause or Cancel.
    the WhatsApp countries, or got this template since creation is **Skipped**, with the reason.
 3. **The daily limit.** Unique numbers in the last 24 hours are counted from `whatsapp_message`
    (every source, including messages queued in a sending batch) and from templates sent from the
-   WACRM inbox.
+   WACRM inbox (`recentPhones`, `campaigns.service.ts`).
    - A number already messaged in the window costs nothing more.
+   - **A failed message doesn't count** (client 2026-12-25). About 40% of a campaign had failed
+     (131026, 131049), and each failure held one of the 250 for a day.
+     - **Meta's rule:** its [messaging limits](https://developers.facebook.com/documentation/business-messaging/whatsapp/messaging-limits)
+       page, read that day, defines the limit as *"the maximum number of unique WhatsApp user phone
+       numbers your business can **deliver** messages to, outside of a customer service window, within a
+       moving 24-hour period"*. Its [error codes](https://developers.facebook.com/documentation/business-messaging/whatsapp/support/error-codes)
+       say 131026 is *"Unable to deliver message"* and 131049 *"This message was not delivered…"*, and
+       the [per-user limits](https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/marketing-templates/per-user-limits)
+       page counts each message *"delivered"*.
+     - **Our reading:** no page says outright that a failure is free, so this reads "deliver". If sends
+       past 250 delivered numbers start failing with 131048 or 131064, Meta counts failures after all,
+       and the one filter in `recentPhones` comes out.
+     - **Still counted:** a message sent and not yet delivered (it may still arrive); one delivered and
+       reported failed after (it arrived); and a send that broke between us and Meta (`network`,
+       `interrupted`: `MAYBE_DELIVERED_CODES`). The last never got a `sent_at` but Meta may have it,
+       so it counts from `failed_at`.
+     - **Never counted:** a send Meta refused on the spot (it never got a `sent_at`). The inbox's
+       templates already left failed ones out.
+     - A failure frees its number when Meta's failed webhook lands. A batch whose time has come gets
+       the room at the next minute's sweep; a Manual one through Send now.
    - Over the limit, the answer is 409 `DAILY_LIMIT`, with `remaining`, `needed` and `cap` in
      `details`. The limit holds whichever batch goes: the client's case is 200 from Batch 2 and 1 from
      Batch 1 today, so Batch 3 (200) gets "only 49 of 200 fit today".
@@ -1216,7 +1236,7 @@ Limits: wacrmRead 600/min, wacrmWrite 120/min, wacrmPoll 120/min.
 |---|---|
 | `WHATSAPP_WABA_ID` | The WhatsApp Business Account id. Blank makes the template manager read-only. |
 | `WHATSAPP_APP_ID` (optional) | The Meta app id. Needed only for image, video and document template headers. |
-| `WHATSAPP_DAILY_CAP` (default 250) | Campaigns (§8a): the most unique numbers sent a template in a rolling 24 hours, our own guard below Meta's messaging limit. Also the wizard's default batch size. Set it to the sender's Meta tier, or lower. |
+| `WHATSAPP_DAILY_CAP` (default 250) | Campaigns (§8a): the most unique numbers reached by a template in a rolling 24 hours (a failed message doesn't count, as Meta counts numbers delivered to), our own guard below Meta's messaging limit. Also the wizard's default batch size. Set it to the sender's Meta tier, or lower. |
 
 **The AI auto-reply (§6a) reuses the store autofill's Groq settings**: `AUTOFILL_API_KEY` (blank = the
 auto-reply sends nothing and can't be switched on), `AUTOFILL_MODEL` and `AUTOFILL_TIMEOUT_MS`.
@@ -1259,7 +1279,7 @@ id are set.
 | `npm run check:wacrm` | Repo root | No Supabase, no stray `/api/` fetch, no un-prefixed link (Campaigns is one of its `SCREENS`) |
 | Campaigns, unit: `wacrm-campaign.test.ts` (55) + `wacrm-campaigns-routes.test.ts` (21) | `cd backend && npm test` | The pure rules: the batch split (1,100 / 200 = 200 × 5 + 100), what is left out and why, the daily limit and "send only N" (the client's 250 with 201 used: Batch 3 gets 49), every retry rule (131026 once after 24 h then Undeliverable, 131049 at 23 h vs 25 h, 131048, delivered never, 3 tries), the batch schedule (Batch 1 today or tomorrow around 10:00 in Kolkata and New York, a day apart across daylight saving, the local date not the UTC one, Reschedule the rest, a changed batch count, the retry batch's time); the routes' validation (the audience takes `template_id`, and `templateId` is a 400; a bad date or time, an unknown zone and 0058's `autoSend` are a 400), the times written per batch on create, `PATCH /schedule`'s rules (a zone change keeps the wall-clock time; `BATCH_STARTED`, 404, `CAMPAIGN_CLOSED`) the `DAILY_LIMIT` shape on a later batch (any batch may go) and `NOTHING_TO_SEND` naming the batch |
 | `npm run test:wacrm-campaigns` (432) | Repo root | The panel's copy of the batch split (`src/wacrm/lib/campaign-batches.ts`) and of the schedule rules (`src/wacrm/lib/campaign-schedule.ts`: "today" in 5 zones at 12 instants, the defaults, Reschedule the rest, a changed batch count, the notes) equal the backend's; and every request body the panel builds (`src/wacrm/lib/campaign-requests.ts`) passes the route's own definition (`backend/src/modules/wacrm/campaigns.schemas.ts`, all `.strict()`). It exists because the Contacts step sent `templateId` for `template_id`, and both its calls were a 400 ("Could not load the stores", 2026-12-11) |
-| `backend/scripts/smoke-wacrm-campaigns.mjs` | Running API started with `WHATSAPP_DAILY_CAP=250` + migrated throwaway DB it also reads and writes (header of the script); fresh API (it spends all 30 of the hour's batch sends) | §8a end to end: owner-only; 1,100 stores in Batches 1–6 with every exclusion counted; any batch may go (Batch 2 while Batch 1 still has stores waiting, then Batch 3 gets only what is left of the daily limit); the shared sender; signed statuses, Interested and Stop; every retry rule against the real database; Pause / Resume / Cancel / Duplicate; the daily limit and "send only N"; a time for each batch on the real clock (Batch 1 goes by itself, and Batch 3, due too, goes with it while the by-hand Batch 2 waits for Send now), the batch order shown before creating, editing a time, a time zone change and the retry batch's time; not on Broadcasts or the Failed list, and on History with its campaign, whose Cancel there is refused |
+| `backend/scripts/smoke-wacrm-campaigns.mjs` | Running API started with `WHATSAPP_DAILY_CAP=250` + migrated throwaway DB it also reads and writes (header of the script); fresh API (it spends all 30 of the hour's batch sends) | §8a end to end: owner-only; 1,100 stores in Batches 1–6 with every exclusion counted; any batch may go (Batch 2 while Batch 1 still has stores waiting, then Batch 3 gets only what is left of the daily limit); the shared sender; signed statuses, Interested and Stop; every retry rule against the real database; Pause / Resume / Cancel / Duplicate; the daily limit and "send only N"; a failed message freeing its number (131026 and 131049 by webhook, 2026-12-25) while a delivered-then-failed one and a `network` failure still count, the room on `/quota` too (115/115 on 2026-12-25 against a local throwaway database; the same run on the code before: 111 passed, these 4 failed); a time for each batch on the real clock (Batch 1 goes by itself, and Batch 3, due too, goes with it while the by-hand Batch 2 waits for Send now), the batch order shown before creating, editing a time, a time zone change and the retry batch's time; not on Broadcasts or the Failed list, and on History with its campaign, whose Cancel there is refused |
 | `backend/scripts/smoke-wacrm-campaign-header.mjs` | Running API started with S3 pointed at the script's own bucket stand-in (`S3_ENDPOINT=http://127.0.0.1:8792`, `S3_FORCE_PATH_STYLE=true`, `S3_BUCKET=smoke`) + migrated throwaway DB it also reads and writes (header of the script); 9 of the hour's batch sends, so a fresh API or before `smoke-wacrm-campaigns.mjs` | §8a's header file (2026-12-14): the first send uploads the picture and sends Meta's id; with Meta refusing every upload (500 #131000, as it did) Send now still works on Batch 1's id, checked with Meta first; 25 days on it uploads again, and Meta's refusal is a 502 `META_REFUSED` in plain words with the trace id, the store still waiting; a file Meta no longer has is uploaded again; a template's replaced picture is uploaded again. On the code before the fix 11 of its 26 checks failed, Batch 2 with the very message the owner saw |
 | Regression | `smoke-whatsapp-marketing.mjs`, `smoke-whatsapp.mjs` | WhatsApp Messaging and the customer messages unchanged |
 
@@ -1325,6 +1345,8 @@ Then confirm the access rules:
   been checked in production.
 - **Campaigns' daily limit is our own count.** It counts our templates (WhatsApp Messaging,
   broadcasts, campaigns, the inbox), not the customer messages, which go from the customer sender.
+  Failed messages are left out on our reading of Meta's "deliver" (§8a item 3); Meta doesn't name
+  failures outright.
   Meta's real limit is per sender number and moves with its quality. Keep `WHATSAPP_DAILY_CAP` at or
   below the tier shown in WhatsApp Manager.
 - **Campaign sends are serialised in-process** (a lock per campaign) and the batch times are kept by
